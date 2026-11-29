@@ -100,24 +100,43 @@ export function selectPhoneConsumer(ws: Workspace, deviceId: string) {
   store(ws, s);
   return consumerStatus(s.consumer);
 }
-export function observePhoneConsumer(ws: Workspace, today?: string) {
+/** The computer named by a valid phone/today.json, if a computer wrote it. */
+function computerWriter(today: string | undefined) {
   if (!today) return;
-  let value: { generator?: { kind?: string; device_id?: string } };
+  let value: { generated_at?: string; generator?: { kind?: string; device_id?: string } };
   try {
     value = JSON.parse(today);
   } catch {
     return;
   }
   if (!schemas().builtin("phone-today.schema.json")(value)) return;
-  const generator = (value as { generator?: { kind?: string; device_id?: string } }).generator;
-  if (generator?.kind !== "computer") return;
-  const id = generator.device_id;
+  const id = value.generator?.kind === "computer" ? value.generator.device_id : undefined;
   if (typeof id !== "string" || !devicePattern.test(id)) return;
+  return { id, generatedAt: Date.parse(value.generated_at ?? "") };
+}
+export function observePhoneConsumer(ws: Workspace, today?: string) {
+  const id = computerWriter(today)?.id;
+  if (!id) return;
   const s = state(ws);
   const c = s.consumer;
   if (id === c?.deviceId || id === c?.otherDeviceId) return;
   s.consumer = { deviceId: c?.deviceId ?? randomUUID(), otherDeviceId: id };
   store(ws, s);
+}
+// A running computer rewrites today's snapshot at least once every local midnight.
+const writerFresh = 25 * 3600000;
+/**
+ * Until when this computer leaves the phone snapshots to the computer already keeping them current.
+ * The computer opened later yields; choosing this computer, or the other one missing a day, ends it.
+ */
+export function phoneSnapshotYield(ws: Workspace, today: string | undefined, now: Date) {
+  const writer = computerWriter(today);
+  if (!writer) return;
+  const c = state(ws).consumer;
+  if (writer.id === c?.deviceId) return;
+  if (c?.selectedDeviceId === c?.deviceId && c?.otherDeviceId === writer.id) return;
+  const until = writer.generatedAt + writerFresh;
+  return until > now.getTime() ? until : undefined;
 }
 export function computerPhoneGenerator(ws: Workspace) {
   return { kind: "computer" as const, device_id: phoneConsumerStatus(ws).deviceId };
