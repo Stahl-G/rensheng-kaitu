@@ -132,49 +132,42 @@ export function TodayWeather({
     }
     return value;
   }, []);
-  const refresh = useCallback(() => apply(load()), [apply, load]);
+  const refresh = useCallback(() => {
+    void apply(load()).catch(() => setLoadError(true));
+  }, [apply, load]);
   useEffect(() => {
-    let active = true;
-    // One weather read for the first paint. A manually chosen city never needs
-    // the footprint projection; don't start it after the user has left Today.
-    const initial = refresh();
-    const initialGeneration = generation.current;
-    void initial
-      .then(
-        async (current) => {
-          if (!active || current.place?.source === "manual") return;
-          const map = await loadLifeMap();
-          if (!active || generation.current !== initialGeneration) return;
-          const home = footprintAnchor(map.experiences, map.asOf);
-          if (!home || !Number.isFinite(home.lat) || !Number.isFinite(home.lng)) return;
-          const lat = home.lat as number;
-          const lng = home.lng as number;
-          if (
-            current.place &&
-            current.place.latitude.toFixed(2) === lat.toFixed(2) &&
-            current.place.longitude.toFixed(2) === lng.toFixed(2)
-          )
-            return;
-          await apply(setPlace(home.name, lat, lng, "footprints"));
-        },
-        () => {
-          if (active) setLoadError(true);
-        },
-      )
-      .catch(() => {});
-    const reload = () => {
-      void refresh().catch(() => {
-        if (active) setLoadError(true);
-      });
-    };
-    const off = subscribe?.(reload);
-    const timer = setInterval(reload, 10 * 60_000);
+    refresh();
+    const off = subscribe?.(refresh);
+    // 后台每小时更新本机缓存；没有推送的宿主（如 DSH）靠每 10 分钟读一次缓存跟上。
+    const timer = setInterval(refresh, 10 * 60_000);
     return () => {
-      active = false;
       off?.();
       clearInterval(timer);
     };
-  }, [apply, loadLifeMap, refresh, setPlace, subscribe]);
+  }, [refresh, subscribe]);
+  // 还没有城市、或城市本来就跟着足迹时，用足迹里的现居城市；用户手选的不覆盖。
+  useEffect(() => {
+    let active = true;
+    void Promise.all([load(), loadLifeMap()])
+      .then(async ([current, map]) => {
+        const home = footprintAnchor(map.experiences, map.asOf);
+        if (!active || !home || !Number.isFinite(home.lat) || !Number.isFinite(home.lng)) return;
+        if (current.place?.source === "manual") return;
+        const lat = home.lat as number;
+        const lng = home.lng as number;
+        if (
+          current.place &&
+          current.place.latitude.toFixed(2) === lat.toFixed(2) &&
+          current.place.longitude.toFixed(2) === lng.toFixed(2)
+        )
+          return;
+        await apply(setPlace(home.name, lat, lng, "footprints"));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [apply, load, loadLifeMap, setPlace]);
   // 刚换城市还没取到：读几次本机缓存，取到、失败或读满 10 次就停。
   const placeKey = state?.place
     ? `${state.place.latitude.toFixed(2)},${state.place.longitude.toFixed(2)}`
@@ -185,7 +178,7 @@ export function TodayWeather({
     let tries = 0;
     const timer = setInterval(() => {
       tries += 1;
-      void refresh().catch(() => setLoadError(true));
+      refresh();
       if (tries >= 10) clearInterval(timer);
     }, 3000);
     return () => clearInterval(timer);
