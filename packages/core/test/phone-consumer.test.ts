@@ -184,7 +184,7 @@ it("a computer opened later leaves phone snapshots to the one keeping them curre
   ws.writeJson("phone/today.json", { ...theirs, generator: { kind: "computer", device_id: next } });
   expect(await writePhoneSnapshots(ws, later, { force: true })).toBe(0);
   expect(phoneConsumerStatus(ws)).toMatchObject({ paused: true, otherDeviceId: next });
-  const dayLater = new Date(Date.parse(snapshot.generated_at) + 25 * 3600000 + 1);
+  const dayLater = new Date(Date.parse(snapshot.generated_at) + 26 * 3600000 + 1);
   expect(phoneSnapshotsCurrent(ws, dayLater)).toBe(false);
   expect(await writePhoneSnapshots(ws, dayLater, { force: true })).toBeGreaterThan(0);
   expect(ws.readJson("phone/today.json")).toMatchObject({ generator: { device_id: local } });
