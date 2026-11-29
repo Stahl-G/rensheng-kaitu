@@ -538,10 +538,16 @@ export function PersonalPages(
                     pickStorageFolder={props.pickStorageFolder}
                     submitLabel={t("迁移到这里", "Move here")}
                     onDone={async (moved) => {
-                      setMoving(false);
-                      if (moved) {
-                        await props.refreshWorkspace();
-                        setReceipt(t("资料已迁移", "Notes moved"));
+                      try {
+                        if (moved) {
+                          await props.refreshWorkspace();
+                          setReceipt(t("资料已迁移", "Notes moved"));
+                        }
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        // Keep the existing progress visible while the new workspace is reread.
+                        setMoving(false);
                       }
                     }}
                   />
