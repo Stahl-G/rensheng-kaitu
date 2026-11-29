@@ -3,7 +3,7 @@ import { KaituError } from "./errors.js";
 import { isCaptureSource } from "./inbox-notes.js";
 import { listRecordTypes } from "./modules.js";
 import { readRecords } from "./records.js";
-import { type ResultRow, collectResults, taskResult } from "./results.js";
+import { type ResultRow, completedTaskResult, taskResult } from "./results.js";
 import { schemas } from "./schema.js";
 import type { Task } from "./tasks.js";
 import type { Goal, WorkbenchData } from "./workbench.js";
@@ -140,6 +140,8 @@ export function readPlans(
   }
   const linked = new Map<string, Task[]>();
   const sources: PlansData["sources"] = {};
+  const completedIds =
+    sharedResults && new Set(sharedResults.filter((row) => row.file === "task").map((row) => row.id));
   for (const task of tasks) {
     if (task.status === "proposed") continue;
     const ref = goalRef(task);
@@ -165,13 +167,7 @@ export function readPlans(
       const own = linked.get(goal.id) ?? [];
       const open = own.filter((task) => task.status === "open").at(-1);
       const results = own
-        .filter((task) =>
-          sharedResults
-            ? sharedResults.some((row) => row.file === "task" && row.id === task.id)
-            : task.status === "done" &&
-              Number.isFinite(completedAt(task)) &&
-              noteLine(task.notes ?? "", "完成结果").trim(),
-        )
+        .filter((task) => (completedIds ? completedIds.has(task.id) : !!completedTaskResult(task)))
         .sort((a, b) => completedAt(a) - completedAt(b));
       return {
         id: goal.id,
@@ -203,7 +199,6 @@ export function readPlanningGoals(ws: Workspace): { root: string; goals: PlanGoa
     ? { task: readRecords(ws, "task", {}, types) }
     : {};
   const goals = ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json") : [];
-  // Only task results can belong to a goal. The same revision history decides which ones count.
-  const results = collectResults(ws, { records, statuses: [] });
-  return { root: ws.root, goals: readPlans({ goals, records, projects: [] }, results).goals };
+  // Provenance needs the revision history in the overview, but goal cards only use each current result.
+  return { root: ws.root, goals: readPlans({ goals, records, projects: [] }).goals };
 }

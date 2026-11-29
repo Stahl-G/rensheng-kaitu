@@ -2,7 +2,13 @@ import { type FSWatcher, renameSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { openIndex } from "../src/chat-search.js";
-import { disposeNoteIndex, pauseNoteIndex, resumeNoteIndex, searchLibraryNotes } from "../src/note-search.js";
+import {
+  disposeNoteIndex,
+  pauseNoteIndex,
+  prepareNoteIndex,
+  resumeNoteIndex,
+  searchLibraryNotes,
+} from "../src/note-search.js";
 import { Workspace } from "../src/workspace.js";
 import { tmp } from "./helpers.js";
 
@@ -66,9 +72,12 @@ it("pause and dispose drain real index builds before directory moves, and dispos
           (error: unknown) => ({ value: undefined, error }),
         );
       const queries: ReturnType<typeof outcome>[] = [];
+      let warming: ReturnType<typeof outcome> | undefined;
       const failures: { phase: string; error: unknown }[] = [];
       try {
         ws.writeText("decisions/synthetic/STATUS.md", "---\ntitle: 合成决定\n---\n合成生命周期正文");
+        // A cold query (yield 2) or entering the Library before typing (yield 1) can own the build.
+        if (yieldNumber === 1) warming = outcome(prepareNoteIndex(ws));
         const first = outcome(searchLibraryNotes(ws, "生命周期"));
         queries.push(first);
         // If setup or search fails before the barrier, report it instead of waiting for the test timeout.
@@ -105,12 +114,15 @@ it("pause and dispose drain real index builds before directory moves, and dispos
         renameSync(`${ws.root}-moved`, ws.root);
         if (operation === "pause") {
           resumeNoteIndex(ws);
+          if (warming) expect((await warming).error, label).toBeUndefined();
           for (const query of queries) expect((await query).value, label).toHaveLength(1);
           // The fallback for an externally changed root must reset, not terminally dispose.
           renameSync(ws.root, `${ws.root}-moved`);
           ws.root = `${ws.root}-moved`;
           expect(await searchLibraryNotes(ws, "生命周期"), label).toHaveLength(1);
         } else {
+          if (warming)
+            expect((await warming).error, label).toMatchObject({ code: "NOTE_SEARCH_UNAVAILABLE" });
           expect(disposeNoteIndex(ws), label).toBe(stopping);
           resumeNoteIndex(ws);
           for (const query of queries)
@@ -131,7 +143,7 @@ it("pause and dispose drain real index builds before directory moves, and dispos
           } catch (error) {
             failures.push({ phase: "close", error });
           }
-          await Promise.all(queries);
+          await Promise.all([...queries, warming]);
         } finally {
           spy.mockRestore();
         }

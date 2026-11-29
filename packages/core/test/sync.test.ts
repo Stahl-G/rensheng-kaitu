@@ -108,6 +108,28 @@ it("iCloud 往返保持数据、历史、密钥与项目，自定义目录仍可
   }
 });
 
+it("moving refuses malformed data at the destination checkpoint and keeps readable originals", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const ws = await initWorkspace(join(home, "source"));
+    ws.writeText("chats/format-test.jsonl", '{"wrong":"shape"}\n');
+    const dest = join(home, "new");
+    await expect(moveWorkspace(ws, dest, false, "local")).rejects.toMatchObject({ code: "MIGRATION_CHECK" });
+    expect(ws.root).toBe(dest);
+    expect(ws.readText("chats/format-test.jsonl")).toContain("wrong");
+    expect(readFileSync(join(home, "source", "WORKSPACE-MOVED.md"), "utf8")).toContain(dest);
+    rmSync(join(dest, ".kaitu/config.json"));
+    expect((await doctor(ws)).some((check) => check.name === "数据格式校验")).toBe(false);
+    expect(await doctor(ws, { requireFormat: true })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "数据格式校验", ok: false })]),
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("doctor 报出冲突与未下载文件，扫描跳过且不覆盖原件或生成删除版本", async () => {
   const home = tmp();
   const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;

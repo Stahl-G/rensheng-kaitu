@@ -698,5 +698,18 @@ export async function restore(
 export async function isTracked(ws: Workspace, path: string): Promise<boolean> {
   const head = await headOid(ws);
   if (!head) return false;
-  return (await git.listFiles({ fs, dir: ws.root, gitdir: historyDirectory(ws), ref: head })).includes(path);
+  // The committed tree is immutable. Follow just the named path at this HEAD, without
+  // reading the contents of a potentially private blob or walking unrelated notes.
+  const parts = path.split("/");
+  let oid = head;
+  const gitdir = historyDirectory(ws);
+  for (const [i, part] of parts.entries()) {
+    const { tree } = await git.readTree({ fs, dir: ws.root, gitdir, oid });
+    const entry = tree.find((item) => item.path === part);
+    if (!entry) return false;
+    if (i === parts.length - 1) return entry.type !== "tree";
+    if (entry.type !== "tree") return false;
+    oid = entry.oid;
+  }
+  return false;
 }

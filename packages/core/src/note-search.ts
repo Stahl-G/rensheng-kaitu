@@ -1,10 +1,9 @@
 import { type FSWatcher, readdirSync, watch } from "node:fs";
 import { setImmediate } from "node:timers/promises";
-import { assertAgentPath } from "./agent-file-policy.js";
 import { excerpt, openIndex } from "./chat-search.js";
 import { readTopicStatus } from "./doing-page.js";
 import { KaituError } from "./errors.js";
-import { readLibraryDocument } from "./library.js";
+import { readIndexTopics } from "./library.js";
 import { redact } from "./redact.js";
 import type { Workspace } from "./workspace.js";
 
@@ -155,23 +154,17 @@ async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
       for (let start = 0; start < files.length; start += 250) {
         db.exec("BEGIN");
         try {
-          for (const file of files.slice(start, start + 250)) {
+          readIndexTopics(ws, files.slice(start, start + 250), (file, status, notes) => {
             if (dirty) remove.run(file);
             state.errors.delete(file);
-            if (!ws.exists(file) || ws.conflictCopy(file)) continue;
-            const { data, body } = readTopicStatus(readLibraryDocument(ws, file));
+            if (status === undefined) return;
+            const { data, body } = readTopicStatus(status);
             if (!data) state.errors.add(file);
             const title =
               typeof data?.title === "string" ? data.title : (body.match(/^#\s+(.+)$/m)?.[1] ?? file);
-            const notesFile = file.replace(/\/STATUS\.md$/, "/notes.md");
-            let notes = "";
-            if (file.startsWith("learning/") && ws.exists(notesFile) && !ws.conflictCopy(notesFile)) {
-              assertAgentPath(ws.root, notesFile);
-              notes = ws.scanText(notesFile) ?? "";
-            }
             // Keep one result per topic so existing UI routing opens its saved learning record.
             insert.run(file, redact(title, "zh-CN"), redact([body, notes].join("\n\n"), "zh-CN"));
-          }
+          });
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");
@@ -189,16 +182,24 @@ async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
 }
 
 /** UI search reuses the existing local SQLite FTS5 index; warm queries read no note files. */
-export async function searchLibraryNotes(ws: Workspace, query: string): Promise<NoteSearchResult[]> {
+export function searchLibraryNotes(ws: Workspace, query: string): Promise<NoteSearchResult[]> {
+  return queryNoteIndex(ws, query.trim());
+}
+
+/** The Library landing page can start the rebuildable local index before any query is typed. */
+export async function prepareNoteIndex(ws: Workspace): Promise<void> {
+  await queryNoteIndex(ws, null);
+}
+
+async function queryNoteIndex(ws: Workspace, term: string | null): Promise<NoteSearchResult[]> {
   if (disposed.has(ws))
     throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-  const term = query.trim();
-  if (!term) return [];
+  if (term === "") return [];
   const pause = pauses.get(ws);
   if (pause) {
     if (!(await pause.done))
       throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-    return searchLibraryNotes(ws, query);
+    return queryNoteIndex(ws, term);
   }
   let state = indexes.get(ws);
   if (state && state.root !== ws.root) {
@@ -207,7 +208,7 @@ export async function searchLibraryNotes(ws: Workspace, query: string): Promise<
     } finally {
       resumeNoteIndex(ws);
     }
-    return searchLibraryNotes(ws, query);
+    return queryNoteIndex(ws, term);
   }
   if (!state) {
     state = { root: ws.root, dirty: null, errors: new Set() };
@@ -229,8 +230,9 @@ export async function searchLibraryNotes(ws: Workspace, query: string): Promise<
     await state.pending;
     if (indexes.get(ws) !== state)
       throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-    if (pauses.has(ws)) return searchLibraryNotes(ws, query);
+    if (pauses.has(ws)) return queryNoteIndex(ws, term);
   }
+  if (term === null) return [];
   const db = openIndex(ws);
   try {
     const rows =

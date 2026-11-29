@@ -103,6 +103,7 @@ import {
   organizerStatus,
   pasteDirections,
   pasteOnboardingMatter,
+  prepareNoteIndex,
   previewExperienceBatch,
   previewOnboardingImport,
   previewOnboardingMemory,
@@ -544,7 +545,13 @@ export class KaituOverviewService extends TypertRemoteService {
 
   @Remote("library")
   async library(query?: LibraryQuery): Promise<LibraryData> {
-    return readLibrary(this.workspace, query);
+    const result = readLibrary(this.workspace, query);
+    if (!query?.section && !this.disposed) {
+      // No indexing on app launch or unrelated sections. A real search joins the same
+      // operation; if the optional warm-up fails it retries/reports through the normal path.
+      void prepareNoteIndex(this.workspace).catch(() => {});
+    }
+    return result;
   }
 
   @Remote("libraryDocument")
