@@ -104,7 +104,8 @@ export function createHomeCache(
     }
   >();
   function retire(active: Worker) {
-    for (const query of overviewQueries.values()) query.fail(new Error("工作区已切换，重新读取总览"));
+    for (const query of overviewQueries.values())
+      query.fail(new KaituError("工作区已切换，重新读取总览", "CONFLICT"));
     overviewQueries.clear();
     retiring = Promise.all([retiring, active.terminate()]);
   }
@@ -162,7 +163,7 @@ export function createHomeCache(
           if (!query) return;
           overviewQueries.delete(message.id);
           if (ws.root !== query.root || message.root !== query.root)
-            query.fail(new Error("工作区已切换，重新读取总览"));
+            query.fail(new KaituError("工作区已切换，重新读取总览", "CONFLICT"));
           else if (message.error)
             query.fail(message.code ? new KaituError(message.error, message.code) : new Error(message.error));
           else query.done(message.text);

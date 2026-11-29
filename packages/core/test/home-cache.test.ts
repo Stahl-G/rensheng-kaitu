@@ -32,7 +32,7 @@ it("standalone full overview reads the actual notes, and retiring a root rejects
     expect(
       before.notes.some((n: { text: string }) => n.text.includes("Synthetic note before relocation")),
     ).toBe(true);
-    const interrupted = expect(cache.readFullOverview()).rejects.toThrow();
+    const interrupted = expect(cache.readFullOverview()).rejects.toMatchObject({ code: "CONFLICT" });
     await cache.pause();
     await interrupted;
     ws.root = other.root;

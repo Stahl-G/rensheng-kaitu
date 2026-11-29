@@ -1,5 +1,6 @@
 import { dirname } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
+import { KaituError } from "./errors.js";
 import { historyReadInputs } from "./history.js";
 import { readHome, readHomeSources } from "./home.js";
 import { readOverviewPage } from "./overview-page.js";
@@ -93,7 +94,7 @@ async function build(request: Request) {
 type OverviewQuery = { kind: "full-overview"; root: string; id: number };
 async function fullOverview({ root, id }: OverviewQuery) {
   try {
-    if (!workspace || workspace.root !== root) throw new Error("工作区已切换，重新读取总览");
+    if (!workspace || workspace.root !== root) throw new KaituError("工作区已切换，重新读取总览", "CONFLICT");
     const text = JSON.stringify(await readOverviewPage(workspace));
     parentPort?.postMessage({ kind: "full-overview", root, id, text });
   } catch (error) {
