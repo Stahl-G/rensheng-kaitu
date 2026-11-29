@@ -12,6 +12,7 @@ import {
 import { readOverviewPage } from "../src/overview-page.js";
 import { applyPhoneActions } from "../src/phone-actions.js";
 import { buildPhoneToday } from "../src/phone-projections.js";
+import { phoneSnapshotsCurrent, writePhoneSnapshots } from "../src/phone-snapshots.js";
 import { Workspace } from "../src/workspace.js";
 import { clonedWorkspace } from "./helpers.js";
 const roots: string[] = [];
@@ -157,4 +158,34 @@ it("non-consumer organizer writes preserve another Workspace's latest pause and 
   await expect(applyPhoneActions(ws, "synthetic.actions.jsonl", "")).rejects.toMatchObject({
     code: "CONSUMER_PAUSED",
   });
+});
+
+it("a computer opened later leaves phone snapshots to the one keeping them current", async () => {
+  const ws = await clonedWorkspace();
+  roots.push(ws.root);
+  const now = new Date();
+  const snapshot = buildPhoneToday(await readOverviewPage(ws), now.toISOString(), ws);
+  const other = randomUUID();
+  const theirs = { ...snapshot, generator: { kind: "computer", device_id: other } };
+  ws.writeJson("phone/today.json", theirs);
+  expect(await writePhoneSnapshots(ws, now, { force: true })).toBe(0);
+  expect(ws.readJson("phone/today.json")).toEqual(theirs);
+  expect(phoneConsumerStatus(ws)).toMatchObject({ paused: true, otherDeviceId: other });
+  expect(phoneSnapshotsCurrent(new Workspace(ws.root), now)).toBe(true);
+  const local = phoneConsumerStatus(ws).deviceId;
+  if (!local) throw new Error("missing persisted device ID");
+  selectPhoneConsumer(ws, local);
+  expect(phoneSnapshotsCurrent(ws, now)).toBe(false);
+  expect(await writePhoneSnapshots(ws, now, { force: true })).toBeGreaterThan(0);
+  expect(ws.readJson("phone/today.json")).toMatchObject({ generator: { device_id: local } });
+
+  const later = new Date(now.getTime() + 60000);
+  const next = randomUUID();
+  ws.writeJson("phone/today.json", { ...theirs, generator: { kind: "computer", device_id: next } });
+  expect(await writePhoneSnapshots(ws, later, { force: true })).toBe(0);
+  expect(phoneConsumerStatus(ws)).toMatchObject({ paused: true, otherDeviceId: next });
+  const dayLater = new Date(Date.parse(snapshot.generated_at) + 26 * 3600000 + 1);
+  expect(phoneSnapshotsCurrent(ws, dayLater)).toBe(false);
+  expect(await writePhoneSnapshots(ws, dayLater, { force: true })).toBeGreaterThan(0);
+  expect(ws.readJson("phone/today.json")).toMatchObject({ generator: { device_id: local } });
 });

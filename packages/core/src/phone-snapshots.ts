@@ -8,6 +8,7 @@ import { historyReadInputs } from "./history.js";
 import {
   computerPhoneGenerator,
   ensurePhoneConsumer,
+  phoneSnapshotYield,
   rememberComputerSnapshot,
   rememberOrganizer,
 } from "./organizer.js";
@@ -33,6 +34,9 @@ import { ignoredWorkspaceChange, readWorkbench } from "./workbench.js";
 import { subscribeWorkspaceBackup, workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace, WorkspaceWrite } from "./workspace.js";
 
+function readToday(ws: Workspace) {
+  return ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined;
+}
 export function phoneReadable(ws: Workspace) {
   return syncMode(ws.root) !== "local" || workspaceBackupEnabled(ws);
 }
@@ -45,6 +49,7 @@ type Published = {
   since: number;
   generator: string;
   outputs: ProjectionManifest;
+  yielded?: boolean;
 };
 type PublishedCache = NonNullable<ReturnType<typeof readProjection<Published>>>;
 const published = new WeakMap<Workspace, PublishedCache>();
@@ -69,7 +74,8 @@ export function phoneSnapshotsCurrent(
       hit.day === projectionDay(now, hit.timeZone) &&
       (hit.expires === null || now.getTime() < hit.expires) &&
       (!memory || projectionUnchanged(input, hit.manifest, checks)) &&
-      projectionUnchanged(input, hit.value.outputs, checks)
+      projectionUnchanged(input, hit.value.outputs, checks) &&
+      (!hit.value.yielded || phoneSnapshotYield(ws, readToday(ws), now) !== undefined)
     ) {
       published.set(ws, hit);
       return true;
@@ -141,14 +147,11 @@ export function publishPhoneSnapshots(
   const { input, before } = prepared;
   if (ws.root !== input.root) throw new Error("快照工作区已经改变");
   const computer = generator?.kind !== "agent";
-  if (computer)
-    rememberOrganizer(
-      ws,
-      ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined,
-      undefined,
-      prepared.daily ?? undefined,
-      now,
-    );
+  const today = computer ? readToday(ws) : undefined;
+  if (computer) rememberOrganizer(ws, today, undefined, prepared.daily ?? undefined, now);
+  // The computer opened later leaves the phone to the one already keeping it current.
+  const yieldUntil = generator ? undefined : phoneSnapshotYield(ws, today, now);
+  const writing = yieldUntil === undefined;
   const publishingGenerator = generator ?? {
     kind: "computer" as const,
     device_id: ensurePhoneConsumer(ws).deviceId,
@@ -156,7 +159,7 @@ export function publishPhoneSnapshots(
   let writes = 0;
   const cacheable = prepared.cacheable;
   const errors: Error[] = [];
-  for (const { name, value: built, error } of prepared.snapshots) {
+  for (const { name, value: built, error } of writing ? prepared.snapshots : []) {
     const file = `phone/${name}.json`;
     try {
       if (!built) throw new Error(error);
@@ -187,7 +190,7 @@ export function publishPhoneSnapshots(
       );
     }
   }
-  writes += writePhoneReceipts(ws, [], now);
+  if (writing) writes += writePhoneReceipts(ws, [], now);
   if (errors.length) throw new AggregateError(errors, errors.map((error) => error.message).join("；"));
   if (before && cacheable) {
     try {
@@ -196,12 +199,14 @@ export function publishPhoneSnapshots(
       if (projectionUnchanged(input, before)) {
         const expiry = Math.min(
           prepared.expires ?? Number.POSITIVE_INFINITY,
+          yieldUntil ?? Number.POSITIVE_INFINITY,
           ...phoneReceipts(ws).map((receipt) => Date.parse(receipt.at) + 14 * 86400000 + 1),
         );
         const value: Published = {
           resultContract: "single-line-v1",
           since: now.getTime(),
           generator: JSON.stringify(publishingGenerator),
+          ...(writing ? {} : { yielded: true }),
           outputs: [...prepared.snapshots.map((item) => item.name), "receipts"].map((name) => {
             const path = ws.resolve(`phone/${name}.json`);
             return [path, projectionFingerprint(path)];
