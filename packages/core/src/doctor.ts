@@ -47,36 +47,18 @@ const BUILTIN_MODULES = [
   "explore",
 ];
 
-export async function doctor(ws: Workspace, options: { requireFormat?: boolean } = {}): Promise<Check[]> {
+export async function doctor(ws: Workspace): Promise<Check[]> {
   const checks: Check[] = [];
   const add = (name: string, ok: boolean, detail?: string, files?: string[]) =>
     checks.push({ name, ok, detail, files });
 
-  function finish(ready: boolean) {
-    if (ready || options.requireFormat) {
-      const issues = validateWorkspace(ws);
-      add(
-        "数据格式校验",
-        issues.length === 0,
-        issues.length
-          ? issues
-              .slice(0, 5)
-              .map((i) => `${i.file}${i.line ? `:${i.line}` : ""} ${i.message}`)
-              .join("\n") +
-              (issues.length > 5 ? `\n……共 ${issues.length} 处，运行 kaitu validate 查看全部` : "")
-          : undefined,
-      );
-    }
-    return checks;
-  }
-
   if (!existsSync(ws.root)) {
     add("工作区存在", false, `${ws.root} 不存在，先运行 kaitu init`);
-    return finish(false);
+    return checks;
   }
   if (!ws.exists(".kaitu/config.json")) {
     add("工作区已初始化", false, "缺少 .kaitu/config.json，先运行 kaitu init");
-    return finish(false);
+    return checks;
   }
   const unavailable = ws.unavailableFiles();
   add(
@@ -85,7 +67,7 @@ export async function doctor(ws: Workspace, options: { requireFormat?: boolean }
     unavailable.length ? `还没从云盘下载：${unavailable.join("、")}` : undefined,
     unavailable,
   );
-  if (ws.scanText(".kaitu/config.json") === undefined) return finish(false);
+  if (ws.scanText(".kaitu/config.json") === undefined) return checks;
   try {
     const outdated = templateOutdated(ws);
     add("内置模板版本", !outdated, outdated ? "运行 kaitu upgrade" : undefined);
@@ -178,5 +160,16 @@ export async function doctor(ws: Workspace, options: { requireFormat?: boolean }
 
   const { conflicts } = syncInventory(ws.root);
   add("无同步冲突副本", !conflicts.length, conflicts.length ? conflicts.join("、") : undefined, conflicts);
-  return finish(true);
+  const issues = validateWorkspace(ws);
+  add(
+    "数据格式校验",
+    issues.length === 0,
+    issues.length
+      ? issues
+          .slice(0, 5)
+          .map((i) => `${i.file}${i.line ? `:${i.line}` : ""} ${i.message}`)
+          .join("\n") + (issues.length > 5 ? `\n……共 ${issues.length} 处，运行 kaitu validate 查看全部` : "")
+      : undefined,
+  );
+  return checks;
 }

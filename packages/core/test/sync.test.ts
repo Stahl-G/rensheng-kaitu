@@ -32,6 +32,7 @@ import {
   validateWorkspace,
 } from "../src/index.js";
 import { requestICloudDownload, syncInventory } from "../src/sync-files.js";
+import * as validation from "../src/validate.js";
 import { tmp, workout } from "./helpers.js";
 
 it("iCloud 往返保持数据、历史、密钥与项目，自定义目录仍可识别且拒绝跨云迁移", async () => {
@@ -108,22 +109,34 @@ it("iCloud 往返保持数据、历史、密钥与项目，自定义目录仍可
   }
 });
 
-it("moving refuses malformed data at the destination checkpoint and keeps readable originals", async () => {
+it("destination final checkpoint catches a concurrent edit after doctor validated the originals", async () => {
   const home = tmp();
   vi.stubEnv("HOME", home);
   try {
     const ws = await initWorkspace(join(home, "source"));
-    ws.writeText("chats/format-test.jsonl", '{"wrong":"shape"}\n');
     const dest = join(home, "new");
-    await expect(moveWorkspace(ws, dest, false, "local")).rejects.toMatchObject({ code: "MIGRATION_CHECK" });
-    expect(ws.root).toBe(dest);
-    expect(ws.readText("chats/format-test.jsonl")).toContain("wrong");
-    expect(readFileSync(join(home, "source", "WORKSPACE-MOVED.md"), "utf8")).toContain(dest);
-    rmSync(join(dest, ".kaitu/config.json"));
-    expect((await doctor(ws)).some((check) => check.name === "数据格式校验")).toBe(false);
-    expect(await doctor(ws, { requireFormat: true })).toEqual(
-      expect.arrayContaining([expect.objectContaining({ name: "数据格式校验", ok: false })]),
-    );
+    const validate = validation.validateWorkspace;
+    let injected = false;
+    const probe = vi.spyOn(validation, "validateWorkspace").mockImplementation((current, path) => {
+      const issues = validate(current, path);
+      if (current.root === dest && !injected) {
+        injected = true;
+        // A second writer changes the destination after this check and before the migration can report success.
+        queueMicrotask(() => writeFileSync(join(dest, "me/ongoing.json"), '{"wrong":"shape"}\n'));
+      }
+      return issues;
+    });
+    try {
+      await expect(moveWorkspace(ws, dest, false, "local")).rejects.toMatchObject({
+        code: "MIGRATION_CHECK",
+      });
+      expect(injected).toBe(true);
+      expect(ws.root).toBe(dest);
+      expect(validate(ws).some((item) => item.file === "me/ongoing.json")).toBe(true);
+      expect(readFileSync(join(home, "source", "WORKSPACE-MOVED.md"), "utf8")).toContain(dest);
+    } finally {
+      probe.mockRestore();
+    }
   } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });

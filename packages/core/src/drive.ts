@@ -33,6 +33,7 @@ import {
   syncProvider,
   syncProviders,
 } from "./sync-location.js";
+import { validateWorkspace } from "./validate.js";
 import { type Workspace, stateDirectory } from "./workspace.js";
 
 export { localStateRoot } from "./local-state.js";
@@ -180,9 +181,9 @@ function relocationNote(old: string, target: string) {
 async function verify(ws: Workspace) {
   refreshOverview(ws);
   // 冲突副本只提示用户处理，不算迁移失败。
-  // The doctor runs the final full schema pass even when a preflight check returns early.
-  const checks = (await doctor(ws, { requireFormat: true })).filter((c) => c.name !== "无同步冲突副本");
-  if (checks.some((c) => !c.ok)) {
+  const checks = (await doctor(ws)).filter((c) => c.name !== "无同步冲突副本");
+  const issues = validateWorkspace(ws);
+  if (checks.some((c) => !c.ok) || issues.length) {
     throw new KaituError(
       `迁移已完成到 ${ws.root}，但检查未通过：${checks
         .filter((c) => !c.ok)
