@@ -305,6 +305,7 @@ function Overview({
       );
   }, [exploreEntries, firstExplore, pluginModules, setExplore]);
   const [data, setData] = useState<OverviewData | null>(null);
+  const [homeState, setHomeState] = useState<import("@kaitu/core").HomeState | null>(null);
   const workspaceRoot = data?.root;
   const resultOwners = useRef(new Map<string, ReturnType<typeof createTodayBoardSession>>());
   const ownerRoot = workspaceRoot ?? "";
@@ -504,18 +505,26 @@ function Overview({
       exploreContent.goals +
       exploreContent.directions ===
       0;
-  const exploreStart =
-    firstExplore === "life-map"
-      ? firstExplore
-      : exploreContent && exploreEntries
-        ? exploreDestination(
-            exploreEntries,
-            exploreContent,
-            availableModules.map(({ id }) => id),
-          )
-        : exploreError
-          ? firstExplore
-          : null;
+  // Today already has the current workspace's goal cards before the full overview is ready.
+  // Do not interpret absent, stale or failed projections as proof of an empty workspace.
+  const home = homeState?.data;
+  const knownGoal =
+    !homeState?.loading &&
+    !homeState?.error &&
+    home?.portrait?.root &&
+    (!workspaceRoot || home.portrait.root === workspaceRoot) &&
+    home.threads.some((thread) => thread.kind === "goal");
+  const exploreStart = exploreEntries
+    ? (exploreDestination(
+        exploreEntries,
+        exploreContent ?? {
+          ...(exploreFacts?.root === workspaceRoot ? exploreFacts : {}),
+          healthRecords: data?.sections.find((section) => section.id === "health")?.count,
+          goals: knownGoal ? 1 : undefined,
+        },
+        availableModules.map(({ id }) => id),
+      ) ?? (exploreError ? firstExplore : null))
+    : null;
   useEffect(() => {
     if (exploreStart) setExplore((current) => (current === "loading" ? exploreStart : current));
   }, [exploreStart, setExplore]);
@@ -536,7 +545,6 @@ function Overview({
   useEffect(() => {
     if (captureOpen && view === "overview") document.getElementById("capture-text")?.focus();
   }, [captureOpen, view]);
-  const [homeState, setHomeState] = useState<import("@kaitu/core").HomeState | null>(null);
   useEffect(() => {
     const loadHome = props.loadHome;
     if (!loadHome) return;
