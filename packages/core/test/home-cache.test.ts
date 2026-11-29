@@ -19,6 +19,34 @@ import * as backup from "../src/workspace-backup.js";
 import { Workspace } from "../src/workspace.js";
 import { clonedWorkspace, freshWorkspace } from "./helpers.js";
 
+it("standalone full overview reads the actual notes, and retiring a root rejects an in-flight reply", async () => {
+  const ws = await clonedWorkspace("UTC");
+  const other = await clonedWorkspace("UTC");
+  const cache = createHomeCache(ws, () => {});
+  try {
+    await expect.poll(() => cache.read().data?.today, { timeout: 15000 }).toBeTruthy();
+    const file = "inbox/notes/2026-10-12/synthetic.md";
+    ws.writeText(file, "Synthetic note before relocation");
+    const before = JSON.parse(await cache.readFullOverview());
+    expect(before.root).toBe(ws.root);
+    expect(
+      before.notes.some((n: { text: string }) => n.text.includes("Synthetic note before relocation")),
+    ).toBe(true);
+    const interrupted = expect(cache.readFullOverview()).rejects.toThrow();
+    await cache.pause();
+    await interrupted;
+    ws.root = other.root;
+    cache.resume();
+    const after = JSON.parse(await cache.readFullOverview());
+    expect(after.root).toBe(other.root);
+    expect(
+      after.notes.some((n: { text: string }) => n.text.includes("Synthetic note before relocation")),
+    ).toBe(false);
+  } finally {
+    await cache.close();
+  }
+});
+
 it("invalidates home data when external bad rows appear in custom health file records", async () => {
   const ws = await clonedWorkspace("UTC");
   try {

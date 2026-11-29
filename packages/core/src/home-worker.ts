@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { historyReadInputs } from "./history.js";
 import { readHome, readHomeSources } from "./home.js";
+import { readOverviewPage } from "./overview-page.js";
 import { prepareOverview } from "./overview.js";
 import {
   projectionExpiry,
@@ -89,7 +90,24 @@ async function build(request: Request) {
     parentPort?.postMessage({ error: "首页读取失败", generation });
   }
 }
-parentPort?.on("message", (request: Request) => {
-  void build(request);
+type OverviewQuery = { kind: "full-overview"; root: string; id: number };
+async function fullOverview({ root, id }: OverviewQuery) {
+  try {
+    if (!workspace || workspace.root !== root) throw new Error("工作区已切换，重新读取总览");
+    const text = JSON.stringify(await readOverviewPage(workspace));
+    parentPort?.postMessage({ kind: "full-overview", root, id, text });
+  } catch (error) {
+    parentPort?.postMessage({
+      kind: "full-overview",
+      root,
+      id,
+      error: error instanceof Error ? error.message : String(error),
+      code: error && typeof error === "object" && "code" in error ? error.code : undefined,
+    });
+  }
+}
+parentPort?.on("message", (request: Request | OverviewQuery) => {
+  if ("kind" in request) void fullOverview(request);
+  else void build(request);
 });
 await build(workerData);

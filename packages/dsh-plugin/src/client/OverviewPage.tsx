@@ -699,6 +699,9 @@ function Overview({
       : undefined;
   useLayoutEffect(() => {
     if (!locale) return;
+    // Today already has its own live projection. Don't put all secondary reads
+    // ahead of a click on another tab in the standalone server's single JS thread.
+    let first = !!props.loadHome;
     const reads = createOverviewRefresh(async (current) => {
       setError("");
       const update = async <T,>(load: () => Promise<T>, apply: (value: T) => void) => {
@@ -727,8 +730,14 @@ function Overview({
         }
         if (!current()) return;
       }
+      const overview = update(props.load, setData);
+      if (first) {
+        first = false;
+        await overview;
+        if (!current()) return;
+      }
       await Promise.all([
-        update(props.load, setData),
+        overview,
         update(props.loadCalendar, setCalendar),
         update(props.loadMe, setPersonal),
         update(
@@ -753,6 +762,7 @@ function Overview({
     homeReady,
     planningRoot,
     props.loadPlanningGoals,
+    props.loadHome,
     props.load,
     props.loadCalendar,
     props.loadMe,

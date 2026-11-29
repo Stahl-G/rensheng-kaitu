@@ -336,8 +336,12 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       workspaceWriter()(operation).finally(notify),
     ),
   };
-  const request = (method: string, args: unknown[], write?: Parameters<typeof productRequest>[5]) =>
-    productRequest(ws, method, args, options.ask, calendarPush, write, services);
+  const request = (
+    method: string,
+    args: unknown[],
+    write?: Parameters<typeof productRequest>[5],
+    pendingVersionMessage?: string,
+  ) => productRequest(ws, method, args, options.ask, calendarPush, write, services, pendingVersionMessage);
   let atlasRoot = ws.root;
   const stopBackup = startWorkspaceBackup(ws, notify);
   const stopProjectSync = startProjectGithubSync(ws, notify);
@@ -719,6 +723,11 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             ),
           );
         }
+        if (method === "overview") {
+          const body = await home.readFullOverview();
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(body);
+        }
         if (method === "home") {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(home.readSerialized());
@@ -733,7 +742,10 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                     withoutSnapshotTimer(async () => {
                       workspaceGeneration++;
                       await calendarQueue;
-                      await saveExternal();
+                      // moveStorage takes a full source checkpoint after the watchers stop. Wait for
+                      // an existing writer here, rather than do another scan of the same tree.
+                      if (method === "moveStorage") await versionQueue;
+                      else await saveExternal();
                       const opening = method === "workspaceBackup" && args[0] === "activate";
                       const target = opening ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
                       await options.ask?.prepareRelocation(typeof target === "string" ? target : undefined);
@@ -741,6 +753,16 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                       try {
                         await pauseWatching();
                         if (relocate) await options.onWorkspaceChanging?.();
+                        if (method === "moveStorage") {
+                          const oldRoot = ws.root;
+                          const pending = messages.splice(0);
+                          try {
+                            return await request(method, args, undefined, [...new Set(pending)].join("；"));
+                          } catch (error) {
+                            if (ws.root === oldRoot) messages.unshift(...pending);
+                            throw error;
+                          }
+                        }
                         return await request(method, args);
                       } finally {
                         try {
