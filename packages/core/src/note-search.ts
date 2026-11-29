@@ -1,9 +1,10 @@
 import { type FSWatcher, readdirSync, watch } from "node:fs";
 import { setImmediate } from "node:timers/promises";
+import { assertAgentPath } from "./agent-file-policy.js";
 import { excerpt, openIndex } from "./chat-search.js";
 import { readTopicStatus } from "./doing-page.js";
 import { KaituError } from "./errors.js";
-import { readIndexTopics } from "./library.js";
+import { readLibraryDocument } from "./library.js";
 import { redact } from "./redact.js";
 import type { Workspace } from "./workspace.js";
 
@@ -154,17 +155,23 @@ async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
       for (let start = 0; start < files.length; start += 250) {
         db.exec("BEGIN");
         try {
-          readIndexTopics(ws, files.slice(start, start + 250), (file, status, notes) => {
+          for (const file of files.slice(start, start + 250)) {
             if (dirty) remove.run(file);
             state.errors.delete(file);
-            if (status === undefined) return;
-            const { data, body } = readTopicStatus(status);
+            if (!ws.exists(file) || ws.conflictCopy(file)) continue;
+            const { data, body } = readTopicStatus(readLibraryDocument(ws, file));
             if (!data) state.errors.add(file);
             const title =
               typeof data?.title === "string" ? data.title : (body.match(/^#\s+(.+)$/m)?.[1] ?? file);
+            const notesFile = file.replace(/\/STATUS\.md$/, "/notes.md");
+            let notes = "";
+            if (file.startsWith("learning/") && ws.exists(notesFile) && !ws.conflictCopy(notesFile)) {
+              assertAgentPath(ws.root, notesFile);
+              notes = ws.scanText(notesFile) ?? "";
+            }
             // Keep one result per topic so existing UI routing opens its saved learning record.
             insert.run(file, redact(title, "zh-CN"), redact([body, notes].join("\n\n"), "zh-CN"));
-          });
+          }
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");

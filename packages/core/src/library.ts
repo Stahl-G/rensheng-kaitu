@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync } from "node:fs";
-import { agentPathResolver, assertAgentPath } from "./agent-file-policy.js";
+import { assertAgentPath } from "./agent-file-policy.js";
 import { readCalendar } from "./calendar.js";
 import { readDoing } from "./doing-page.js";
 import { type ReadWarning, readIssue, readWarning } from "./errors.js";
@@ -238,13 +238,10 @@ export function readLibrary(ws: Workspace, query: LibraryQuery = {}): LibraryDat
   };
 }
 export function readLibraryDocument(ws: Workspace, file: string) {
-  return readTopicDocument(ws, file, (path) => assertAgentPath(ws.root, path));
-}
-function readTopicDocument(ws: Workspace, file: string, check: (file: string) => unknown) {
   // 资料详情只接受目录页所列的主题状态文档；不为验证一个路径读取其他资料。
   if (!/^(learning|decisions)\/[^./][^/]*\/STATUS\.md$/.test(file) || file.includes("\\"))
     throw new KaituError("找不到这份资料", "NOT_FOUND");
-  check(file);
+  assertAgentPath(ws.root, file);
   if (
     !ws.exists(file) ||
     !lstatSync(ws.resolve(file.slice(0, file.lastIndexOf("/")))).isDirectory() ||
@@ -252,29 +249,6 @@ function readTopicDocument(ws: Workspace, file: string, check: (file: string) =>
   )
     throw new KaituError("找不到这份资料", "NOT_FOUND");
   return ws.readText(file);
-}
-
-/** Synchronous batch only: resolve the protected roots once; still resolve and check *each* target. */
-export function readIndexTopics(
-  ws: Workspace,
-  files: readonly string[],
-  visit: (file: string, status: string | undefined, notes: string) => void,
-) {
-  const check = agentPathResolver(ws.root);
-  for (const file of files) {
-    if (!ws.exists(file) || ws.conflictCopy(file)) {
-      visit(file, undefined, "");
-      continue;
-    }
-    const status = readTopicDocument(ws, file, check);
-    const notesFile = file.replace(/\/STATUS\.md$/, "/notes.md");
-    let notes = "";
-    if (file.startsWith("learning/") && ws.exists(notesFile) && !ws.conflictCopy(notesFile)) {
-      check(notesFile);
-      notes = ws.scanText(notesFile) ?? "";
-    }
-    visit(file, status, notes);
-  }
 }
 
 /** 按日期目录、文件名倒序续读；正文只在这一页或来源筛选命中之前读取。 */
