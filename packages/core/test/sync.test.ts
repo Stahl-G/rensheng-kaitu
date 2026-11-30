@@ -151,6 +151,70 @@ it("relocation commits both roots before its receipt even when ordinary UI saves
   }
 });
 
+it("a clean local rename still commits both checkpoints, reusing the original Git tree", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const [initial] = await history(ws);
+    if (!initial) throw new Error("missing initial checkpoint");
+    const prior = initial.oid;
+    const result = await moveWorkspace(ws, dest, false, "local");
+    const io = { fs, dir: result.path, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { commit: after } = await git.readCommit({ ...io, oid });
+    const { commit: before } = await git.readCommit({ ...io, oid: after.parent[0] });
+    expect(after.message).toContain("你更换了资料存放位置");
+    expect(before.message).toContain("迁移资料前保存");
+    expect(before.parent).toEqual([prior]);
+    expect(after.tree).toBe(before.tree);
+    expect(await snapshot(ws, "ordinary autosave")).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a same-size outside edit during rename reaches the destination tree while watchers are stopped", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    ws.writeText("learning/probe.md", "source");
+    // Another process holding the open file can edit it during the hand-off.
+    const real = git.commit;
+    const writing = vi.spyOn(git, "commit").mockImplementation(async (options) => {
+      const result = await real(options);
+      if (options.dir === old && options.message.includes("迁移资料前保存"))
+        writeFileSync(join(old, "learning/probe.md"), "target");
+      return result;
+    });
+    try {
+      await moveWorkspace(ws, dest, false, "local");
+    } finally {
+      writing.mockRestore();
+    }
+    expect(readFileSync(join(dest, "learning/probe.md"), "utf8")).toBe("target");
+    const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { commit } = await git.readCommit({ ...io, oid });
+    for (const [rev, expected] of [
+      [oid, "target"],
+      [commit.parent[0], "source"],
+    ] as const) {
+      const { blob } = await git.readBlob({ ...io, oid: rev, filepath: "learning/probe.md" });
+      expect(Buffer.from(blob).toString()).toBe(expected);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("a failed source checkpoint does not rename the folder or report success", async () => {
   const home = tmp();
   vi.stubEnv("HOME", home);

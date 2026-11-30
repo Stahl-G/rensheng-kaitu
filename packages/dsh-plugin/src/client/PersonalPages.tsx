@@ -46,7 +46,7 @@ export interface PersonalServices
   ) => Promise<AutomationSettings>;
   exportWorkspace: () => Promise<{ name: string; base64: string }>;
   restoreVersion: (oid: string) => Promise<unknown>;
-  moveStorage: (path: string, drive: boolean, provider?: SyncProvider) => Promise<unknown>;
+  moveStorage: (path: string, drive: boolean, provider?: SyncProvider) => Promise<SettingsData["storage"]>;
   pickStorageFolder: () => Promise<string | null>;
   loadHandover: (locale?: Locale, includeFinance?: boolean) => Promise<HandoverPack>;
   configureFinanceAccess: (id: AgentConnectionId, allowed: boolean) => Promise<unknown>;
@@ -534,21 +534,21 @@ export function PersonalPages(
                 {moving && (
                   <StorageChoice
                     storage={{ ...data.storage, github: !!data.backup.connection }}
-                    moveStorage={props.moveStorage}
+                    moveStorage={async (...args) => {
+                      const storage = await props.moveStorage(...args);
+                      ++loadAttempt.current;
+                      setData((previous) => (previous ? { ...previous, storage } : previous));
+                    }}
                     pickStorageFolder={props.pickStorageFolder}
                     submitLabel={t("迁移到这里", "Move here")}
-                    onDone={async (moved) => {
-                      try {
-                        if (moved) {
-                          await props.refreshWorkspace();
-                          setReceipt(t("资料已迁移", "Notes moved"));
-                        }
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : String(err));
-                      } finally {
-                        // Keep the existing progress visible while the new workspace is reread.
-                        setMoving(false);
-                      }
+                    onDone={(moved) => {
+                      setMoving(false);
+                      if (!moved) return;
+                      setReceipt(t("资料已迁移", "Notes moved"));
+                      void refresh();
+                      void props
+                        .refreshWorkspace()
+                        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                     }}
                   />
                 )}
