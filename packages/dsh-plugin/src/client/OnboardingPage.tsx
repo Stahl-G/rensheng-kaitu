@@ -42,7 +42,7 @@ interface Props
 const primary = `${v2.btn} ${v2["btn-primary"]}`;
 const quiet = `${v2.btn} ${v2["btn-quiet"]}`;
 const focusHeading = (element: HTMLHeadingElement | null) => element?.focus();
-/** 欢迎页之后先选资料放哪；引导里其他步骤的编号不变。 */
+/** 主动打开存放位置时使用；引导里其他步骤的编号不变。 */
 export const STORAGE_STEP = 6;
 
 export function OnboardingPage(props: Props) {
@@ -52,7 +52,6 @@ export function OnboardingPage(props: Props) {
   const { content, choices } = status;
   const [matterText, setMatterText] = useState(props.initialText ?? "");
   const [confirmedGoal, setConfirmedGoal] = useState<string>();
-  const [matterDestination, setMatterDestination] = useState<Destination | null>(null);
   const [entry, setEntry] = useState<"matter" | "memory">("matter");
   const memoryMode = step === 5 || (step === 1 && entry === "memory");
   const firstAi = content.ais.find((ai) => ai.id === choices?.memoryAi) ?? content.ais[0];
@@ -146,18 +145,15 @@ export function OnboardingPage(props: Props) {
     }
   };
   const move = (nextStep: number) => {
-    if (nextStep === 0) setMatterDestination(null);
+    if (nextStep === 0) setConfirmedGoal(undefined);
     if (alive.current) props.setStep(nextStep);
   };
-  const memoryReturn = props.initialSource === "profile" ? "profile" : (matterDestination ?? "today");
+  const memoryReturn = props.initialSource === "profile" ? "profile" : "today";
   const finish = (destination: Destination, receipt?: MemoryImportReceipt) => {
     if (alive.current) props.onComplete(destination, receipt);
   };
   const next = async () => {
-    if (step === 0) {
-      await save({ seen: true });
-      move(choices?.storage ? 1 : STORAGE_STEP);
-    } else if (memoryMode) {
+    if (memoryMode) {
       if (!preview) {
         const result = await props.previewOnboardingMemory(text, ai as OnboardingAi, locale);
         token.current = result.token;
@@ -277,11 +273,6 @@ export function OnboardingPage(props: Props) {
               const firstRun = status.checklist.completed === 0;
               await save({ storage: true });
               if (moved) await props.refresh();
-              if (matterDestination !== null) {
-                setMatterDestination(github ? "connections" : "today");
-                move(1);
-                return;
-              }
               // GitHub 同步在「AI 与连接」里建库或连接已有仓库。
               if (github) finish("connections");
               else if (firstRun) move(1);
@@ -312,19 +303,16 @@ export function OnboardingPage(props: Props) {
           connect={() => move(4)}
           storage={() => move(STORAGE_STEP)}
           busy={busy}
-          start={(text, deferStorage) => {
+          start={(text) => {
             setMatterText(text);
             setConfirmedGoal(text);
-            setMatterDestination("today");
             setEntry("matter");
-            if (deferStorage) {
-              void run(async () => {
-                const pending =
-                  !status.hasUserData && !status.checklist.items.find((i) => i.id === "storage")?.done;
-                await save({ seen: true, ...(pending ? { storage: false } : {}) });
-                move(1);
-              });
-            } else void run(next);
+            void run(async () => {
+              const pending =
+                !status.hasUserData && !status.checklist.items.find((i) => i.id === "storage")?.done;
+              await save({ seen: true, ...(pending ? { storage: false } : {}) });
+              move(1);
+            });
           }}
           memory={() => {
             setEntry("memory");
@@ -382,14 +370,14 @@ export function OnboardingPage(props: Props) {
           <OnboardingMatter
             {...props}
             onBusy={setBusy}
-            initial={matterDestination === null ? status.draft : null}
+            initial={confirmedGoal === undefined ? status.draft : null}
             initialText={matterText}
             initialGoal={confirmedGoal}
             content={content.matter}
             onDone={async () => {
               await save({ seen: true });
               await props.refresh();
-              finish(matterDestination ?? "today");
+              finish("today");
             }}
           />
           <div className={css.footer}>
@@ -397,9 +385,7 @@ export function OnboardingPage(props: Props) {
               {t("上一步", "Back")}
             </button>
             <button type="button" className={v2.link} disabled={busy} onClick={() => void run(skipStep)}>
-              {matterDestination === "connections"
-                ? t("先随便看看，GitHub 稍后设置", "Look around first; set up GitHub later")
-                : t("先随便看看", "Look around first")}
+              {t("先随便看看", "Look around first")}
             </button>
           </div>
         </>
@@ -512,7 +498,7 @@ export function OnboardingPage(props: Props) {
                     </button>
                   </div>
                   {copyState && <output className={v2.small}>{copyState}</output>}
-                  <span className={v2.small}>{aiInfo?.hint}</span>
+                  {aiInfo?.hint && <span className={v2.small}>{aiInfo.hint}</span>}
                 </div>
               </div>
               <div className={css.instruction}>
@@ -530,7 +516,6 @@ export function OnboardingPage(props: Props) {
                     placeholder={t("[工作] 独立开发者……", "[Work] Indie developer…")}
                   />
                   <span className={v2.small}>
-                    {t("想连完整聊天记录一起搬：", "Bring your full chat history too: ")}
                     <button
                       type="button"
                       className={v2.link}
@@ -550,9 +535,7 @@ export function OnboardingPage(props: Props) {
                   ? t(`记下这 ${selected.length} 条`, `Save these ${selected.length}`)
                   : t("完成", "Done")
                 : t("看看认出了什么", "See what it found"),
-              matterDestination === "connections"
-                ? t("跳过记忆搬入，继续设置 GitHub", "Skip memories and set up GitHub")
-                : t("暂不搬入", "Skip import"),
+              t("暂不搬入", "Skip import"),
               !preview && !text.trim(),
             )}
         </>

@@ -658,7 +658,7 @@ export function TodayStart({
   status,
   busy = false,
 }: {
-  start: (text: string, deferStorage?: boolean) => void;
+  start: (text: string) => void;
   memory: () => void;
   connect: () => void;
   storage?: () => void;
@@ -721,7 +721,7 @@ export function TodayStart({
               {t(zh, en)}
             </button>
           ))}
-          <button type="button" className={css.link} disabled={busy} onClick={() => start("", true)}>
+          <button type="button" className={css.link} disabled={busy} onClick={() => start("")}>
             {t("还没想好，我想直接说一段", "Not sure yet; start with a thought")}
           </button>
         </div>
@@ -735,7 +735,13 @@ export function TodayStart({
                 {stepDone(id) ? "✓" : i + 1}
               </span>
               <span className={todayCss.grow}>
-                <b>{title}</b>
+                {i === 0 ? (
+                  <button type="button" className={css.link} disabled={busy} onClick={action}>
+                    {title}
+                  </button>
+                ) : (
+                  <b>{title}</b>
+                )}
               </span>
               {i > 0 && (
                 <button type="button" className={css.btn} onClick={action}>
