@@ -523,7 +523,7 @@ export function OnboardingPage(props: Props) {
                 : t("看看认出了什么", "See what it found"),
               matterDestination === "connections"
                 ? t("跳过记忆搬入，继续设置 GitHub", "Skip memories and set up GitHub")
-                : t("我没有常用的 AI，跳过", "I don't use an AI regularly, skip"),
+                : t("暂不搬入", "Skip import"),
               !preview && !text.trim(),
             )}
         </>
