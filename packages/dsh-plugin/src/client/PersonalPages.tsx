@@ -85,6 +85,8 @@ export function PersonalPages(
       restartGuide: () => void;
       refreshWorkspace: () => Promise<void>;
       onWorkspaceCreated: () => Promise<void>;
+      openMoveForm?: boolean;
+      onStorageConfirmed?: () => Promise<void>;
       subscribe?: (refresh: () => void) => () => void;
       onHandoverAnswer: (answer: string) => Promise<void>;
       locale: Locale;
@@ -104,7 +106,7 @@ export function PersonalPages(
   const [importing, setImporting] = useState(false);
   const [confirmCalendarRemoval, setConfirmCalendarRemoval] = useState(false);
   const [restore, setRestore] = useState<string | null>(null);
-  const [moving, setMoving] = useState(false);
+  const [moving, setMoving] = useState(props.openMoveForm ?? false);
   const [opening, setOpening] = useState<"activate" | "initialize" | null>(null);
   const [workspacePath, setWorkspacePath] = useState("");
   const [ai, setAi] = useState<SettingsData["ai"]>(null);
@@ -541,7 +543,8 @@ export function PersonalPages(
                     }}
                     pickStorageFolder={props.pickStorageFolder}
                     submitLabel={t("迁移到这里", "Move here")}
-                    onDone={(moved) => {
+                    onDone={async (moved) => {
+                      await props.onStorageConfirmed?.();
                       setMoving(false);
                       if (!moved) return;
                       setReceipt(t("资料已迁移", "Notes moved"));
@@ -562,6 +565,7 @@ export function PersonalPages(
                     subscribe={props.subscribe}
                     pickFolder={props.pickStorageFolder}
                     onActivated={props.refreshWorkspace}
+                    onRestored={props.onStorageConfirmed}
                   />
                 )}
                 <section className={css.sec}>

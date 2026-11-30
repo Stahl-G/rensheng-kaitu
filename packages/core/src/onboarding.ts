@@ -288,7 +288,7 @@ export type OnboardingSource = (typeof ONBOARDING.sources)[number]["id"];
 export type OnboardingAi = (typeof ONBOARDING.ais)[number]["id"];
 export interface OnboardingChoices {
   seen?: boolean;
-  /** 引导第一步选过资料放哪。 */
+  /** true：已确认或关闭位置选择；false：主动选择先写，稍后从今天处理。未参与的工作区不提示。 */
   storage?: boolean;
   starts?: OnboardingStart[];
   skipped?: (OnboardingSource | "memory" | "ai" | "plan")[];

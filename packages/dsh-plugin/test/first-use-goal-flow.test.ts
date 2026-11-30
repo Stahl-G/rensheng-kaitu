@@ -15,7 +15,7 @@ import {
 import { type ComponentProps, createElement, useState } from "react";
 import { act, create } from "react-test-renderer";
 import { expect, test, vi } from "vitest";
-import { freshWorkspace } from "../../core/test/helpers.js";
+import { freshWorkspace, tmp } from "../../core/test/helpers.js";
 import { OnboardingMatter } from "../src/client/OnboardingMatter.js";
 import { OnboardingPage, STORAGE_STEP } from "../src/client/OnboardingPage.js";
 import { PlansCard } from "../src/client/Plans.js";
@@ -169,6 +169,54 @@ test("空首页可主动开始，已有目标直达其ID，老用户不出现新
     expect(props.library).not.toHaveBeenCalled();
   } finally {
     if (app) await act(async () => app.unmount());
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+test("直接说一段不迁移资料，推迟的选择可回读，已选过则不再打开提醒", async () => {
+  const ws = await freshWorkspace();
+  const loadSettings = vi.fn();
+  const moveStorage = vi.fn();
+  const options = { stateRoot: tmp() };
+  const Flow = () => {
+    const [step, setStep] = useState(0);
+    const [status, setStatus] = useState(() => onboardingStatus(ws, options));
+    return createElement(OnboardingPage, {
+      status,
+      step,
+      setStep,
+      onStatus: setStatus,
+      builtin: false,
+      loadSettings,
+      moveStorage,
+      chooseOnboarding: (input) => saveOnboardingChoices(ws, input, options),
+      refresh: async () => {},
+      openSource: vi.fn(),
+      onComplete: vi.fn(),
+      onPrompt: vi.fn(),
+    } as ComponentProps<typeof OnboardingPage>);
+  };
+  let app: ReturnType<typeof create> | undefined;
+  try {
+    for (const expected of [false, true]) {
+      if (expected) await saveOnboardingChoices(ws, { storage: true }, options);
+      await act(async () => {
+        app = create(createElement(Flow));
+      });
+      const direct = app?.root
+        .findAllByType("button")
+        .find((button) => button.children.includes("还没想好，我想直接说一段"));
+      expect(direct).toBeDefined();
+      await act(async () => direct?.props.onClick());
+      await vi.waitFor(() => expect(app?.root.findByProps({ id: "onboarding-original" })).toBeDefined());
+      expect(onboardingStatus(ws, options).choices?.storage).toBe(expected);
+      expect(moveStorage).not.toHaveBeenCalled();
+      expect(loadSettings).not.toHaveBeenCalled();
+      await act(async () => app?.unmount());
+      app = undefined;
+    }
+  } finally {
+    if (app) await act(async () => app?.unmount());
     rmSync(ws.root, { recursive: true, force: true });
   }
 });
