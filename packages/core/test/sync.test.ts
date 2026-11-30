@@ -10,6 +10,7 @@ import {
   addTask,
   createProject,
   defaultRoot,
+  deferSnapshots,
   disableSync,
   doctor,
   enableDrive,
@@ -17,6 +18,7 @@ import {
   history,
   historyDirectory,
   initWorkspace,
+  linkProject,
   mcpToken,
   moveWorkspace,
   pendingWorkspaceFiles,
@@ -104,6 +106,100 @@ it("iCloud 往返保持数据、历史、密钥与项目，自定义目录仍可
   } finally {
     download.mockRestore();
     Object.defineProperty(process, "platform", platform);
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("relocation commits both roots before its receipt even when ordinary UI saves are deferred", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const task = await createProject(ws, { title: "Synthetic project", kind: "personal" });
+    const queued: string[] = [];
+    const stop = deferSnapshots(ws, (message) => queued.push(message));
+    try {
+      await linkProject(ws, task.slug, { role: "folder", path: join(old, "learning") });
+      expect(queued.length).toBeGreaterThan(0);
+      const file = `${readProject(ws, task.slug).dir}/STATUS.md`;
+      await moveWorkspace(ws, dest, false, "local", queued.join("；"));
+      // Read actual immutable objects at HEAD and its parent without draining the UI timer.
+      const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+      const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+      const after = await git.readCommit({ ...io, oid });
+      const parent = after.commit.parent[0];
+      expect(parent).toBeTruthy();
+      const before = await git.readCommit({ ...io, oid: parent });
+      expect(before.commit.message).toContain("迁移资料前保存");
+      expect(after.commit.message).toContain("你更换了资料存放位置");
+      expect(
+        Buffer.from((await git.readBlob({ ...io, oid: parent, filepath: file })).blob).toString(),
+      ).toContain(join(old, "learning"));
+      expect(Buffer.from((await git.readBlob({ ...io, oid, filepath: file })).blob).toString()).toContain(
+        join(dest, "learning"),
+      );
+      expect(readdirSync(old)).toEqual(["WORKSPACE-MOVED.md"]);
+    } finally {
+      stop();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a failed source checkpoint does not rename the folder or report success", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const fail = vi
+      .spyOn(git, "statusMatrix")
+      .mockRejectedValueOnce(Object.assign(new Error("synthetic write failure"), { code: "EROFS" }));
+    try {
+      await expect(moveWorkspace(ws, dest, false)).rejects.toMatchObject({ code: "MIGRATION_CHECK" });
+      expect(ws.root).toBe(old);
+      expect(existsSync(join(old, "NOW.md"))).toBe(true);
+      expect(existsSync(dest)).toBe(false);
+    } finally {
+      fail.mockRestore();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a destination checkpoint failure retains the moved folder and pointer, but never reports success", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const matrix = git.statusMatrix;
+    const fail = vi.spyOn(git, "statusMatrix").mockImplementation((options) => {
+      if (options.dir === dest)
+        return Promise.reject(Object.assign(new Error("synthetic write failure"), { code: "EROFS" }));
+      return matrix(options);
+    });
+    try {
+      await expect(moveWorkspace(ws, dest, false)).rejects.toMatchObject({
+        code: "MIGRATION_CHECK",
+        message: expect.stringContaining(dest),
+      });
+      expect(ws.root).toBe(dest);
+      expect(existsSync(join(dest, "NOW.md"))).toBe(true);
+      expect(readFileSync(join(old, "WORKSPACE-MOVED.md"), "utf8")).toContain(dest);
+    } finally {
+      fail.mockRestore();
+    }
+  } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
