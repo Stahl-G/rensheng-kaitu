@@ -17,7 +17,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { doctor } from "./doctor.js";
 import { KaituError } from "./errors.js";
-import { historyNeedsRetry, snapshotNow } from "./history.js";
+import { RenameHistory, historyNeedsRetry, snapshotNow } from "./history.js";
 import { localStateRoot } from "./local-state.js";
 import { refreshOverview } from "./overview.js";
 import { rebaseProjectLinks } from "./projects.js";
@@ -97,6 +97,7 @@ function move(source: string, target: string) {
   mkdirSync(dirname(target), { recursive: true });
   try {
     renameSync(source, target);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
     try {
@@ -106,6 +107,7 @@ function move(source: string, target: string) {
       throw copyError;
     }
     rmSync(source, { recursive: true });
+    return false;
   }
 }
 
@@ -179,10 +181,16 @@ function relocationNote(old: string, target: string) {
 }
 
 // The UI defers ordinary saves. Relocation must finish both Git checks against the
-// correct root before reporting success. An unchanged tree needs no empty commit.
-async function checkpoint(ws: Workspace, message: string, side: "source" | "destination") {
-  await snapshotNow(ws, message);
-  if (historyNeedsRetry(ws)) {
+// correct root before reporting success. Move receipts name two real Git commits.
+async function checkpoint(
+  ws: Workspace,
+  message: string,
+  side: "source" | "destination",
+  force = false,
+  rename?: RenameHistory,
+) {
+  const oid = await snapshotNow(ws, message, new Date(), { checkpoint: force, rename });
+  if (historyNeedsRetry(ws) || (force && !oid)) {
     const status =
       side === "source" ? "迁移前的版本未保存，资料仍在" : "资料已搬到新位置，但迁移后的版本未保存";
     throw new KaituError(`${status}：${ws.root}`, "MIGRATION_CHECK");
@@ -251,6 +259,7 @@ export async function enableSync(
   mode: Exclude<SyncMode, "local">,
   options: { dir?: string; name?: string; provider?: SyncProvider } = {},
   pendingMessage?: string,
+  forceCheckpoint = false,
 ) {
   if (mode !== "icloud" && mode !== "drive") throw new KaituError("请选择 icloud 或 drive", "BAD_ARGS");
   if (syncStatus(ws).mode !== "local")
@@ -284,7 +293,7 @@ export async function enableSync(
   separate(state, target);
   separate(state, old);
   const config = ws.readJson<Record<string, unknown>>(".kaitu/config.json");
-  await checkpoint(ws, beforeMove(pendingMessage), "source");
+  await checkpoint(ws, beforeMove(pendingMessage), "source", forceCheckpoint);
   moveLocalState(join(old, ".kaitu"), state);
   try {
     setStateBinding(old, state, mode);
@@ -310,7 +319,7 @@ export async function enableSync(
   relocationNote(old, target);
   setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
   if (mode === "icloud") requestICloudDownload(target);
-  await checkpoint(ws, `开启 ${PROVIDER_NAMES[provider]} 同步`, "destination");
+  await checkpoint(ws, `开启 ${PROVIDER_NAMES[provider]} 同步`, "destination", forceCheckpoint);
   await verify(ws);
   return syncStatus(ws);
 }
@@ -327,7 +336,12 @@ function previousLocalRoot(state: string): string {
   return existsSync(join(home, "kaitu")) ? join(home, "kaitu") : join(home, "kaitu-ai-memory");
 }
 
-export async function disableSync(ws: Workspace, options: { to?: string } = {}, pendingMessage?: string) {
+export async function disableSync(
+  ws: Workspace,
+  options: { to?: string } = {},
+  pendingMessage?: string,
+  forceCheckpoint = false,
+) {
   if (syncStatus(ws).mode === "local") throw new KaituError("当前是本地模式", "CONFLICT");
   const unavailable = ws.unavailableFiles();
   if (unavailable.length)
@@ -359,7 +373,7 @@ export async function disableSync(ws: Workspace, options: { to?: string } = {}, 
   if (extras.length) throw new KaituError("同步文件夹的 .kaitu/ 有额外文件，请先核对再迁移", "CONFLICT");
   const localState = join(target, ".kaitu");
   const stub = readFileSync(join(old, ".kaitu/config.json"));
-  await checkpoint(ws, beforeMove(pendingMessage), "source");
+  await checkpoint(ws, beforeMove(pendingMessage), "source", forceCheckpoint);
   if (hasReturnMarker()) {
     rmSync(join(target, "WORKSPACE-MOVED.md"));
     rmdirSync(target);
@@ -394,7 +408,7 @@ export async function disableSync(ws: Workspace, options: { to?: string } = {}, 
   rememberWorkspace(target);
   relocationNote(old, target);
   setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
-  await checkpoint(ws, "关闭同步，搬回本机", "destination");
+  await checkpoint(ws, "关闭同步，搬回本机", "destination", forceCheckpoint);
   await verify(ws);
   return syncStatus(ws);
 }
@@ -435,11 +449,13 @@ export async function moveWorkspace(
         ...(provider === undefined || provider === "icloud" || provider === "local" ? {} : { provider }),
       },
       pendingMessage,
+      true,
     );
-  if (!drive && mode !== "local") return disableDrive(ws, { to: destination }, pendingMessage);
+  if (!drive && mode !== "local") return disableDrive(ws, { to: destination }, pendingMessage, true);
   const old = ws.root;
   separate(old, destination);
-  await checkpoint(ws, beforeMove(pendingMessage), "source");
+  const rename = mode === "local" ? new RenameHistory(old) : undefined;
+  await checkpoint(ws, beforeMove(pendingMessage), "source", true, rename);
   const state = stateDirectory(old);
   // 已在同步时换了同步方式（例如 iCloud → 坚果云），绑定和记下的同步方式都要跟着换。
   const next: SyncMode =
@@ -448,7 +464,7 @@ export async function moveWorkspace(
         ? "icloud"
         : "drive"
       : mode;
-  move(old, destination);
+  const renamed = move(old, destination);
   setStateBinding(
     destination,
     mode === "local" ? join(destination, ".kaitu") : state,
@@ -462,7 +478,7 @@ export async function moveWorkspace(
   rememberWorkspace(destination);
   relocationNote(old, destination);
   setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
-  await checkpoint(ws, "你更换了资料存放位置", "destination");
+  await checkpoint(ws, "你更换了资料存放位置", "destination", true, renamed ? rename : undefined);
   await verify(ws);
   return driveStatus(ws);
 }

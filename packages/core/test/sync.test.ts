@@ -18,6 +18,7 @@ import {
   history,
   historyDirectory,
   initWorkspace,
+  invalidateHistoryFile,
   linkProject,
   mcpToken,
   moveWorkspace,
@@ -145,6 +146,106 @@ it("relocation commits both roots before its receipt even when ordinary UI saves
     } finally {
       stop();
     }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a clean local rename still commits both checkpoints, reusing the original Git tree", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const [initial] = await history(ws);
+    if (!initial) throw new Error("missing initial checkpoint");
+    const prior = initial.oid;
+    const result = await moveWorkspace(ws, dest, false, "local");
+    const io = { fs, dir: result.path, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { commit: after } = await git.readCommit({ ...io, oid });
+    const { commit: before } = await git.readCommit({ ...io, oid: after.parent[0] });
+    expect(after.message).toContain("你更换了资料存放位置");
+    expect(before.message).toContain("迁移资料前保存");
+    expect(before.parent).toEqual([prior]);
+    expect(after.tree).toBe(before.tree);
+    expect(await snapshot(ws, "ordinary autosave")).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a same-size outside edit during rename reaches the destination tree while watchers are stopped", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    ws.writeText("learning/probe.md", "source");
+    // The preceding UI save may end with a watcher event without a filename.
+    invalidateHistoryFile(ws, "工作区");
+    const status = vi.spyOn(git, "statusMatrix");
+    // Another process holding the open file can edit it during the hand-off.
+    const real = git.commit;
+    const writing = vi.spyOn(git, "commit").mockImplementation(async (options) => {
+      const result = await real(options);
+      if (options.dir === old && options.message.includes("迁移资料前保存"))
+        writeFileSync(join(old, "learning/probe.md"), "target");
+      return result;
+    });
+    try {
+      await moveWorkspace(ws, dest, false, "local");
+      const destination = status.mock.calls.find(([args]) => args.dir === dest)?.[0];
+      expect(destination?.filepaths).toContain("learning/probe.md");
+      expect(destination?.filepaths).not.toContain("NOW.md");
+    } finally {
+      status.mockRestore();
+      writing.mockRestore();
+    }
+    expect(readFileSync(join(dest, "learning/probe.md"), "utf8")).toBe("target");
+    const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { commit } = await git.readCommit({ ...io, oid });
+    for (const [rev, expected] of [
+      [oid, "target"],
+      [commit.parent[0], "source"],
+    ] as const) {
+      const { blob } = await git.readBlob({ ...io, oid: rev, filepath: "learning/probe.md" });
+      expect(Buffer.from(blob).toString()).toBe(expected);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a file created during rename falls back to a full destination walk and reaches the new HEAD", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const real = git.commit;
+    const writing = vi.spyOn(git, "commit").mockImplementation(async (options) => {
+      const result = await real(options);
+      if (options.dir === old && options.message.includes("迁移资料前保存"))
+        writeFileSync(join(old, "learning/added.md"), "added");
+      return result;
+    });
+    try {
+      await moveWorkspace(ws, dest, false, "local");
+    } finally {
+      writing.mockRestore();
+    }
+    const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { blob } = await git.readBlob({ ...io, oid, filepath: "learning/added.md" });
+    expect(Buffer.from(blob).toString()).toBe("added");
   } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
