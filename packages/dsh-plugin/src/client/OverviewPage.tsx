@@ -26,7 +26,7 @@ import { ExhibitionEntry, type MePageProps } from "./MePage.js";
 import { NavigationIcon, SettingsIcon } from "./NavigationIcon.js";
 import { NewsPage, type NewsPageProps } from "./NewsPage.js";
 import { OnboardingMatter, OnboardingNextCard } from "./OnboardingMatter.js";
-import { OnboardingPage } from "./OnboardingPage.js";
+import { type MemoryImportReceipt, OnboardingPage } from "./OnboardingPage.js";
 import { PersonalPages, type PersonalServices } from "./PersonalPages.js";
 import { PlansCard } from "./Plans.js";
 import { Plugins } from "./Plugins.js";
@@ -215,6 +215,8 @@ export function OverviewPage(props: OverviewPageProps) {
   );
 }
 
+const focusMemoryReceipt = (heading: HTMLHeadingElement | null) => heading?.focus();
+
 function Overview({
   pluginModules,
   locale,
@@ -307,6 +309,14 @@ function Overview({
   const [data, setData] = useState<OverviewData | null>(null);
   const [homeState, setHomeState] = useState<import("@kaitu/core").HomeState | null>(null);
   const workspaceRoot = data?.root;
+  const [memoryReceipt, setMemoryReceipt] = useState<
+    ({ root?: string; view: View } & MemoryImportReceipt) | null
+  >(null);
+  useEffect(() => {
+    setMemoryReceipt((receipt) =>
+      receipt && receipt.root === workspaceRoot && receipt.view === view ? receipt : null,
+    );
+  }, [workspaceRoot, view]);
   const resultOwners = useRef(new Map<string, ReturnType<typeof createTodayBoardSession>>());
   const ownerRoot = workspaceRoot ?? "";
   const resultOwner =
@@ -975,6 +985,7 @@ function Overview({
     }
   };
   const startGuide = (step = 0, source?: string) => {
+    setMemoryReceipt(null);
     setGuideKey((current) => current + 1);
     setGuideSource(source);
     setGuide(step);
@@ -1440,6 +1451,32 @@ function Overview({
     ),
   };
 
+  const importReceipt = memoryReceipt &&
+    memoryReceipt.root === workspaceRoot &&
+    memoryReceipt.view === view &&
+    !guideVisible && (
+      <section className={`${css.card} ${css.memoryReceipt}`} aria-labelledby="memory-import-receipt">
+        <h2 id="memory-import-receipt" tabIndex={-1} ref={focusMemoryReceipt}>
+          {t(
+            `已记下 ${memoryReceipt.rows.length} 条`,
+            `Saved ${memoryReceipt.rows.length} ${memoryReceipt.rows.length === 1 ? "item" : "items"}`,
+          )}
+        </h2>
+        {memoryReceipt.rows.length > 0 && (
+          <ul>
+            {memoryReceipt.rows.map((row) => (
+              <li key={row.id}>{row.text}</li>
+            ))}
+          </ul>
+        )}
+        {memoryReceipt.choicesError && (
+          <p role="alert" className={css.error}>
+            {t("未能保存引导选项", "Could not save setup preferences")}: {memoryReceipt.choicesError}
+          </p>
+        )}
+      </section>
+    );
+
   return (
     <div
       className={`${css.app} ${props.loadHome ? css.referenceApp : ""}`}
@@ -1535,6 +1572,7 @@ function Overview({
       <main
         className={`${css.content} ${view === "ask" ? css.askContent : ""} ${view === "explore" ? css.exploreContent : ""} ${view === "overview" ? `${todayCss.page} ${props.loadHome ? css.todayContent : ""}` : ""}`}
       >
+        {view !== "profile" && importReceipt}
         {props.desktopUpdate && view !== "settings" && (
           <FeatureUpdates request={props.desktopUpdate} compact />
         )}
@@ -1594,10 +1632,13 @@ function Overview({
               refresh={refresh}
               openSource={openSource}
               onPrompt={prompt}
-              onComplete={(destination) => {
+              onComplete={(destination, receipt) => {
+                if (currentWorkspace.current !== workspaceRoot) return;
+                const target = destination === "today" ? "overview" : destination;
+                if (receipt) setMemoryReceipt({ root: workspaceRoot, view: target, ...receipt });
                 setGuide(null);
                 if (destination === "ask") manageAi(true);
-                else setView(destination === "connections" ? "connections" : "overview");
+                else setView(target);
                 void refresh();
               }}
             />
@@ -2232,7 +2273,8 @@ function Overview({
             view={view as "profile" | "connections" | "settings"}
             navigate={setView}
             restartGuide={() => startGuide()}
-            onImportMemory={() => startGuide(5)}
+            importReceipt={importReceipt}
+            onImportMemory={() => startGuide(5, "profile")}
             exhibition={
               openLifePortrait &&
               props.renderAsk &&
