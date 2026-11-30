@@ -312,12 +312,19 @@ export function OnboardingPage(props: Props) {
           connect={() => move(4)}
           storage={() => move(STORAGE_STEP)}
           busy={busy}
-          start={(text) => {
+          start={(text, deferStorage) => {
             setMatterText(text);
             setConfirmedGoal(text);
             setMatterDestination("today");
             setEntry("matter");
-            void run(next);
+            if (deferStorage) {
+              void run(async () => {
+                const pending =
+                  !status.hasUserData && !status.checklist.items.find((i) => i.id === "storage")?.done;
+                await save({ seen: true, ...(pending ? { storage: false } : {}) });
+                move(1);
+              });
+            } else void run(next);
           }}
           memory={() => {
             setEntry("memory");

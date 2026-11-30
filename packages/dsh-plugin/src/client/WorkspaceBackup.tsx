@@ -9,11 +9,13 @@ export function WorkspaceBackup({
   subscribe,
   pickFolder,
   onActivated,
+  onRestored,
 }: {
   request: WorkspaceBackupRequest;
   subscribe?: (refresh: () => void) => () => void;
   pickFolder: () => Promise<string | null>;
   onActivated: () => Promise<void>;
+  onRestored?: () => Promise<void>;
 }) {
   const t = useT();
   const [status, setStatus] = useState<Status>();
@@ -92,8 +94,10 @@ export function WorkspaceBackup({
     try {
       const r = await request(action, input);
       setToken("");
-      if (action === "restore") setRestored((r as { root: string }).root);
-      else setStatus(r as Status);
+      if (action === "restore") {
+        setRestored((r as { root: string }).root);
+        await onRestored?.();
+      } else setStatus(r as Status);
       if (action === "activate") {
         setRestored("");
         await onActivated();

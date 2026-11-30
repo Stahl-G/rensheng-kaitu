@@ -1218,6 +1218,17 @@ button.stepTitle {
   flex-direction: column;
   gap: 16px;
 }
+.storageTask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.storageTask > button:last-child {
+  margin-inline-start: auto;
+}
 .scheduleCard {
   padding: 16px 18px;
   display: flex;

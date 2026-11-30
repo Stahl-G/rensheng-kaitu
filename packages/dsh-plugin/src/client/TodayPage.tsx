@@ -57,12 +57,14 @@ export function LifeHome({
   resultAction,
   schedule,
   reviewLinks,
+  storageTask,
   session,
 }: {
   session?: TodayBoardSession;
   resultAction?: import("./result-session.js").ResultTransport;
   schedule?: ReactNode;
   reviewLinks?: ReactNode;
+  storageTask?: ReactNode;
   save?: (text: string) => void;
   home?: import("@kaitu/core").HomeState | null;
   loadProjects: () => Promise<DoingProject[]>;
@@ -474,10 +476,11 @@ export function LifeHome({
             {askError && <p role="alert">{askError}</p>}
           </form>
         )}
-        {home && (schedule || reviewLinks) && (
+        {(storageTask || (home && (schedule || reviewLinks))) && (
           <aside className={todayCss.todayAside}>
-            {schedule}
-            {reviewLinks}
+            {storageTask}
+            {home && schedule}
+            {home && reviewLinks}
           </aside>
         )}
       </div>
@@ -655,7 +658,7 @@ export function TodayStart({
   status,
   busy = false,
 }: {
-  start: (text: string) => void;
+  start: (text: string, deferStorage?: boolean) => void;
   memory: () => void;
   connect: () => void;
   storage?: () => void;
@@ -718,7 +721,7 @@ export function TodayStart({
               {t(zh, en)}
             </button>
           ))}
-          <button type="button" className={css.link} onClick={() => start("")}>
+          <button type="button" className={css.link} disabled={busy} onClick={() => start("", true)}>
             {t("还没想好，我想直接说一段", "Not sure yet; start with a thought")}
           </button>
         </div>

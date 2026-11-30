@@ -244,6 +244,14 @@ function Overview({
   const [guideKey, setGuideKey] = useState(0);
   const [guideSource, setGuideSource] = useState<string>();
   const [guideText, setGuideText] = useState("");
+  const [openMoveForm, setOpenMoveForm] = useState(false);
+  const storagePending =
+    onboarding?.choices?.storage === false &&
+    !onboarding.checklist.items.find((i) => i.id === "storage")?.done;
+  const finishStorageTask = async () => {
+    const result = await props.chooseOnboarding({ storage: true });
+    setOnboarding(result.status);
+  };
   const [adoptedTasks, setAdoptedTasks] = useState<{ day: string; ids: string[] }>({ day: "", ids: [] });
   const [calendarAdding, setCalendarAdding] = useState(false);
   const [financeImporting, setFinanceImporting] = useState(false);
@@ -271,6 +279,9 @@ function Overview({
     connectionSection,
     setConnectionSection,
   } = usePanelNavigation(props.navigation, !!props.initialChatDraft);
+  useEffect(() => {
+    if (view !== "settings") setOpenMoveForm(false);
+  }, [view]);
   const [openedPlugins, setOpenedPlugins] = useState<string[]>([]);
   const pluginRemoved = useCallback(
     (id: string) => {
@@ -1667,6 +1678,47 @@ function Overview({
                 }
                 session={todaySession.current.board}
                 readOriginal={props.readOnboardingMatter}
+                storageTask={
+                  storagePending && (
+                    <section className={todayCss.storageTask} aria-label={t("存放位置", "Storage location")}>
+                      <button
+                        type="button"
+                        className={css.link}
+                        onClick={() => {
+                          setOpenMoveForm(true);
+                          setConnectionSection("storage");
+                          setView("settings");
+                        }}
+                      >
+                        {t("换存放位置", "Change storage location")}
+                      </button>
+                      {props.workspaceBackup && (
+                        <>
+                          <span aria-hidden="true">/</span>
+                          <button
+                            type="button"
+                            className={css.link}
+                            onClick={() => {
+                              setConnectionSection("backup");
+                              setView("settings");
+                            }}
+                          >
+                            {t("从 GitHub 恢复", "Restore from GitHub")}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className={css.link}
+                        aria-label={t("关闭存放位置提醒", "Dismiss storage reminder")}
+                        disabled={busy}
+                        onClick={() => void run(finishStorageTask)}
+                      >
+                        {t("关闭", "Dismiss")}
+                      </button>
+                    </section>
+                  )
+                }
                 resultAction={workspaceRoot && props.resultAction ? resultAction : undefined}
                 schedule={
                   data?.blocks.length ? (
@@ -2292,6 +2344,8 @@ function Overview({
               ) : undefined
             }
             refreshWorkspace={refreshWorkspace}
+            openMoveForm={openMoveForm}
+            onStorageConfirmed={storagePending ? finishStorageTask : undefined}
             onWorkspaceCreated={async () => {
               await props.chooseOnboarding({ storage: true });
               await refreshWorkspace();
