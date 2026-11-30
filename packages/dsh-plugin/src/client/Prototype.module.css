@@ -535,6 +535,24 @@ button.avatar:active:not(:disabled) {
   border-radius: var(--radius);
   box-shadow: none;
 }
+.memoryReceipt {
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.memoryReceipt h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.memoryReceipt ul {
+  margin: 8px 0 0;
+  padding-inline-start: 22px;
+  max-height: 30vh;
+  overflow: auto;
+}
+.todayContent > .memoryReceipt {
+  margin: 20px clamp(16px, 2.5vw, 32px) 0;
+}
 .chip {
   display: inline-flex;
   align-items: center;

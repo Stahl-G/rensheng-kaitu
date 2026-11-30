@@ -172,6 +172,36 @@ it("连续标签各归目标和记忆，尾部分隔符不写入正文，隔天�
   }
 });
 
+it("搬入回执不包含取消、预览后已经写入或重复的条目，按原顺序显示", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kaitu-onboarding-receipt-"));
+  const options = { stateRoot: join(root, "state") };
+  try {
+    const ws = await clonedWorkspace("Asia/Shanghai", join(root, "ws"));
+    const preview = previewOnboardingMemory(
+      ws,
+      "[事实] 入库中\n[目标] 试印\n[项目] 刻板\n[事实] 不保存\n[偏好] 蓝标",
+      "chatgpt",
+      options,
+    );
+    await addMemory(ws, { type: "context", name: "concurrent", text: "入库中" });
+    const result = await confirmOnboardingMemory(
+      ws,
+      preview.token,
+      ["line-5", "line-3", "line-2", "line-1"],
+      options,
+    );
+    expect(result.savedIds).toEqual(["line-2", "line-3", "line-5"]);
+    expect(result).toMatchObject({ goals: 1, projects: 1, skipped: 1 });
+    expect(
+      listMemories(ws)
+        .map((row) => row.text)
+        .sort(),
+    ).toEqual(["入库中", "蓝标"].sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("本地接口只确认预览中所选的记忆，整批一个版本并能撤销", async () => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-onboarding-"));
   const previousState = process.env.KAITU_LOCAL_STATE_DIR;
@@ -196,6 +226,7 @@ it("本地接口只确认预览中所选的记忆，整批一个版本并能撤�
       await call("onboardingMemoryConfirm", [preview.token, ["line-1", "line-2"]])
     ).json();
     expect(result.before).toBe(before[0]?.oid);
+    expect(result.savedIds).toEqual(["line-1", "line-2"]);
     expect(
       listMemories(ws)
         .map((entry) => entry.text)
@@ -582,7 +613,13 @@ it("搬来的目标、项目和在考虑的事进对应模块，今天页列出�
       preview.candidates.map((item) => item.id),
       { ...options, targets: { [work]: "memory" } },
     );
-    expect(result).toMatchObject({ goals: 2, projects: 1, directions: 1, skipped: 0 });
+    expect(result).toMatchObject({
+      goals: 2,
+      projects: 1,
+      directions: 1,
+      skipped: 0,
+      savedIds: preview.candidates.map((entry) => entry.id),
+    });
     expect(
       listMemories(ws)
         .map((entry) => entry.text)
@@ -678,7 +715,7 @@ it("搬入时括号里的条件和记下的时间都留着；已有记忆也能�
     expect(archived.join("\n")).toContain("[目标] 2027 年 3 月前转岗做产品经理 （2026-08）");
     expect(archived.join("\n")).toContain("[在考虑] 是否去杭州（取决于孩子入学）");
     const again = await bring();
-    expect(again.result).toMatchObject({ goals: 0, projects: 0, directions: 0 });
+    expect(again.result).toMatchObject({ goals: 0, projects: 0, directions: 0, savedIds: [] });
     expect(listProjects(ws)).toHaveLength(3);
     // 之后再搬来的「Volume I」是另一个项目，不能因为是「Volume II」的前缀被当成重复。
     const later = previewOnboardingMemory(ws, `[项目] ${long} Volume I`, "chatgpt", options);

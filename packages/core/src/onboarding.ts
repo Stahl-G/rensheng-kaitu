@@ -371,6 +371,8 @@ export interface OnboardingMemoryPreview {
   candidates: MemoryCandidate[];
 }
 export interface OnboardingMemoryResult {
+  /** IDs from the preview that created records, in their original order. */
+  savedIds: string[];
   entries: Memory[];
   version: string | null;
   before: string | null;
@@ -752,9 +754,15 @@ export async function confirmOnboardingMemory(
       ),
       "BAD_ARGS",
     );
-  const goalsBefore = ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json").length : 0;
   const before = (await history(ws, { limit: 1 }))[0]?.oid ?? null;
-  let written = { entries: [] as Memory[], skipped: 0, projects: 0, directions: 0 };
+  let written = {
+    entries: [] as Memory[],
+    savedIds: [] as string[],
+    skipped: 0,
+    goals: 0,
+    projects: 0,
+    directions: 0,
+  };
   await batchSnapshot(
     ws,
     () => pick(locale, `从 ${aiInfo(preview.ai).name} 搬来资料`, `Imported from ${aiInfo(preview.ai).name}`),
@@ -762,34 +770,31 @@ export async function confirmOnboardingMemory(
       written = await writeImported(ws, routed, preview.ai, locale);
     },
   );
-  const goals = (ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json").length : 0) - goalsBefore;
   const latest = (await history(ws, { limit: 1 }))[0]?.oid ?? null;
   cancelOnboardingPreview(ws, token, options);
   return {
-    entries: written.entries,
+    ...written,
     version: latest !== before ? latest : null,
     before,
-    skipped: written.skipped,
-    goals,
-    projects: written.projects,
-    directions: written.directions,
   };
 }
 /** 把搬来的条目按去向写进记忆、目标、项目和方向；调用方负责快照。 */
 async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: OnboardingAi, locale: Locale) {
   const name = aiInfo(ai).name;
   const existing = new Set(listMemories(ws).map((entry) => withoutPrefix(entry.text.trim())));
-  const inputs = chosen
-    .filter((entry) => entry.target === "memory" && !existing.has(withoutPrefix(entry.text)))
-    .map(({ type, name: title, text }) => ({
-      type,
-      name: title,
-      text,
-      source: pick(locale, `从 ${name} 搬来`, `Imported from ${name}`),
-    }));
+  const memoryRows = chosen.filter(
+    (entry) => entry.target === "memory" && !existing.has(withoutPrefix(entry.text)),
+  );
+  const inputs = memoryRows.map(({ type, name: title, text }) => ({
+    type,
+    name: title,
+    text,
+    source: pick(locale, `从 ${name} 搬来`, `Imported from ${name}`),
+  }));
   const date = localDate(new Date(), ws.timeZone());
   const routed = chosen.filter((entry) => entry.target !== "memory");
   const result = await importMemories(ws, inputs, { by: `import:${ai}`, actor: `从 ${name} 搬来：` });
+  const saved = new Set(memoryRows.map((entry) => entry.id));
   // 搬进目标、项目、方向的原文整段留档：括号里的条件和记下的时间都能查回。
   if (routed.length)
     ws.writeText(
@@ -804,8 +809,13 @@ async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: Onboa
         routed.map((entry) => entry.original).join("\n"),
       ),
     );
-  for (const entry of chosen.filter((item) => item.target === "goal"))
-    upsertGoal(ws, entry.content, ai as GoalOrigin, date);
+  let goals = 0;
+  for (const entry of chosen.filter((item) => item.target === "goal")) {
+    if (upsertGoal(ws, entry.content, ai as GoalOrigin, date).created) {
+      goals++;
+      saved.add(entry.id);
+    }
+  }
   // 项目按完整内容判断是否重复；标题可以截短，但截短后撞名就加序号，不吞掉另一项。
   const known = listProjects(ws);
   const titles = new Set(known.map((project) => project.title));
@@ -841,6 +851,7 @@ async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: Onboa
       `${ws.readText(notes).trimEnd()}\n\n${pick(locale, `来源：从 ${name} 搬来（${date}）`, `Source: imported from ${name} (${date})`)}\n\n${entry.text}\n`,
     );
     projects++;
+    saved.add(entry.id);
   }
   const hasDirections = listRecordTypes(ws).some((ref) => ref.type === "direction");
   const directionTitles = new Set(
@@ -864,9 +875,12 @@ async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: Onboa
       "user",
     );
     directions++;
+    saved.add(entry.id);
   }
   return {
     entries: result.entries,
+    savedIds: chosen.filter((entry) => saved.has(entry.id)).map((entry) => entry.id),
+    goals,
     skipped: chosen.filter((item) => item.target === "memory").length - inputs.length,
     projects,
     directions,

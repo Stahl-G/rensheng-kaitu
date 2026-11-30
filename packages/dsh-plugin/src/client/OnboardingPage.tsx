@@ -16,7 +16,12 @@ import { TodayStart } from "./TodayPage.js";
 import { useLocale, useT } from "./i18n.js";
 import type { OnboardingServices } from "./onboarding-services.js";
 
-type Destination = "today" | "ask" | "connections";
+export interface MemoryImportReceipt {
+  rows: { id: string; text: string }[];
+  choicesError?: string;
+}
+
+type Destination = "today" | "ask" | "connections" | "profile";
 type Panel = "apple-health" | "chatgpt-conversations" | "projects" | "news";
 interface Props
   extends OnboardingServices,
@@ -30,7 +35,7 @@ interface Props
   setStep: (step: number) => void;
   onStatus: (status: OnboardingStatus) => void;
   refresh: () => Promise<void>;
-  onComplete: (destination: Destination) => void;
+  onComplete: (destination: Destination, receipt?: MemoryImportReceipt) => void;
   openSource: (source: string) => void;
   onPrompt: (text: string) => void;
 }
@@ -144,8 +149,9 @@ export function OnboardingPage(props: Props) {
     if (nextStep === 0) setMatterDestination(null);
     if (alive.current) props.setStep(nextStep);
   };
-  const finish = (destination: Destination) => {
-    if (alive.current) props.onComplete(destination);
+  const memoryReturn = props.initialSource === "profile" ? "profile" : (matterDestination ?? "today");
+  const finish = (destination: Destination, receipt?: MemoryImportReceipt) => {
+    if (alive.current) props.onComplete(destination, receipt);
   };
   const next = async () => {
     if (step === 0) {
@@ -166,20 +172,29 @@ export function OnboardingPage(props: Props) {
         );
       } else {
         confirming.current = true;
+        let rows: MemoryImportReceipt["rows"];
         try {
-          await props.confirmOnboardingMemory(
+          const result = await props.confirmOnboardingMemory(
             preview.token,
             selected,
             Object.fromEntries(Object.entries(targets).filter(([id]) => selected.includes(id))),
           );
+          const ids = new Set(result.savedIds);
+          rows = preview.candidates
+            .filter((entry) => ids.has(entry.id))
+            .map(({ id, text }) => ({ id, text }));
           token.current = null;
           setPreview(null);
         } finally {
           confirming.current = false;
         }
-        await save({ memoryAi: ai as OnboardingAi, skipped: skip(["memory"], false) });
-        finish(matterDestination ?? "today");
-        await props.refresh();
+        // These preferences are separate from the committed records. Never ask to import them again.
+        try {
+          await save({ memoryAi: ai as OnboardingAi, skipped: skip(["memory"], false) });
+          finish(memoryReturn, { rows });
+        } catch (err) {
+          finish(memoryReturn, { rows, choicesError: err instanceof Error ? err.message : String(err) });
+        }
       }
     } else if (step === 2) {
       await save({ starts });
@@ -208,7 +223,7 @@ export function OnboardingPage(props: Props) {
         : {}),
       ...(step === 4 ? { aiChoice: "none", skipped: skip(["ai"], true) } : {}),
     });
-    finish(memoryMode ? (matterDestination ?? "today") : "today");
+    finish(memoryMode ? memoryReturn : "today");
   };
   const back = async () => {
     setError("");
@@ -322,8 +337,15 @@ export function OnboardingPage(props: Props) {
   return (
     <section className={`${css.flow} ${v2.card}`} aria-label={t("开始使用", "Get started")} aria-busy={busy}>
       {step >= 2 && (
-        <button type="button" className={v2.link} disabled={busy} onClick={() => finish("today")}>
-          {t("← 回到今天", "← Back to Today")}
+        <button
+          type="button"
+          className={v2.link}
+          disabled={busy}
+          onClick={() => finish(props.initialSource === "profile" ? "profile" : "today")}
+        >
+          {props.initialSource === "profile"
+            ? t("← 回到个人档案", "← Back to profile")
+            : t("← 回到今天", "← Back to Today")}
         </button>
       )}
       {step === 1 && (
