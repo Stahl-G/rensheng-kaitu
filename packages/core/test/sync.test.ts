@@ -223,6 +223,35 @@ it("a same-size outside edit during rename reaches the destination tree while wa
   }
 });
 
+it("a file created during rename falls back to a full destination walk and reaches the new HEAD", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const real = git.commit;
+    const writing = vi.spyOn(git, "commit").mockImplementation(async (options) => {
+      const result = await real(options);
+      if (options.dir === old && options.message.includes("迁移资料前保存"))
+        writeFileSync(join(old, "learning/added.md"), "added");
+      return result;
+    });
+    try {
+      await moveWorkspace(ws, dest, false, "local");
+    } finally {
+      writing.mockRestore();
+    }
+    const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { blob } = await git.readBlob({ ...io, oid, filepath: "learning/added.md" });
+    expect(Buffer.from(blob).toString()).toBe("added");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("a failed source checkpoint does not rename the folder or report success", async () => {
   const home = tmp();
   vi.stubEnv("HOME", home);
