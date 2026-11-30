@@ -173,8 +173,11 @@ const promisesWithoutTemp = {
 };
 const plainHistoryFs = { ...fs, promises: promisesWithoutTemp };
 
-function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map()) {
-  if (!ws.isICloud && !changed.size) return plainHistoryFs;
+function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map(), witness?: RenameHistory) {
+  // Capture real disk metadata before invalidation changes mtime for Git. An unnamed
+  // watcher event must reread the source, not invalidate every destination path again.
+  const base = witness ? witness.observe(plainHistoryFs) : plainHistoryFs;
+  if (!ws.isICloud && !changed.size) return base;
   const gitdir = historyDirectory(ws);
   // 事件没有文件名时，整棵工作树都可能有同秒等长的改写。
   const wholeWorkspace = changed.has("工作区") || changed.has(".");
@@ -190,7 +193,7 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
     return fs.promises.readFile(path, options);
   }) as typeof fs.promises.readFile;
   const lstat = (async (...args: Parameters<typeof fs.promises.lstat>) => {
-    const stat = await fs.promises.lstat(...args);
+    const stat = await base.promises.lstat(...args);
     const path = resolve(String(args[0]));
     // 用户目录事件不能使 Git 自己的索引失效，否则每个工作区条目都会重读整份 index。
     if (path === gitdir || path.startsWith(`${gitdir}${sep}`)) return stat;
@@ -210,7 +213,7 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
     }
     return stat;
   }) as typeof fs.promises.lstat;
-  return { ...fs, promises: { ...promisesWithoutTemp, ...(ws.isICloud ? { readFile } : {}), lstat } };
+  return { ...fs, promises: { ...base.promises, ...(ws.isICloud ? { readFile } : {}), lstat } };
 }
 
 function snapshotFile(ws: Workspace, file: string): boolean {
@@ -555,8 +558,7 @@ async function saveSnapshot(
     options.changedOnly && current && changedFiles.size && knownPaths
       ? [...changedFiles.keys(), "OVERVIEW.md"]
       : undefined;
-  const liveFs = historyFs(ws, changedFiles);
-  const statusFs = rename?.source === dir ? rename.observe(liveFs) : liveFs;
+  const statusFs = historyFs(ws, changedFiles, rename?.source === dir ? rename : undefined);
   const matrix =
     (filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
     (await git.statusMatrix({

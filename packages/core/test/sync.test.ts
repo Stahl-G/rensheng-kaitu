@@ -18,6 +18,7 @@ import {
   history,
   historyDirectory,
   initWorkspace,
+  invalidateHistoryFile,
   linkProject,
   mcpToken,
   moveWorkspace,
@@ -185,6 +186,9 @@ it("a same-size outside edit during rename reaches the destination tree while wa
     const dest = join(home, "new");
     const ws = await initWorkspace(old);
     ws.writeText("learning/probe.md", "source");
+    // The preceding UI save may end with a watcher event without a filename.
+    invalidateHistoryFile(ws, "工作区");
+    const status = vi.spyOn(git, "statusMatrix");
     // Another process holding the open file can edit it during the hand-off.
     const real = git.commit;
     const writing = vi.spyOn(git, "commit").mockImplementation(async (options) => {
@@ -195,7 +199,11 @@ it("a same-size outside edit during rename reaches the destination tree while wa
     });
     try {
       await moveWorkspace(ws, dest, false, "local");
+      const destination = status.mock.calls.find(([args]) => args.dir === dest)?.[0];
+      expect(destination?.filepaths).toContain("learning/probe.md");
+      expect(destination?.filepaths).not.toContain("NOW.md");
     } finally {
+      status.mockRestore();
       writing.mockRestore();
     }
     expect(readFileSync(join(dest, "learning/probe.md"), "utf8")).toBe("target");
