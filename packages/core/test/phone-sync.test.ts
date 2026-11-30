@@ -1,5 +1,7 @@
-import { chmodSync, cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { expect, it, onTestFailed, vi } from "vitest";
 import { assertAgentWrite } from "../src/agent-file-policy.js";
 import { parseFrontmatter, stringifyFrontmatter } from "../src/frontmatter.js";
@@ -48,21 +50,49 @@ const phoneFile = (suffix: string) => `inbox/agents/ios-3fa9c1d2-${ulid()}.${suf
 
 it("background phone computation publishes through the owner queue and discards a moved root", async () => {
   const started = performance.now();
+  const times: [string, number][] = [];
+  const mark = (name: string) => times.push([name, Math.round((performance.now() - started) * 10) / 10]);
+  const log = (outcome: string) => {
+    process.stderr.write(
+      `${JSON.stringify({ phoneRootTrace: outcome, node: process.version, phase, times })}\n`,
+    );
+  };
   let phase = "initialize";
   const errors: unknown[] = [];
   onTestFailed(() => {
+    log("failed");
     console.error("phone-background-stage", {
       phase,
       elapsedMs: performance.now() - started,
       errors: errors.map(String),
     });
   });
-  const ws = await clonedWorkspace();
+  // Observe the real top-level seed copy without changing the shared seed helper.
+  const root = join(tmp(), "kaitu");
+  const copy = fs.cpSync;
+  const copySpy = vi.spyOn(fs, "cpSync").mockImplementation((src, dest, options) => {
+    if (dest !== root) return copy(src, dest, options);
+    mark("seed-ready");
+    copy(src, dest, options);
+    mark("first-copy-done");
+  });
+  let ws: Workspace;
+  try {
+    syncBuiltinESMExports();
+    mark("clone-start");
+    ws = await clonedWorkspace(undefined, root);
+    mark("first-open-done");
+  } finally {
+    copySpy.mockRestore();
+    syncBuiltinESMExports();
+  }
   const otherRoot = join(tmp(), "kaitu");
   // Reuse the maintained clone while keeping both roots independently writable.
+  mark("second-copy-start");
   cpSync(ws.root, otherRoot, { recursive: true });
+  mark("second-copy-done");
   const other = new Workspace(otherRoot, { maintain: false });
-  const root = ws.root;
+  mark("second-open-done");
   addRecord(ws, "task", { title: "Old root" });
   addRecord(other, "task", { title: "New root" });
   const original = ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined;
@@ -74,20 +104,49 @@ it("background phone computation publishes through the owner queue and discards 
   let queued = false;
   // Observe real writes: final file contents alone cannot rule out an old
   // snapshot briefly appearing in the new folder before it is overwritten.
-  const writes = vi.spyOn(ws, "writeJson");
+  const writeJson = ws.writeJson.bind(ws);
+  const writes = vi.spyOn(ws, "writeJson").mockImplementation((file, ...rest) => {
+    writeJson(file, ...rest);
+    if (file === "phone/today.json") mark("today-written");
+  });
+  // Time dispatch → actual reply, including worker startup/IPC (not pure CPU time).
+  const post = Worker.prototype.postMessage;
+  const postSpy = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker,
+    ...args
+  ) {
+    const target = args[0]?.root;
+    if (target === root || target === otherRoot) {
+      const pass = target === root ? "old" : "new";
+      mark(`${pass}-worker-post`);
+      this.prependOnceListener("message", (reply) =>
+        mark(`${pass}-worker-${reply.error ? "error" : reply.prepared ? "prepared" : "current"}`),
+      );
+    }
+    return post.apply(this, args);
+  });
+  mark("background-start");
   const stop = startPhoneSnapshots(
     ws,
     (error) => errors.push(error),
     async (operation) => {
+      const pass = ws.root === root ? "old" : "new";
+      mark(`${pass}-owner-enter`);
       queued = true;
       await gate;
-      return operation();
+      mark(`${pass}-owner-run`);
+      try {
+        return await operation();
+      } finally {
+        mark(`${pass}-owner-return`);
+      }
     },
   );
   try {
     phase = "waiting-owner-queue";
     await expect.poll(() => queued, { timeout: 15000 }).toBe(true);
     expect(ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined).toBe(original);
+    mark("swap");
     ws.root = other.root;
     release();
     phase = "waiting-new-root";
@@ -102,6 +161,7 @@ it("background phone computation publishes through the owner queue and discards 
         { timeout: 15000 },
       )
       .toEqual(["New root"]);
+    mark("new-content-visible");
     expect(errors).toEqual([]);
     phase = "closing";
     await stop();
@@ -119,10 +179,13 @@ it("background phone computation publishes through the owner queue and discards 
   } finally {
     release();
     await stop();
+    postSpy.mockRestore();
     status.mockRestore();
     writes.mockRestore();
     rmSync(root, { recursive: true, force: true });
     rmSync(other.root, { recursive: true, force: true });
+    mark("cleanup-done");
+    log("cleanup");
   }
 });
 
