@@ -308,3 +308,37 @@ test.skipIf(process.platform === "win32").each([
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("资料放哪选磁盘根目录时照旧在下面建 kaitu-ai-memory", async () => {
+  const ws = await freshWorkspace();
+  let app: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      app = create(
+        createElement(StorageChoice, {
+          storage: driveStatus(ws),
+          moveStorage: vi.fn(),
+          workspaceBackup: (operation: string, input?: Record<string, unknown>) =>
+            workspaceBackupRequest(ws, operation, input ?? {}),
+          pickStorageFolder: async () => "/",
+          onDone: vi.fn(),
+          submitLabel: "下一步",
+        }),
+      );
+    });
+    await act(async () =>
+      app?.root
+        .findAllByType("button")
+        .find((button) => button.children.includes("选择文件夹…"))
+        ?.props.onClick(),
+    );
+    await vi.waitFor(() =>
+      expect(app?.root.findByProps({ required: true }).props.value).toBe("/kaitu-ai-memory"),
+    );
+    expect(app?.root.findAllByProps({ role: "alert" })).toHaveLength(0);
+    expect(app?.root.findByProps({ type: "submit" }).children).toEqual(["下一步"]);
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});

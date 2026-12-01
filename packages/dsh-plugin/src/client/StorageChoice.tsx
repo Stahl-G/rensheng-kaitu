@@ -82,10 +82,15 @@ export function StorageChoice({
   const [found, setFound] = useState<string[]>([]);
   const opening =
     !!workspaceBackup && [...(storage.existing ?? []), ...found].some((existing) => samePath(path, existing));
-  const inspect = async (root: string) =>
-    !!workspaceBackup &&
-    root !== storage.root &&
-    ((await workspaceBackup("inspect", { root })) as { kaitu?: boolean }).kaitu === true;
+  const inspect = async (root: string) => {
+    if (!workspaceBackup || root === storage.root) return false;
+    try {
+      return ((await workspaceBackup("inspect", { root })) as { kaitu?: boolean }).kaitu === true;
+    } catch {
+      // 选的是磁盘根目录（去掉末尾分隔符后成了「D:」或空）时不算完整路径，照旧在下面建 kaitu-ai-memory。
+      return false;
+    }
+  };
   const choose = (next: Choice) => {
     setProvider(next);
     if (!path.trim() || PROVIDERS.some((item) => suggestion(item.id) === path) || path === storage.root)
