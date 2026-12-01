@@ -735,13 +735,7 @@ export function TodayStart({
                 {stepDone(id) ? "✓" : i + 1}
               </span>
               <span className={todayCss.grow}>
-                {i === 0 ? (
-                  <button type="button" className={css.link} disabled={busy} onClick={action}>
-                    {title}
-                  </button>
-                ) : (
-                  <b>{title}</b>
-                )}
+                <b>{title}</b>
               </span>
               {i > 0 && (
                 <button type="button" className={css.btn} onClick={action}>
