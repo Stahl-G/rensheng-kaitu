@@ -78,7 +78,14 @@ export function StorageChoice({
   const [path, setPath] = useState(storage.root);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const opening = !!workspaceBackup && (storage.existing ?? []).some((existing) => samePath(path, existing));
+  // 用「选择文件夹…」选到的、已有开图资料的文件夹。
+  const [found, setFound] = useState<string[]>([]);
+  const opening =
+    !!workspaceBackup && [...(storage.existing ?? []), ...found].some((existing) => samePath(path, existing));
+  const inspect = async (root: string) =>
+    !!workspaceBackup &&
+    root !== storage.root &&
+    ((await workspaceBackup("inspect", { root })) as { kaitu?: boolean }).kaitu === true;
   const choose = (next: Choice) => {
     setProvider(next);
     if (!path.trim() || PROVIDERS.some((item) => suggestion(item.id) === path) || path === storage.root)
@@ -169,11 +176,13 @@ export function StorageChoice({
               });
               const name = "kaitu-ai-memory";
               const leaf = selected.split(/[\\/]/).at(-1)?.toLowerCase();
-              setPath(
-                selected === storage.root || leaf === "kaitu" || leaf === "kaitu-ai-memory"
+              const own = await inspect(selected);
+              const next =
+                own || selected === storage.root || leaf === "kaitu" || leaf === name
                   ? selected
-                  : `${selected}${separator}${name}`,
-              );
+                  : `${selected}${separator}${name}`;
+              if (own || (next !== selected && (await inspect(next)))) setFound((list) => [...list, next]);
+              setPath(next);
               if (detected) setProvider(detected.id);
             }
           })

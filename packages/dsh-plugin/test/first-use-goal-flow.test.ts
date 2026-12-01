@@ -242,13 +242,15 @@ test("首次开头不迁移资料，话题原文与已选过的位置都保留",
 });
 
 test.skipIf(process.platform === "win32").each([
-  ["google-drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘"],
-  ["folder", "Dropbox"],
-] as const)("资料放哪选 %s，那里已有开图文件夹时直接打开它，不搬现在这份", async (choice, folder) => {
+  ["选 Google Drive", "google-drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘/kaitu-ai-memory", ""],
+  ["选其他同步盘", "folder", "Dropbox/kaitu-ai-memory", ""],
+  ["选文件夹时选到上一层", "folder", "Documents/kaitu-ai-memory", "Documents"],
+  ["选文件夹时选到资料本身", "folder", "Dropbox/AI/我的记忆", "Dropbox/AI/我的记忆"],
+] as const)("资料放哪%s，那里已有开图资料时直接打开它，不搬现在这份", async (_name, choice, folder, pick) => {
   const home = tmp();
   vi.stubEnv("HOME", home);
   vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
-  const shared = join(home, folder, "kaitu-ai-memory");
+  const shared = join(home, folder);
   mkdirSync(shared, { recursive: true });
   writeFileSync(
     join(shared, "kaitu-backup.json"),
@@ -270,6 +272,7 @@ test.skipIf(process.platform === "win32").each([
           builtin: false,
           loadSettings: async () => ({ storage: driveStatus(ws), backup: {} }),
           moveStorage,
+          pickStorageFolder: async () => join(home, pick),
           workspaceBackup: (operation: string, input?: Record<string, unknown>) =>
             workspaceBackupRequest(ws, operation, input ?? {}),
           chooseOnboarding: (input) => saveOnboardingChoices(ws, input),
@@ -285,6 +288,13 @@ test.skipIf(process.platform === "win32").each([
       expect(app?.root.findAllByProps({ type: "radio" })).toHaveLength(PROVIDERS.length),
     );
     await act(async () => app?.root.findAllByProps({ type: "radio" })[index]?.props.onChange());
+    if (pick)
+      await act(async () =>
+        app?.root
+          .findAllByType("button")
+          .find((button) => button.children.includes("选择文件夹…"))
+          ?.props.onClick(),
+      );
     const submit = app?.root.findByProps({ type: "submit" });
     expect(submit?.children).toEqual(["打开这个文件夹"]);
     await act(async () => app?.root.findByType("form").props.onSubmit({ preventDefault() {} }));

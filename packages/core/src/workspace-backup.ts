@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { writeAgentsMd } from "./agents-md.js";
 import { assetsRoot } from "./assets.js";
-import { rememberWorkspace } from "./drive.js";
+import { isKaituFolder, rememberWorkspace } from "./drive.js";
 import { KaituError } from "./errors.js";
 import {
   beginGithubCliLogin,
@@ -887,6 +887,14 @@ export async function workspaceBackupRequest(
       if (!args.path || !args.choice)
         throw new Error(pick("请选择冲突文件和保留版本", "Choose a file and version"));
       return resolveWorkspaceBackup(ws, args.path, args.choice);
+    }
+    case "inspect": {
+      if (!args.root || !isAbsolute(args.root))
+        throw new KaituError(
+          pick("请选择资料文件夹的完整路径", "Choose an absolute workspace folder path"),
+          "BAD_ARGS",
+        );
+      return { root: args.root, kaitu: isKaituFolder(args.root) };
     }
     case "initialize":
     case "activate": {

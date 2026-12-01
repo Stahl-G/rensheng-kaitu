@@ -94,7 +94,7 @@ export function findDriveDirectory(home = process.env.HOME || homedir()): string
 }
 
 /** 开图建的（有 .kaitu/config.json）或按文件夹指南建的（有 kaitu-backup.json）资料文件夹。 */
-function isKaituFolder(path: string): boolean {
+export function isKaituFolder(path: string): boolean {
   return existsSync(join(path, ".kaitu", "config.json")) || existsSync(join(path, "kaitu-backup.json"));
 }
 
