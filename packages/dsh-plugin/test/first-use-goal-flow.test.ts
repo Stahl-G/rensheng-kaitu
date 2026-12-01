@@ -140,12 +140,14 @@ test("空首页可主动开始，已有目标直达其ID，老用户不出现新
     const home = { data: readHome(await readHomeSources(ws)), loading: false, error: null };
     const begin = vi.fn();
     const openGoal = vi.fn();
+    const handover = vi.fn();
     const props = {
       data,
       home,
       firstVisit: true,
       begin,
       openGoal,
+      handover,
       askText: "",
       setAskText: vi.fn(),
       loadProjects: async () => [],
@@ -158,6 +160,7 @@ test("空首页可主动开始，已有目标直达其ID，老用户不出现新
     });
     const start = app.root.findAllByType("button").find((button) => button.children.includes("开始"));
     expect(start).toBeDefined();
+    expect(app.root.findAllByProps({ id: "life-handover-start" })).toHaveLength(0);
     await act(async () => start?.props.onClick());
     expect(begin).toHaveBeenCalledOnce();
     await act(async () => app.update(createElement(LifeHome, { ...props, firstVisit: false })));
@@ -172,6 +175,10 @@ test("空首页可主动开始，已有目标直达其ID，老用户不出现新
     );
     await act(async () => app.root.findByProps({ "aria-label": "打开合成目标" }).props.onClick());
     expect(openGoal).toHaveBeenCalledWith(target?.id);
+    const entries = app.root.findAllByProps({ id: "life-handover-start" });
+    expect(entries).toHaveLength(1);
+    await act(async () => entries[0]?.props.onClick());
+    expect(handover).toHaveBeenCalledOnce();
     expect(props.library).not.toHaveBeenCalled();
   } finally {
     if (app) await act(async () => app.unmount());
