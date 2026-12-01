@@ -284,11 +284,25 @@ export function searchMemories(ws: Workspace, query: string): MemoryEntry[] {
   );
 }
 
-function rewriteIndex(ws: Workspace): MemoryEntry[] {
+function originLabel(origin: MemoryInput["origin"]): string {
+  return origin === "ai-estimate"
+    ? "[AI 估算 / AI estimate · 未核实] "
+    : origin === "ai-suggestion"
+      ? "[AI 建议 / AI suggestion · 尚未采纳] "
+      : "";
+}
+
+/** 记忆的文字；AI 的估算和建议带上标记，读到的人不会当成用户说的。 */
+export function memoryStatement(memory: Pick<MemoryInput, "text" | "origin">): string {
+  const label = originLabel(memory.origin);
+  return label && !memory.text.startsWith(label) ? `${label}${memory.text}` : memory.text;
+}
+
+export function rewriteMemoryIndex(ws: Workspace): MemoryEntry[] {
   const entries = listMemories(ws);
   const lines = entries.map((m) => {
     const name = m.name.replace(/\s+/g, " ").trim();
-    const text = m.text.replace(/\s+/g, " ").trim();
+    const text = memoryStatement(m).replace(/\s+/g, " ").trim();
     const summary = text.match(/^.*?(?:[。！？]|[.!?](?=\s|$)|$)/u)?.[0]?.trim() || text;
     return `- [${TYPES[m.type]}] ${name} —— ${summary}（${m.file}）`;
   });
@@ -308,7 +322,7 @@ export async function addMemory(
   validateMemory(data);
   const file = availableFile(ws, data.type, data.name);
   ws.writeText(memoryPath(file), stringifyFrontmatter(data));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `${opts.actor ?? who(opts.by)}记住了：${data.name}`, now);
   return { ...data, file };
 }
@@ -333,7 +347,7 @@ export async function updateMemory(
   const data: Memory = { ...current.data, ...changes, updated: isoInZone(now, ws.timeZone()).slice(0, 10) };
   validateMemory(data);
   ws.writeText(memoryPath(file), stringifyFrontmatter(data, current.body));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `${opts.actor ?? who(opts.by)}更新了一条记忆：${data.name}`, now);
   return { ...data, file };
 }
@@ -353,7 +367,7 @@ export async function archiveMemory(
   const data = { ...current.data, ended: date, updated: date };
   validateMemory(data);
   ws.writeText(memoryPath(file), stringifyFrontmatter(data, current.body));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `你归档了一条记忆：${data.name}`, opts.now);
   return { ...data, file };
 }
@@ -429,7 +443,7 @@ export async function replaceMemory(
     if (!existed && ws.exists(path)) rmSync(ws.resolve(path));
     throw error;
   }
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `你替换了一条记忆：${current.data.name}`, opts.now);
   return { ...data, file: nextFile };
 }
@@ -443,7 +457,7 @@ export async function removeMemory(
   const { data } = readMemory(ws, file);
   rmSync(ws.resolve(memoryPath(file)));
   invalidateHistoryFile(ws, memoryPath(file));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `${opts.actor ?? who(opts.by)}删除了一条记忆：${data.name}`, opts.now);
   return { ...data, file };
 }
@@ -468,7 +482,7 @@ export async function importMemories(
     return { ...data, file };
   });
   if (!entries.length) return { entries, version: null };
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   const version = await snapshot(
     ws,
     `${opts.actor ?? who(opts.by)}导入了 ${entries.length} 条记忆`,
@@ -536,12 +550,7 @@ export async function captureMemory(
   const { idempotency_key, scope, conflict, expected, ...observation } = input;
   const file = captureFile(idempotency_key);
   const path = memoryPath(file);
-  const label =
-    input.origin === "ai-estimate"
-      ? "[AI 估算 / AI estimate · 未核实] "
-      : input.origin === "ai-suggestion"
-        ? "[AI 建议 / AI suggestion · 尚未采纳] "
-        : "";
+  const label = originLabel(input.origin);
   const candidate = {
     ...observation,
     type: input.origin === "user-stated" ? input.type : ("context" as const),
@@ -592,7 +601,7 @@ export async function captureMemory(
   const entry = { ...readMemory(ws, file).data, file };
   let status = entry.ended ? "undone" : previous ? "duplicate" : "saved";
   try {
-    const current = rewriteIndex(ws);
+    const current = rewriteMemoryIndex(ws);
     if (!entry.ended && !current.some((item) => item.file === file)) status = "superseded";
     const message = `自动记录：${entry.name}`;
     let version: string | null = null;

@@ -7,7 +7,7 @@ import { type AgentConnection, agentCanRead } from "./exposure.js";
 import { financeOverview } from "./finance/views.js";
 import { batchSnapshot } from "./history.js";
 import { type Locale, normalizeLocale, pick } from "./locale.js";
-import { listMemories } from "./memory.js";
+import { listMemories, memoryStatement } from "./memory.js";
 import {
   type OnboardingMatter,
   type OnboardingMatterSuggestion,
@@ -390,11 +390,11 @@ function sections(
   const about = memories
     .filter((memory) => ["preference", "fact", "context"].includes(memory.type))
     .slice(0, 12)
-    .map((memory) => `- ${clip(memory.text, locale)}`);
+    .map((memory) => `- ${clip(memoryStatement(memory), locale)}`);
   const people = memories
     .filter((memory) => memory.type === "person")
     .slice(0, 6)
-    .map((memory) => `- ${clip(memory.text, locale)}`);
+    .map((memory) => `- ${clip(memoryStatement(memory), locale)}`);
   return [
     { id: "goals", title: t("正在推进的目标", "Goals I'm working on"), lines: goals, defaultOn: true },
     {
