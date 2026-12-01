@@ -93,8 +93,9 @@ test("desktop first-use model gets a redacted submission only, with no workspace
     expect(result.draft).toEqual(draft);
     expect(readOnboardingMatter(ws, row.source).text.trim()).toBe(original);
     expect(ask.list()).toEqual([]);
-    const submissions = requests.slice(before).filter(({ stream }) => stream);
+    const submissions = requests.slice(before);
     expect(submissions).toHaveLength(1);
+    expect(submissions[0]?.stream).toBe(true);
     const outgoing = JSON.stringify(submissions[0]);
     expect(outgoing).toContain("第一次提交的合成内容");
     expect(outgoing).toContain("密钥已去掉");

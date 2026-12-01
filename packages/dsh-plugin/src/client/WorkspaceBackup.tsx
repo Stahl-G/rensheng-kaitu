@@ -9,11 +9,13 @@ export function WorkspaceBackup({
   subscribe,
   pickFolder,
   onActivated,
+  onRestored,
 }: {
   request: WorkspaceBackupRequest;
   subscribe?: (refresh: () => void) => () => void;
   pickFolder: () => Promise<string | null>;
   onActivated: () => Promise<void>;
+  onRestored?: () => Promise<void>;
 }) {
   const t = useT();
   const [status, setStatus] = useState<Status>();
@@ -92,8 +94,10 @@ export function WorkspaceBackup({
     try {
       const r = await request(action, input);
       setToken("");
-      if (action === "restore") setRestored((r as { root: string }).root);
-      else setStatus(r as Status);
+      if (action === "restore") {
+        setRestored((r as { root: string }).root);
+        await onRestored?.();
+      } else setStatus(r as Status);
       if (action === "activate") {
         setRestored("");
         await onActivated();
@@ -112,10 +116,7 @@ export function WorkspaceBackup({
         {!c && (
           <output>
             {status
-              ? t(
-                  "尚未连接 GitHub 仓库，本机资料照常保存",
-                  "No GitHub repository connected; local files still save",
-                )
+              ? t("未连接 GitHub 仓库", "Not connected")
               : t("正在读取同步状态…", "Loading sync status…")}
           </output>
         )}

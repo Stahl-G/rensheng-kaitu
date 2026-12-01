@@ -62,6 +62,11 @@ test("Explore opens footprints by default; the map is optional and explicit orde
   expect(exploreDestination(["life-map", "health"], empty)).toBe("life-map");
   expect(exploreDestination(["health", "life-map"], { ...empty, healthRecords: 1 })).toBe("health");
   expect(exploreDestination([], empty)).toBe("modules");
+  expect(exploreDestination(defaultExploreEntries, { goals: 1 })).toBe("footprints");
+  expect(exploreDestination(["news", "footprints"], { goals: 1 })).toBe("news");
+  expect(exploreDestination(defaultExploreEntries, { goals: 0 })).toBeNull();
+  expect(exploreDestination(["life-map", "health"], {})).toBe("life-map");
+  expect(exploreDestination(["not-installed"], {})).toBe("modules");
 });
 
 test("existing map collapses controls and keyboard activation opens the correct domain", async () => {

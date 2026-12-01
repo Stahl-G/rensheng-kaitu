@@ -23,6 +23,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const within = (root, path) => {
   const part = relative(root, path);
@@ -128,19 +129,20 @@ export function stateInventory(root) {
 export function assertHostsStopped(progressPid) {
   let rows;
   if (process.platform === "win32") {
-    const raw = execFileSync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress",
-      ],
-      { encoding: "utf8" },
-    );
-    rows = JSON.parse(raw);
-    if (!Array.isArray(rows)) rows = [rows];
-    rows = rows.map((row) => ({ pid: row.ProcessId, parent: row.ParentProcessId, name: row.Name }));
+    // One fresh, read-only Toolhelp process snapshot per gate. Refuse a partial
+    // or malformed result rather than treating it as a safe, empty process list.
+    const helper = fileURLToPath(new URL("./native/process-snapshot.exe", import.meta.url));
+    const raw = execFileSync(helper, { encoding: "utf8", windowsHide: true });
+    rows = raw
+      .trimEnd()
+      .split("\n")
+      .map((line) => {
+        const match = /^(\d+)\t(\d+)\t([^\r\n\t]+)$/.exec(line);
+        if (!match) throw failure("无法检查运行中的宿主 / Cannot inspect running hosts");
+        return { pid: Number(match[1]), parent: Number(match[2]), name: match[3] };
+      });
+    if (!rows.some((row) => row.pid === process.pid))
+      throw failure("无法检查运行中的宿主 / Cannot inspect running hosts");
   } else {
     rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" })
       .trim()

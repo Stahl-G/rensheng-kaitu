@@ -78,6 +78,7 @@ export function StorageChoice({
   };
   return (
     <form
+      aria-busy={busy}
       className={`${css.card} ${css["sub-form"]}`}
       onSubmit={(event) => {
         event.preventDefault();
