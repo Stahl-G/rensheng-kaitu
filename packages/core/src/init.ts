@@ -46,7 +46,9 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
   if (!adopt && existsSync(root) && readdirSync(root).some((n) => n !== ".DS_Store")) {
     throw new KaituError(`${root} 不是空目录，换一个位置或先清空`, "NOT_EMPTY");
   }
-  const tz = opts.timeZone ?? "Asia/Shanghai";
+  // 接管的文件夹没写作息规则时，按本机时区补一份，不套用模板的默认时区。
+  const keepRules = adopt && existsSync(join(root, "me", "rules.md"));
+  const tz = opts.timeZone ?? (adopt ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Shanghai");
   assertTimeZone(tz);
   const now = opts.now ?? new Date();
 
@@ -61,7 +63,7 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
   const ws = new Workspace(root);
   for (const d of EMPTY_DIRS) mkdirSync(join(ws.root, d), { recursive: true });
 
-  if (tz !== "Asia/Shanghai" && !adopt) {
+  if (tz !== "Asia/Shanghai" && !keepRules) {
     const text = ws.readText("me/rules.md");
     const end = text.indexOf("\n---", 4);
     const doc = parseDocument(text.slice(4, end).trim());

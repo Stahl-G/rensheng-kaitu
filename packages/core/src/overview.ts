@@ -16,10 +16,8 @@ import { localDate, timeZoneNotice } from "./time.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
-export function renderAgentReadme(ws: Workspace, now: Date, page: UserPage): string {
+export function renderAgentReadme(page: UserPage): string {
   return `# 开图云端 Agent：任务入口
-
-${timeZoneNotice(ws.timeZone(), now)}
 
 ${userPageLine(page)}
 
@@ -33,7 +31,8 @@ ${userPageLine(page)}
 
 ## 写入边界
 
-- 交新文件，不建收件箱子目录、不覆盖已有文件。只更新自己做过的项目 STATUS.md 与 log.md；项目链接目录只读。
+- 只交新文件，不建收件箱子目录、不改已有文件，包括各模块与项目的 STATUS.md、log.md；进展和下一步写进交接，整理员按 ORGANIZER.md 合并。项目链接目录只读。
+- 时间用 ISO 8601 带偏移，按用户当前所在地的时间写；不知道就用运行环境的时区，不要猜。
 - 档案、偏好、目标、规则保留原内容，建议交到收件箱；用户明确授权的修改按确认范围执行。收件箱不接受删除、恢复、规则或目标修改。
 - 日程建议等待用户确认；敏感记忆须用户明确要求。记忆替换只交 replaces 候选，用户确认前保留旧条。
 - \`.kaitu/\`、版本库、密钥由程序管理。RECORDS.md、ORGANIZER.md、AGENT-README.md、AGENTS.md 与 OVERVIEW.md 由本机维护；USER.md 与手机文件只由整理员按 ORGANIZER.md 更新。
@@ -427,7 +426,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   // 接力说明与整理规则随版本维护，GitHub 与同步盘使用同一份入口。
   if (user.text) put("USER.md", user.text);
   if (syncMode(ws.root) === "drive" || workspaceBackupEnabled(ws))
-    put("AGENT-README.md", renderAgentReadme(ws, now, user.page));
+    put("AGENT-README.md", renderAgentReadme(user.page));
   put("ORGANIZER.md", renderOrganizer());
   const text = lines.join("\n");
   // 内容不变时保留原生成时间，避免派生文件持续改动。

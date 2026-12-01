@@ -95,7 +95,7 @@ Kaitu.app 的 `local.mjs` 与 `kaitu ui` 共用 `packages/cli/src/ui/server.ts`�
 记录逐行、记忆逐条校验：合法部分立即写入，其余部分保留待整理；只接受新增操作。来源可写在简报 frontmatter、每行记录、每条记忆或建议的 `agent` 字段。
 未处理文件不进版本，成功原件与待整理笔记均保存版本；处理时间与进程锁留在本机状态目录。
 无法识别的文件也转为笔记；二进制只记录文件名、大小，原件放当日 notes 的 `files/`。同名文件保留独立副本，不覆盖。
-本机与 iCloud 模式同样生成 `OVERVIEW.md`，不生成云端接力入口。收件箱和交接目录继续保留。入口与现状开头标明用户时区与当天 UTC 偏移。
+本机与 iCloud 模式同样生成 `OVERVIEW.md`，不生成云端接力入口。收件箱和交接目录继续保留。现状开头标明工作区时区与当天 UTC 偏移；入口不写固定时区，只要求时间带偏移、按用户当前所在地写。
 
 记录格式从各模块 schema 自动生成，含自定义模块；`AGENT-README.md` 与本机 `AGENTS.md` 内嵌字段与示例。
 本机可用 `kaitu record types` 列出全部类型、`kaitu record schema <类型>` 查单个类型。

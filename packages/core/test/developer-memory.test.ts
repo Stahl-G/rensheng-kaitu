@@ -166,3 +166,14 @@ next:
   fs.writeFileSync(join(other, "notes.md"), "随便写的");
   await expect(initWorkspace(other)).rejects.toThrow("不是空目录");
 });
+
+it("只建了骨架的共享文件夹被接管时，按本机时区补作息规则，已有档案不动", async () => {
+  const root = join(tmp(), "folder");
+  fs.mkdirSync(join(root, "me"), { recursive: true });
+  const manifest = '{ "format": "kaitu-workspace", "version": 1, "text": true, "records": true }\n';
+  fs.writeFileSync(join(root, "kaitu-backup.json"), manifest);
+  fs.writeFileSync(join(root, "me/profile.md"), "# 档案\n\n合成用户\n");
+  const ws = await initWorkspace(root, { timeZone: "Europe/Berlin" });
+  expect(ws.timeZone()).toBe("Europe/Berlin");
+  expect(ws.readText("me/profile.md")).toBe("# 档案\n\n合成用户\n");
+});
