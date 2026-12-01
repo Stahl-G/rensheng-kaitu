@@ -8,6 +8,7 @@ import {
   moveWorkspace,
   rememberWorkspace,
 } from "../src/drive.js";
+import { handoverPack } from "../src/handover.js";
 import { history, snapshot } from "../src/history.js";
 import { initWorkspace } from "../src/init.js";
 import { addRecords } from "../src/records.js";
@@ -70,8 +71,40 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
     "- [x] 建好文件夹\n- 写完第一节初稿\n  - 先列提纲\n1. [ ] 周六试跑 8 公里\n- **写完第一节初稿**\n",
   );
   fs.writeFileSync(join(root, "handoffs/20261201T2300-b.md"), latest);
+  // 建库时的索引只有一条；之后别的 Agent 纠正了它，又记下一条 AI 估算。
+  const memory = (dir: string, file: string, fields: string) =>
+    fs.writeFileSync(
+      join(dir, "memory", file),
+      `---\n${fields}created: 2026-12-01\nupdated: 2026-12-01\n---\n`,
+    );
+  const index = "- [preference] 早上写作 —— 工作日早上 7 点到 8 点写作（preference_writing.md）\n";
+  fs.mkdirSync(join(root, "memory"));
+  fs.writeFileSync(join(root, "memory/MEMORY.md"), index);
+  memory(
+    root,
+    "preference_writing.md",
+    "type: preference\nname: 早上写作\ntext: 工作日早上 7 点到 8 点写作\n",
+  );
+  memory(
+    root,
+    "preference_writing-2.md",
+    "type: preference\nname: 早上写作\ntext: 工作日早上 6 点半写作\norigin: user-stated\nreplaces: preference_writing.md\n",
+  );
+  memory(
+    root,
+    "fact_pace.md",
+    "type: fact\nname: 10 公里配速\ntext: 10 公里大约 55 分钟\norigin: ai-estimate\nuncertainty: 只有两次记录\n",
+  );
 
   await workspaceBackupRequest(current, "activate", { root });
+  const estimate = "[AI 估算 / AI estimate · 未核实] 10 公里大约 55 分钟";
+  expect(fs.readFileSync(join(root, "memory/MEMORY.md"), "utf8")).toBe(
+    `- [偏好] 早上写作 —— 工作日早上 6 点半写作（preference_writing-2.md）\n- [事实] 10 公里配速 —— ${estimate}（fact_pace.md）\n`,
+  );
+  expect(handoverPack(current, "zh-CN").sections.find((s) => s.id === "about")?.lines).toEqual([
+    "- 工作日早上 6 点半写作",
+    `- ${estimate}`,
+  ]);
   expect(current.root).toBe(root);
   expect(fs.readFileSync(join(root, "handoffs/20261201T2300-b.md"), "utf8")).toBe(latest);
   expect(listTasks(new Workspace(root), { status: "all" }).map((t) => [t.title, t.status, t.source])).toEqual(
@@ -88,8 +121,14 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
   fs.writeFileSync(join(pending, "kaitu-backup.json"), manifest);
   fs.writeFileSync(join(pending, "handoffs/20261201T2300-b.md"), latest);
   fs.writeFileSync(join(pending, "me/data/tasks/.2026-11.jsonl.icloud"), "");
+  // 还没下载的记忆可能就在索引里：索引不动。
+  fs.mkdirSync(join(pending, "memory"));
+  fs.writeFileSync(join(pending, "memory/MEMORY.md"), index);
+  fs.writeFileSync(join(pending, "memory/.preference_writing.md.icloud"), "");
+  memory(pending, "fact_pace.md", "type: fact\nname: 10 公里配速\ntext: 10 公里大约 55 分钟\n");
   await workspaceBackupRequest(current, "activate", { root: pending });
   expect(listTasks(new Workspace(pending), { status: "all" })).toEqual([]);
+  expect(fs.readFileSync(join(pending, "memory/MEMORY.md"), "utf8")).toBe(index);
 
   const plain = join(tmp(), "plain");
   fs.mkdirSync(plain);

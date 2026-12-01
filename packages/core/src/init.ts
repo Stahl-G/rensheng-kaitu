@@ -8,6 +8,7 @@ import { KaituError } from "./errors.js";
 import { readHandoffs } from "./handoffs.js";
 import { ensureHistory, snapshot } from "./history.js";
 import { localStateRoot } from "./local-state.js";
+import { listMemories, rewriteMemoryIndex } from "./memory.js";
 import { findRecordType, listModules, recordFilePattern } from "./modules.js";
 import { addRecords } from "./records.js";
 import { populateSample } from "./sample.js";
@@ -96,12 +97,28 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
   ws.writeJson(".kaitu/secrets.json", {}, { internal: true, mode: 0o600 });
   chmodSync(ws.resolve(".kaitu/secrets.json", { internal: true }), 0o600);
   writeAgentsMd(ws);
-  if (adopt) proposeHandoffSteps(ws, now);
+  if (adopt) {
+    proposeHandoffSteps(ws, now);
+    refreshMemoryIndex(ws);
+  }
 
   await ensureHistory(ws);
   await snapshot(ws, "初始化开图工作区", now);
   if (opts.sample) await populateSample(ws, now);
   return ws;
+}
+
+/**
+ * 文件夹指南建的记忆索引只到建库那天，之后新建的记忆和纠正都不在里面，接管时按条目重建。
+ * 有读不出的文件（云盘还没下载的占位文件、冲突副本）时不动它：那一条可能就在索引里。
+ */
+function refreshMemoryIndex(ws: Workspace): void {
+  if (!ws.exists("memory")) return;
+  const entries = new Set(listMemories(ws, { includeArchived: true }).map((memory) => memory.file));
+  const files = readdirSync(ws.resolve("memory")).filter(
+    (name) => !["MEMORY.md", ".DS_Store", ".gitkeep"].includes(name),
+  );
+  if (entries.size && files.every((name) => entries.has(name))) rewriteMemoryIndex(ws);
 }
 
 /** 接管的文件夹还没有待办时，最新交接里的「当前下一步」作为建议出现在今天，由用户采纳或忽略。 */

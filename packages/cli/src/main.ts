@@ -52,6 +52,7 @@ import {
   listTasks,
   logProject,
   mcpToken,
+  memoryStatement,
   normalizeLocale,
   onboardingStatus,
   previewOnboardingMemory,
@@ -873,7 +874,7 @@ async function run(argv: string[]): Promise<number> {
         out(
           values,
           memories,
-          memories.map((m) => `${m.file}  ${m.name} —— ${m.text}`).join("\n") || "（没有记忆）",
+          memories.map((m) => `${m.file}  ${m.name} —— ${memoryStatement(m)}`).join("\n") || "（没有记忆）",
         );
         return 0;
       }
