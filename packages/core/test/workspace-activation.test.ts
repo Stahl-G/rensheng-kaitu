@@ -98,21 +98,32 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
   expect(fs.readdirSync(plain)).toEqual(["notes.md"]);
 });
 
-it.skipIf(process.platform === "win32")("云盘默认位置已有开图资料时可以直接打开，迁移不覆盖它", async () => {
-  const home = tmp();
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
-  try {
-    const shared = join(home, "Library/CloudStorage/GoogleDrive-x/我的云端硬盘/kaitu-ai-memory");
-    fs.mkdirSync(shared, { recursive: true });
-    fs.writeFileSync(join(shared, "kaitu-backup.json"), manifest);
-    const ws = await initWorkspace(join(home, "kaitu"));
-    expect(driveStatus(ws).existing).toEqual([shared]);
-    await expect(moveWorkspace(ws, shared, true, "google-drive")).rejects.toThrow("这里已有开图资料");
-    expect(fs.readdirSync(shared)).toEqual(["kaitu-backup.json"]);
-    await workspaceBackupRequest(ws, "activate", { root: shared });
-    expect(driveStatus(ws).existing).toEqual([]);
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    ["Google Drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘", "google-drive"] as const,
+    ["坚果云", "Nutstore Files/我的坚果云", "nutstore"] as const,
+  ])(
+  "%s默认位置已有开图资料时可以直接打开，迁移不覆盖它，版本与密钥留本机",
+  async (_name, folder, provider) => {
+    const home = tmp();
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
+    try {
+      const shared = join(home, folder, "kaitu-ai-memory");
+      fs.mkdirSync(shared, { recursive: true });
+      fs.writeFileSync(join(shared, "kaitu-backup.json"), manifest);
+      const ws = await initWorkspace(join(home, "kaitu"));
+      expect(driveStatus(ws).existing).toEqual([shared]);
+      await expect(moveWorkspace(ws, shared, true, provider)).rejects.toThrow("这里已有开图资料");
+      expect(fs.readdirSync(shared)).toEqual(["kaitu-backup.json"]);
+      await workspaceBackupRequest(ws, "activate", { root: shared });
+      expect(driveStatus(ws)).toMatchObject({ existing: [], mode: "drive", provider });
+      expect(
+        ["secrets.json", "history.git"].filter((name) => fs.existsSync(join(shared, ".kaitu", name))),
+      ).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
