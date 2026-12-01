@@ -423,7 +423,9 @@ it("AI整理等待不挡任务，恢复后旧草稿不落盘，重试草稿可�
   let listener: (event: { type: string; data: Record<string, unknown> }) => void = () => {};
   const answer = { goal: "合成目标", current: "准备中", next: "完成合成第一步" };
   const close = vi.fn(async () => {});
+  const settings = vi.fn(async () => ({ configured: true, fullOnly: false }));
   const service = {
+    settings,
     create: async () => ({ id: "synthetic" }),
     subscribe: (_: string, callback: typeof listener) => {
       listener = callback;
@@ -442,9 +444,10 @@ it("AI整理等待不挡任务，恢复后旧草稿不落盘，重试草稿可�
     },
     close,
   };
+  const background = vi.fn(() => service);
   const ask = {
-    settings: async () => ({ configured: true }),
-    background: () => service,
+    settings,
+    background,
     prepareRelocation: async () => {},
     relocate: () => {},
     close: async () => {},
@@ -464,5 +467,8 @@ it("AI整理等待不挡任务，恢复后旧草稿不落盘，重试草稿可�
   expect(readOnboardingMatter(ws, source).draft).toBeNull();
   expect((await post("product/onboardingMatterOrganize", [source])).status).toBe(200);
   expect(readOnboardingMatter(ws, source).draft).toMatchObject(answer);
+  expect(background).toHaveBeenCalledTimes(2);
+  expect(background).toHaveBeenNthCalledWith(1, undefined, { textOnly: true });
+  expect(background).toHaveBeenNthCalledWith(2, undefined, { textOnly: true });
   expect(close).toHaveBeenCalledTimes(2);
 });
