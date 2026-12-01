@@ -26,6 +26,6 @@
 
 想在开图 App 里看：打开「设置 → GitHub 同步」，从这个仓库恢复到一个新文件夹。
 
-[内容放在哪](DATA_LOCATIONS.md) · [初始模板](template/)
+[内容放在哪](DATA_LOCATIONS.md) · [初始模板](template/) · [不用 GitHub，只用一个文件夹](FOLDER.md)
 
 安装和第二设备的思路改写自 [Cody Qin / shared-ai-memory](https://github.com/CodyQin/shared-ai-memory)，MIT 许可见 [LICENSE.shared-ai-memory](template/LICENSE.shared-ai-memory)。
