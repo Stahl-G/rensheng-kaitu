@@ -25,7 +25,7 @@ type Destination = "today" | "ask" | "connections" | "profile";
 type Panel = "apple-health" | "chatgpt-conversations" | "projects" | "news";
 interface Props
   extends OnboardingServices,
-    Pick<PersonalServices, "loadSettings" | "moveStorage" | "pickStorageFolder"> {
+    Pick<PersonalServices, "loadSettings" | "moveStorage" | "pickStorageFolder" | "workspaceBackup"> {
   status: OnboardingStatus;
   step: number;
   builtin: boolean;
@@ -267,15 +267,17 @@ export function OnboardingPage(props: Props) {
           <StorageChoice
             storage={storage}
             moveStorage={props.moveStorage}
+            workspaceBackup={props.workspaceBackup}
             pickStorageFolder={props.pickStorageFolder}
             submitLabel={t("下一步", "Next")}
-            onDone={async (moved, github) => {
+            onDone={async (moved, github, opened) => {
               const firstRun = status.checklist.completed === 0;
               await save({ storage: true });
               if (moved) await props.refresh();
               // GitHub 同步在「AI 与连接」里建库或连接已有仓库。
               if (github) finish("connections");
-              else if (firstRun) move(1);
+              // 打开的是已有资料：回到今天看它的下一步，不再从头引导。
+              else if (firstRun && !opened) move(1);
               else finish("today");
             }}
           />

@@ -92,8 +92,23 @@ export function findDriveDirectory(home = process.env.HOME || homedir()): string
   return join(account, candidates[0]?.name ?? "");
 }
 
+/** 开图建的（有 .kaitu/config.json）或按文件夹指南建的（有 kaitu-backup.json）资料文件夹。 */
+function isKaituFolder(path: string): boolean {
+  return existsSync(join(path, ".kaitu", "config.json")) || existsSync(join(path, "kaitu-backup.json"));
+}
+
+function assertVacant(target: string) {
+  if (!existsSync(target)) return;
+  throw new KaituError(
+    isKaituFolder(target)
+      ? `这里已有开图资料，未覆盖：${target}。要换用它，请打开已有工作区`
+      : `目标已存在，未覆盖：${target}`,
+    "TARGET_EXISTS",
+  );
+}
+
 function move(source: string, target: string) {
-  if (existsSync(target)) throw new KaituError(`目标已存在，未覆盖：${target}`, "TARGET_EXISTS");
+  assertVacant(target);
   mkdirSync(dirname(target), { recursive: true });
   try {
     renameSync(source, target);
@@ -233,10 +248,16 @@ export function syncStatus(ws: Workspace) {
   const state = stateDirectory(ws.root, ws.isICloud);
   const mode = syncMode(ws.root);
   const file = ".kaitu/inbox-state.json";
+  const suggested = suggestedFolders();
   return {
     mode,
     provider: syncProvider(ws.root, mode, state),
-    suggested: suggestedFolders(),
+    suggested,
+    /** 云盘里默认位置已有的另一份资料，可以直接打开。 */
+    existing: [suggested.icloud, suggested.drive, suggested.nutstore]
+      .filter((folder): folder is string => !!folder)
+      .map((folder) => join(folder, "kaitu-ai-memory"))
+      .filter((path) => resolve(path) !== resolve(ws.root) && isKaituFolder(path)),
     path: ws.root,
     drivePath: mode === "drive" ? ws.root : null,
     hint: mode === "icloud" ? `在 Finder 里对 ${basename(ws.root)} 文件夹选『始终保留下载』` : null,
@@ -287,7 +308,7 @@ export async function enableSync(
   accessSync(folder, constants.W_OK);
   const old = ws.root;
   const target = join(folder, name);
-  if (existsSync(target)) throw new KaituError(`目标已存在，未覆盖：${target}`, "TARGET_EXISTS");
+  assertVacant(target);
   separate(old, target);
   const state = join(localStateRoot(), randomUUID());
   separate(state, target);

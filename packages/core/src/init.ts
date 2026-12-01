@@ -6,10 +6,9 @@ import { templateDir } from "./assets.js";
 import { KaituError } from "./errors.js";
 import { readHandoffs } from "./handoffs.js";
 import { ensureHistory, snapshot } from "./history.js";
-import { listModules } from "./modules.js";
+import { findRecordType, listModules, recordFilePattern } from "./modules.js";
 import { addRecords } from "./records.js";
 import { populateSample } from "./sample.js";
-import { listTasks } from "./tasks.js";
 import { templateVersion } from "./template-version.js";
 import { assertTimeZone, isoInZone } from "./time.js";
 import { Workspace } from "./workspace.js";
@@ -100,14 +99,13 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
 function proposeHandoffSteps(ws: Workspace, now: Date): void {
   const latest = readHandoffs(ws)[0];
   if (!latest?.steps.length) return;
-  let unreadable = false;
-  const tasks = listTasks(ws, {
-    status: "all",
-    onError: () => {
-      unreadable = true;
-    },
-  });
-  if (unreadable || tasks.length) return;
+  // 任务目录里有任何文件（包括云盘还没下载的占位文件）就不补：读不出来不等于没有。
+  const { dir } = recordFilePattern(findRecordType(ws, "task"));
+  if (
+    ws.exists(dir) &&
+    readdirSync(ws.resolve(dir)).some((name) => name !== ".gitkeep" && name !== ".DS_Store")
+  )
+    return;
   addRecords(
     ws,
     "task",

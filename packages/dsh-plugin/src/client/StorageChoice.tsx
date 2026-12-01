@@ -1,6 +1,7 @@
 import type { SyncProvider } from "@kaitu/core";
 import { useState } from "react";
 import css from "./Prototype.module.css";
+import type { WorkspaceBackupRequest } from "./WorkspaceBackup.js";
 import { useT } from "./i18n.js";
 
 // GitHub 不是同步盘：资料放在这台电脑，再接上私有仓库同步。
@@ -25,20 +26,28 @@ export interface StorageInfo {
   /** 已接上 GitHub 同步。 */
   github?: boolean;
   suggested?: { icloud: string | null; drive: string | null; nutstore: string | null; home: string };
+  /** 云盘默认位置已有的另一份开图资料。 */
+  existing?: string[];
 }
+
+const samePath = (a: string, b: string) =>
+  a.trim().replaceAll("\\", "/").replace(/\/+$/, "") === b.replaceAll("\\", "/").replace(/\/+$/, "");
 
 /** 选资料放哪：本机或某个云盘。引导第一步和设置里的「换一个存放位置」共用。 */
 export function StorageChoice({
   storage,
   moveStorage,
+  workspaceBackup,
   pickStorageFolder,
   onDone,
   submitLabel,
 }: {
   storage: StorageInfo;
   moveStorage: (path: string, drive: boolean, provider?: SyncProvider) => Promise<unknown>;
+  /** 用来换用已有的资料文件夹，不搬现在这份。 */
+  workspaceBackup?: WorkspaceBackupRequest;
   pickStorageFolder: () => Promise<string | null>;
-  onDone: (moved: boolean, github: boolean) => Promise<void> | void;
+  onDone: (moved: boolean, github: boolean, opened: boolean) => Promise<void> | void;
   submitLabel: string;
 }) {
   const t = useT();
@@ -60,6 +69,7 @@ export function StorageChoice({
   const [path, setPath] = useState(storage.root);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const opening = !!workspaceBackup && (storage.existing ?? []).some((existing) => samePath(path, existing));
   const choose = (next: Choice) => {
     setProvider(next);
     if (!path.trim() || PROVIDERS.some((item) => suggestion(item.id) === path) || path === storage.root)
@@ -83,11 +93,16 @@ export function StorageChoice({
       onSubmit={(event) => {
         event.preventDefault();
         void run(async () => {
+          if (opening && workspaceBackup) {
+            await workspaceBackup("activate", { root: path.trim() });
+            await onDone(true, false, true);
+            return;
+          }
           const moved = path.trim() !== storage.root;
           const github = provider === "github";
           const target = github ? "local" : provider;
           if (moved) await moveStorage(path.trim(), target !== "local", target);
-          await onDone(moved, github);
+          await onDone(moved, github, false);
         });
       }}
     >
@@ -163,7 +178,7 @@ export function StorageChoice({
         </p>
       )}
       <button type="submit" className={`${css.btn} ${css["btn-primary"]}`} disabled={busy || !path.trim()}>
-        {busy ? t("处理中…", "Working…") : submitLabel}
+        {busy ? t("处理中…", "Working…") : opening ? t("打开这个文件夹", "Open this folder") : submitLabel}
       </button>
     </form>
   );
