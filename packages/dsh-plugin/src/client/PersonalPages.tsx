@@ -541,13 +541,18 @@ export function PersonalPages(
                       ++loadAttempt.current;
                       setData((previous) => (previous ? { ...previous, storage } : previous));
                     }}
+                    workspaceBackup={props.workspaceBackup}
                     pickStorageFolder={props.pickStorageFolder}
                     submitLabel={t("迁移到这里", "Move here")}
-                    onDone={async (moved) => {
+                    onDone={async (moved, _github, opened) => {
                       await props.onStorageConfirmed?.();
                       setMoving(false);
                       if (!moved) return;
-                      setReceipt(t("资料已迁移", "Notes moved"));
+                      setReceipt(
+                        opened
+                          ? t("已打开已有工作区", "Existing workspace opened")
+                          : t("资料已迁移", "Notes moved"),
+                      );
                       void refresh();
                       void props
                         .refreshWorkspace()

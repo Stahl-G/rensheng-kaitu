@@ -151,6 +151,7 @@ function englishError(error: KaituError): string {
     USER_DECISION: "This change needs your confirmation in Kaitu.",
     BACKUP_BUSY: "Wait for the current sync to finish, then try again.",
     CLOUD_UNAVAILABLE: "Download the workspace files in your sync app, then try again.",
+    TARGET_EXISTS: "That folder already exists and was not overwritten. Choose a new folder.",
     READ_ONLY: "This workspace is read-only. Check its folder permissions.",
     INVALID_RECORD: "Check the record's required fields and values, then try again.",
     INVALID_CONFIG: "Check the settings and try again.",

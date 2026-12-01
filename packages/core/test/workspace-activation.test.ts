@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { currentWorkspace, localStateRoot, rememberWorkspace } from "../src/drive.js";
+import { expect, it, vi } from "vitest";
+import {
+  currentWorkspace,
+  driveStatus,
+  localStateRoot,
+  moveWorkspace,
+  rememberWorkspace,
+} from "../src/drive.js";
+import { initWorkspace } from "../src/init.js";
 import { listTasks } from "../src/tasks.js";
 import { workspaceBackupRequest } from "../src/workspace-backup.js";
 import { Workspace } from "../src/workspace.js";
@@ -42,14 +49,13 @@ it("保存打开位置失败时保留当前工作区和原指针", async () => {
   }
 });
 
+const manifest = '{ "format": "kaitu-workspace", "version": 1, "text": true, "records": true }\n';
+
 it("按文件夹指南建的共享记忆可以直接打开，最新交接的下一步成为待采纳的建议", async () => {
   const current = await freshWorkspace();
   const root = join(tmp(), "shared");
   fs.mkdirSync(join(root, "handoffs"), { recursive: true });
-  fs.writeFileSync(
-    join(root, "kaitu-backup.json"),
-    '{ "format": "kaitu-workspace", "version": 1, "text": true, "records": true }\n',
-  );
+  fs.writeFileSync(join(root, "kaitu-backup.json"), manifest);
   const handoff = (at: string, steps: string) =>
     `---\nagent: 合成助手\nat: ${at}\n---\n## 做了什么\n\n建好文件夹。\n\n## 当前下一步\n\n${steps}\n## 未决 / 需要用户\n\n- 投哪个征文\n`;
   // 文件名的先后和 at 相反：按 at 认最新的一份。
@@ -73,6 +79,16 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
     ],
   );
 
+  // 云盘还没下载下来的任务文件也算已有待办：不补建议，免得下载后重复。
+  const pending = join(tmp(), "pending");
+  fs.mkdirSync(join(pending, "handoffs"), { recursive: true });
+  fs.mkdirSync(join(pending, "me/data/tasks"), { recursive: true });
+  fs.writeFileSync(join(pending, "kaitu-backup.json"), manifest);
+  fs.writeFileSync(join(pending, "handoffs/20261201T2300-b.md"), latest);
+  fs.writeFileSync(join(pending, "me/data/tasks/.2026-11.jsonl.icloud"), "");
+  await workspaceBackupRequest(current, "activate", { root: pending });
+  expect(listTasks(new Workspace(pending), { status: "all" })).toEqual([]);
+
   const plain = join(tmp(), "plain");
   fs.mkdirSync(plain);
   fs.writeFileSync(join(plain, "notes.md"), "随便写的");
@@ -81,3 +97,33 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
   });
   expect(fs.readdirSync(plain)).toEqual(["notes.md"]);
 });
+
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    ["Google Drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘", "google-drive"] as const,
+    ["坚果云", "Nutstore Files/我的坚果云", "nutstore"] as const,
+  ])(
+  "%s默认位置已有开图资料时可以直接打开，迁移不覆盖它，版本与密钥留本机",
+  async (_name, folder, provider) => {
+    const home = tmp();
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
+    try {
+      const shared = join(home, folder, "kaitu-ai-memory");
+      fs.mkdirSync(shared, { recursive: true });
+      fs.writeFileSync(join(shared, "kaitu-backup.json"), manifest);
+      const ws = await initWorkspace(join(home, "kaitu"));
+      expect(driveStatus(ws).existing).toEqual([shared]);
+      await expect(moveWorkspace(ws, shared, true, provider)).rejects.toThrow("这里已有开图资料");
+      expect(fs.readdirSync(shared)).toEqual(["kaitu-backup.json"]);
+      await workspaceBackupRequest(ws, "activate", { root: shared });
+      expect(driveStatus(ws)).toMatchObject({ existing: [], mode: "drive", provider });
+      expect(
+        ["secrets.json", "history.git"].filter((name) => fs.existsSync(join(shared, ".kaitu", name))),
+      ).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

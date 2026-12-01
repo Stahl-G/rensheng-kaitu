@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
@@ -6,10 +7,12 @@ import { templateDir } from "./assets.js";
 import { KaituError } from "./errors.js";
 import { readHandoffs } from "./handoffs.js";
 import { ensureHistory, snapshot } from "./history.js";
-import { listModules } from "./modules.js";
+import { localStateRoot } from "./local-state.js";
+import { findRecordType, listModules, recordFilePattern } from "./modules.js";
 import { addRecords } from "./records.js";
 import { populateSample } from "./sample.js";
-import { listTasks } from "./tasks.js";
+import { setStateBinding } from "./state-binding.js";
+import { folderProvider } from "./sync-location.js";
 import { templateVersion } from "./template-version.js";
 import { assertTimeZone, isoInZone } from "./time.js";
 import { Workspace } from "./workspace.js";
@@ -56,6 +59,9 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
   const now = opts.now ?? new Date();
 
   mkdirSync(root, { recursive: true });
+  // 坚果云只能按路径认出来：建在里面时版本库和密钥放本机，config 记下 state_dir，另一台电脑打开也一样。
+  const stateDir = folderProvider(root) === "nutstore" ? join(localStateRoot(), randomUUID()) : undefined;
+  if (stateDir) setStateBinding(root, stateDir, "drive");
   const template = templateDir();
   cpSync(template, root, {
     recursive: true,
@@ -64,7 +70,7 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
     filter: (src) => !adopt || src !== join(template, ".gitignore"),
   });
   const ws = new Workspace(root);
-  for (const d of EMPTY_DIRS) mkdirSync(join(ws.root, d), { recursive: true });
+  for (const d of EMPTY_DIRS) mkdirSync(ws.resolve(d, { internal: true }), { recursive: true });
 
   if (tz !== "Asia/Shanghai" && !keepRules) {
     const text = ws.readText("me/rules.md");
@@ -82,6 +88,7 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
       created: isoInZone(now, tz),
       modules: listModules(ws).map((m) => m.dir),
       sources: {},
+      ...(stateDir ? { state_dir: stateDir } : {}),
     },
     { internal: true },
   );
@@ -100,14 +107,13 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
 function proposeHandoffSteps(ws: Workspace, now: Date): void {
   const latest = readHandoffs(ws)[0];
   if (!latest?.steps.length) return;
-  let unreadable = false;
-  const tasks = listTasks(ws, {
-    status: "all",
-    onError: () => {
-      unreadable = true;
-    },
-  });
-  if (unreadable || tasks.length) return;
+  // 任务目录里有任何文件（包括云盘还没下载的占位文件）就不补：读不出来不等于没有。
+  const { dir } = recordFilePattern(findRecordType(ws, "task"));
+  if (
+    ws.exists(dir) &&
+    readdirSync(ws.resolve(dir)).some((name) => name !== ".gitkeep" && name !== ".DS_Store")
+  )
+    return;
   addRecords(
     ws,
     "task",
