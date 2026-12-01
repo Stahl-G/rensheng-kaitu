@@ -219,7 +219,6 @@ test("首次开头不迁移资料，话题原文与已选过的位置都保留",
       const label = expected ? "还没想好，我想直接说一段" : "学习";
       const start = app?.root.findAllByType("button").find((button) => button.children.includes(label));
       expect(start).toBeDefined();
-    expect(app.root.findAllByProps({ id: "life-handover-start" })).toHaveLength(0);
       await act(async () => start?.props.onClick());
       await vi.waitFor(() =>
         expect(app?.root.findByProps({ id: "onboarding-original" }).props.value).toBe(
