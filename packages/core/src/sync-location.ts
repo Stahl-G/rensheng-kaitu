@@ -54,6 +54,17 @@ export function folderProvider(path: string): "nutstore" | "google-drive" | "fol
     : "folder";
 }
 
+/** 按路径认得出的同步盘：坚果云、Google Drive、Dropbox、OneDrive，以及 macOS「云存储」（Library/CloudStorage）里的各家。 */
+export function isSyncFolderPath(path: string): boolean {
+  if (folderProvider(path) !== "folder") return true;
+  const parts = path.split(/[\\/]/);
+  return parts.some(
+    (part, i) =>
+      /^(?:Dropbox(?: \(.+\))?|OneDrive(?:[ -].+)?)$/i.test(part) ||
+      (part === "CloudStorage" && parts[i - 1] === "Library" && i < parts.length - 1),
+  );
+}
+
 function real(path: string): string {
   return existsSync(path) ? realpathSync(path) : resolve(path);
 }

@@ -12,7 +12,7 @@ import { findRecordType, listModules, recordFilePattern } from "./modules.js";
 import { addRecords } from "./records.js";
 import { populateSample } from "./sample.js";
 import { setStateBinding } from "./state-binding.js";
-import { folderProvider } from "./sync-location.js";
+import { isICloudPath, isSyncFolderPath } from "./sync-location.js";
 import { templateVersion } from "./template-version.js";
 import { assertTimeZone, isoInZone } from "./time.js";
 import { Workspace } from "./workspace.js";
@@ -59,8 +59,9 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
   const now = opts.now ?? new Date();
 
   mkdirSync(root, { recursive: true });
-  // 坚果云只能按路径认出来：建在里面时版本库和密钥放本机，config 记下 state_dir，另一台电脑打开也一样。
-  const stateDir = folderProvider(root) === "nutstore" ? join(localStateRoot(), randomUUID()) : undefined;
+  // 建在同步盘里时，版本库和密钥从一开始就放本机，config 记下 state_dir，另一台电脑打开也一样。
+  const stateDir =
+    isSyncFolderPath(root) && !isICloudPath(root) ? join(localStateRoot(), randomUUID()) : undefined;
   if (stateDir) setStateBinding(root, stateDir, "drive");
   const template = templateDir();
   cpSync(template, root, {
