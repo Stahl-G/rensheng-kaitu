@@ -4,9 +4,12 @@ import { parseDocument } from "yaml";
 import { writeAgentsMd } from "./agents-md.js";
 import { templateDir } from "./assets.js";
 import { KaituError } from "./errors.js";
+import { readHandoffs } from "./handoffs.js";
 import { ensureHistory, snapshot } from "./history.js";
 import { listModules } from "./modules.js";
+import { addRecords } from "./records.js";
 import { populateSample } from "./sample.js";
+import { listTasks } from "./tasks.js";
 import { templateVersion } from "./template-version.js";
 import { assertTimeZone, isoInZone } from "./time.js";
 import { Workspace } from "./workspace.js";
@@ -85,9 +88,30 @@ export async function initWorkspace(root: string, opts: InitOptions = {}): Promi
   ws.writeJson(".kaitu/secrets.json", {}, { internal: true, mode: 0o600 });
   chmodSync(ws.resolve(".kaitu/secrets.json", { internal: true }), 0o600);
   writeAgentsMd(ws);
+  if (adopt) proposeHandoffSteps(ws, now);
 
   await ensureHistory(ws);
   await snapshot(ws, "初始化开图工作区", now);
   if (opts.sample) await populateSample(ws, now);
   return ws;
+}
+
+/** 接管的文件夹还没有待办时，最新交接里的「当前下一步」作为建议出现在今天，由用户采纳或忽略。 */
+function proposeHandoffSteps(ws: Workspace, now: Date): void {
+  const latest = readHandoffs(ws)[0];
+  if (!latest?.steps.length) return;
+  let unreadable = false;
+  const tasks = listTasks(ws, {
+    status: "all",
+    onError: () => {
+      unreadable = true;
+    },
+  });
+  if (unreadable || tasks.length) return;
+  addRecords(
+    ws,
+    "task",
+    latest.steps.map((title) => ({ title, source: latest.file })),
+    { by: "agent", now },
+  );
 }

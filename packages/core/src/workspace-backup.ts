@@ -915,7 +915,12 @@ export async function workspaceBackupRequest(
         });
         return { root: initialized.root };
       }
-      const opened = new Workspace(args.root);
+      let opened = new Workspace(args.root);
+      // 按文件夹指南或纯 Git 模板建的共享记忆（根目录有 kaitu-backup.json）直接接管：只补缺的文件。
+      if (!opened.exists(".kaitu/config.json") && existsSync(join(args.root, manifest)))
+        opened = await initWorkspace(args.root, {
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        });
       if (!opened.exists(".kaitu/config.json"))
         throw new KaituError(
           pick(

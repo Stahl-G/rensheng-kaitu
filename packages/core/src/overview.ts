@@ -3,9 +3,10 @@ import { join, posix } from "node:path";
 import { agentPathResolver } from "./agent-file-policy.js";
 import { AI_NETWORK_RULES } from "./ai-instructions.js";
 import { templateDir } from "./assets.js";
-import { normalizeHandoff, normalizeNow } from "./doc-input.js";
+import { normalizeNow } from "./doc-input.js";
 import { agentReadFilter } from "./exposure.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
+import { readHandoffs } from "./handoffs.js";
 import { listRecordTypes, recordFilePattern } from "./modules.js";
 import { containsKey } from "./redact.js";
 import { schemas } from "./schema.js";
@@ -54,27 +55,9 @@ export function renderOrganizer(): string {
 }
 
 function recentHandoffs(ws: Workspace) {
-  const entries: { file: string; agent: string; at: string; next: string }[] = [];
-  if (!ws.exists("handoffs")) return entries;
-  for (const entry of readdirSync(ws.resolve("handoffs"), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-    const file = `handoffs/${entry.name}`;
-    if (ws.scanText(file) === undefined) continue;
-    try {
-      const parsed = parseFrontmatter<{ agent: string; at: string }>(ws.readText(file));
-      const body = parsed.body;
-      const data = normalizeHandoff(parsed.data, file, ws.timeZone()) as { agent: string; at: string };
-      if (!schemas().builtin("handoff.schema.json")(data)) continue;
-      const section = body.split(/^## (?:当前)?下一步[^\S\n]*\r?\n/m)[1]?.split(/^## /m)[0] ?? "";
-      const next = /^\s*(?:[-*+]|\d+[.)]) (.+)$/m.exec(section)?.[1] ?? "待补";
-      entries.push({ file, ...data, next });
-    } catch {
-      // 格式错误交给 validate 报告，不阻断现状刷新。
-    }
-  }
-  return entries
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.file.localeCompare(a.file))
-    .slice(0, 3);
+  return readHandoffs(ws)
+    .slice(0, 3)
+    .map(({ steps, ...handoff }) => ({ ...handoff, next: steps[0] ?? "待补" }));
 }
 
 const userPageEnd = "用户近况到此结束";
