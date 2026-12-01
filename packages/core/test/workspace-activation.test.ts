@@ -101,13 +101,13 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
 });
 
 it.skipIf(process.platform === "win32").each([
-  ["Google Drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘", "google-drive", true],
-  ["坚果云", "Nutstore Files/我的坚果云", "nutstore", true],
-  ["Dropbox", "Library/CloudStorage/Dropbox", "folder", false],
-  ["OneDrive", "OneDrive - 合成公司/文稿", "folder", false],
+  ["Google Drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘", "google-drive"],
+  ["坚果云", "Nutstore Files/我的坚果云", "nutstore"],
+  ["Dropbox", "Library/CloudStorage/Dropbox", "folder"],
+  ["OneDrive", "OneDrive - 合成公司", "folder"],
 ] as const)(
   "%s里已有开图资料时可以直接打开，迁移不覆盖它，版本与密钥留本机",
-  async (_name, folder, provider, suggested) => {
+  async (_name, folder, provider) => {
     const home = tmp();
     vi.stubEnv("HOME", home);
     vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
@@ -115,8 +115,13 @@ it.skipIf(process.platform === "win32").each([
       const shared = join(home, folder, "kaitu-ai-memory");
       fs.mkdirSync(shared, { recursive: true });
       fs.writeFileSync(join(shared, "kaitu-backup.json"), manifest);
+      // macOS 的 Dropbox 在主目录还有一个指向「云存储」的别名，只算一份。
+      if (folder.endsWith("/Dropbox")) fs.symlinkSync(join(home, folder), join(home, "Dropbox"));
+      // 其他文件夹里的同名资料不算同步盘根目录下的那份。
+      fs.mkdirSync(join(home, "文稿/kaitu-ai-memory"), { recursive: true });
+      fs.writeFileSync(join(home, "文稿/kaitu-ai-memory/kaitu-backup.json"), manifest);
       const ws = await initWorkspace(join(home, "kaitu"));
-      expect(driveStatus(ws).existing).toEqual(suggested ? [shared] : []);
+      expect(driveStatus(ws).existing).toEqual([shared]);
       await expect(moveWorkspace(ws, shared, true, provider)).rejects.toThrow("这里已有开图资料");
       expect(fs.readdirSync(shared)).toEqual(["kaitu-backup.json"]);
       await workspaceBackupRequest(ws, "activate", { root: shared });

@@ -241,60 +241,60 @@ test("首次开头不迁移资料，话题原文与已选过的位置都保留",
   }
 });
 
-test.skipIf(process.platform === "win32")(
-  "资料放哪选到云盘里已有的开图文件夹时直接打开它，不搬现在这份",
-  async () => {
-    const home = tmp();
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
-    const shared = join(home, "Library/CloudStorage/GoogleDrive-x/我的云端硬盘/kaitu-ai-memory");
-    mkdirSync(shared, { recursive: true });
-    writeFileSync(
-      join(shared, "kaitu-backup.json"),
-      '{ "format": "kaitu-workspace", "version": 1, "text": true, "records": true }\n',
-    );
-    const ws = await initWorkspace(join(home, "kaitu"));
-    const local = ws.root;
-    const moveStorage = vi.fn();
-    const done = vi.fn();
-    let app: ReturnType<typeof create> | undefined;
-    try {
-      await act(async () => {
-        app = create(
-          createElement(OnboardingPage, {
-            status: onboardingStatus(ws),
-            step: STORAGE_STEP,
-            setStep: vi.fn(),
-            onStatus: vi.fn(),
-            builtin: false,
-            loadSettings: async () => ({ storage: driveStatus(ws), backup: {} }),
-            moveStorage,
-            workspaceBackup: (operation: string, input?: Record<string, unknown>) =>
-              workspaceBackupRequest(ws, operation, input ?? {}),
-            chooseOnboarding: (input) => saveOnboardingChoices(ws, input),
-            refresh: async () => {},
-            openSource: vi.fn(),
-            onComplete: done,
-            onPrompt: vi.fn(),
-          } as ComponentProps<typeof OnboardingPage>),
-        );
-      });
-      const drive = PROVIDERS.findIndex((item) => item.id === "google-drive");
-      await vi.waitFor(() =>
-        expect(app?.root.findAllByProps({ type: "radio" })).toHaveLength(PROVIDERS.length),
+test.skipIf(process.platform === "win32").each([
+  ["google-drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘"],
+  ["folder", "Dropbox"],
+] as const)("资料放哪选 %s，那里已有开图文件夹时直接打开它，不搬现在这份", async (choice, folder) => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
+  const shared = join(home, folder, "kaitu-ai-memory");
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(
+    join(shared, "kaitu-backup.json"),
+    '{ "format": "kaitu-workspace", "version": 1, "text": true, "records": true }\n',
+  );
+  const ws = await initWorkspace(join(home, "kaitu"));
+  const local = ws.root;
+  const moveStorage = vi.fn();
+  const done = vi.fn();
+  let app: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      app = create(
+        createElement(OnboardingPage, {
+          status: onboardingStatus(ws),
+          step: STORAGE_STEP,
+          setStep: vi.fn(),
+          onStatus: vi.fn(),
+          builtin: false,
+          loadSettings: async () => ({ storage: driveStatus(ws), backup: {} }),
+          moveStorage,
+          workspaceBackup: (operation: string, input?: Record<string, unknown>) =>
+            workspaceBackupRequest(ws, operation, input ?? {}),
+          chooseOnboarding: (input) => saveOnboardingChoices(ws, input),
+          refresh: async () => {},
+          openSource: vi.fn(),
+          onComplete: done,
+          onPrompt: vi.fn(),
+        } as ComponentProps<typeof OnboardingPage>),
       );
-      await act(async () => app?.root.findAllByProps({ type: "radio" })[drive]?.props.onChange());
-      const submit = app?.root.findByProps({ type: "submit" });
-      expect(submit?.children).toEqual(["打开这个文件夹"]);
-      await act(async () => app?.root.findByType("form").props.onSubmit({ preventDefault() {} }));
-      await vi.waitFor(() => expect(done).toHaveBeenCalledWith("today", undefined));
-      expect(ws.root).toBe(shared);
-      expect(moveStorage).not.toHaveBeenCalled();
-      expect(readdirSync(local)).toContain("me");
-    } finally {
-      if (app) await act(async () => app?.unmount());
-      vi.unstubAllEnvs();
-      rmSync(home, { recursive: true, force: true });
-    }
-  },
-);
+    });
+    const index = PROVIDERS.findIndex((item) => item.id === choice);
+    await vi.waitFor(() =>
+      expect(app?.root.findAllByProps({ type: "radio" })).toHaveLength(PROVIDERS.length),
+    );
+    await act(async () => app?.root.findAllByProps({ type: "radio" })[index]?.props.onChange());
+    const submit = app?.root.findByProps({ type: "submit" });
+    expect(submit?.children).toEqual(["打开这个文件夹"]);
+    await act(async () => app?.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith("today", undefined));
+    expect(ws.root).toBe(shared);
+    expect(moveStorage).not.toHaveBeenCalled();
+    expect(readdirSync(local)).toContain("me");
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

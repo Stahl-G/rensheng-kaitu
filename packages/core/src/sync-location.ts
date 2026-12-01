@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -54,15 +54,46 @@ export function folderProvider(path: string): "nutstore" | "google-drive" | "fol
     : "folder";
 }
 
+const SYNC_APP_FOLDER = /^(?:Dropbox(?: \(.+\))?|OneDrive(?:[ -].+)?)$/i;
+
 /** 按路径认得出的同步盘：坚果云、Google Drive、Dropbox、OneDrive，以及 macOS「云存储」（Library/CloudStorage）里的各家。 */
 export function isSyncFolderPath(path: string): boolean {
   if (folderProvider(path) !== "folder") return true;
   const parts = path.split(/[\\/]/);
   return parts.some(
     (part, i) =>
-      /^(?:Dropbox(?: \(.+\))?|OneDrive(?:[ -].+)?)$/i.test(part) ||
+      SYNC_APP_FOLDER.test(part) ||
       (part === "CloudStorage" && parts[i - 1] === "Library" && i < parts.length - 1),
   );
+}
+
+/**
+ * Google Drive、iCloud、坚果云以外的同步盘根目录：macOS「云存储」里的各家（Dropbox、OneDrive、Box…）、
+ * 主目录下的 Dropbox 与 OneDrive，以及 Windows 记下的 OneDrive 位置。同一目录的别名只留一个。
+ */
+export function otherSyncDirectories(home = process.env.HOME || homedir()): string[] {
+  const found = new Map<string, string>();
+  const add = (path: string | undefined) => {
+    if (!path) return;
+    try {
+      const key = realpathSync(path);
+      if (!found.has(key) && statSync(key).isDirectory()) found.set(key, path);
+    } catch {}
+  };
+  const names = (dir: string) => {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  const cloud = join(home, "Library/CloudStorage");
+  for (const name of names(cloud))
+    if (!name.startsWith(".") && !name.startsWith("GoogleDrive-")) add(join(cloud, name));
+  for (const name of names(home)) if (SYNC_APP_FOLDER.test(name)) add(join(home, name));
+  if (process.platform === "win32")
+    for (const name of ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]) add(process.env[name]);
+  return [...found.values()];
 }
 
 function real(path: string): string {

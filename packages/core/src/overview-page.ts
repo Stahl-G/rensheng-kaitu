@@ -1,6 +1,5 @@
 import { readdirSync } from "node:fs";
 import { readAutomation } from "./automation.js";
-import { driveStatus } from "./drive.js";
 import { readWarning } from "./errors.js";
 import { committedExperiences, pendingExperienceImports } from "./experience-imports.js";
 import { type TimedExperience, experienceLayer } from "./experience-time.js";
@@ -13,6 +12,7 @@ import { readPlans } from "./plans.js";
 import type { StoredRecord } from "./records.js";
 import { collectResults, resultActivityDays } from "./results.js";
 import { dailyRecordTotals, summarizeStatus, workoutSessions } from "./status.js";
+import { syncMode } from "./sync-location.js";
 import { localDate, localMonth, parseTs } from "./time.js";
 import { type WorkbenchData, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
@@ -373,7 +373,7 @@ export async function readOverviewPage(
     timeZone: data.timeZone,
     today: data.today,
     cutoff,
-    drive: driveStatus(ws).mode === "drive",
+    drive: syncMode(ws.root) === "drive",
     sections,
     empty:
       !sections.length &&

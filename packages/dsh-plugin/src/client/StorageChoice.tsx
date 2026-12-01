@@ -26,7 +26,7 @@ export interface StorageInfo {
   /** 已接上 GitHub 同步。 */
   github?: boolean;
   suggested?: { icloud: string | null; drive: string | null; nutstore: string | null; home: string };
-  /** 云盘默认位置已有的另一份开图资料。 */
+  /** 各同步盘根目录下已有的另一份开图资料。 */
   existing?: string[];
 }
 
@@ -53,6 +53,11 @@ export function StorageChoice({
   const t = useT();
   const current: Choice =
     storage.github && (storage.provider ?? "local") === "local" ? "github" : (storage.provider ?? "local");
+  const cloud = (id: Choice) => {
+    const key = PROVIDERS.find((entry) => entry.id === id)?.key;
+    const folder = key ? storage.suggested?.[key] : null;
+    return folder ? `${folder}/kaitu-ai-memory` : "";
+  };
   const suggestion = (id: Choice) => {
     if (id === current) return storage.root;
     if (id === "github" || id === "local")
@@ -61,9 +66,13 @@ export function StorageChoice({
         : storage.suggested
           ? `${storage.suggested.home}/kaitu`
           : "";
-    const key = PROVIDERS.find((entry) => entry.id === id)?.key;
-    const folder = key ? storage.suggested?.[key] : null;
-    return folder ? `${folder}/kaitu-ai-memory` : "";
+    if (id !== "folder") return cloud(id);
+    // Dropbox、OneDrive 等其他同步盘里已有的开图资料。
+    return (
+      (storage.existing ?? []).find(
+        (existing) => !PROVIDERS.some((item) => item.key && samePath(cloud(item.id), existing)),
+      ) ?? ""
+    );
   };
   const [provider, setProvider] = useState<Choice>(current);
   const [path, setPath] = useState(storage.root);

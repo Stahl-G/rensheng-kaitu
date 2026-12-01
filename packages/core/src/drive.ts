@@ -29,6 +29,7 @@ import {
   folderProvider,
   iCloudDirectory,
   nutstoreDirectory,
+  otherSyncDirectories,
   syncMode,
   syncProvider,
   syncProviders,
@@ -253,8 +254,8 @@ export function syncStatus(ws: Workspace) {
     mode,
     provider: syncProvider(ws.root, mode, state),
     suggested,
-    /** 云盘里默认位置已有的另一份资料，可以直接打开。 */
-    existing: [suggested.icloud, suggested.drive, suggested.nutstore]
+    /** 各同步盘根目录下已有的另一份资料（kaitu-ai-memory），可以直接打开。 */
+    existing: [suggested.icloud, suggested.drive, suggested.nutstore, ...otherSyncDirectories(suggested.home)]
       .filter((folder): folder is string => !!folder)
       .map((folder) => join(folder, "kaitu-ai-memory"))
       .filter((path) => resolve(path) !== resolve(ws.root) && isKaituFolder(path)),
