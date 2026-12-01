@@ -8,11 +8,13 @@ import {
   moveWorkspace,
   rememberWorkspace,
 } from "../src/drive.js";
+import { history, snapshot } from "../src/history.js";
 import { initWorkspace } from "../src/init.js";
+import { addRecords } from "../src/records.js";
 import { listTasks } from "../src/tasks.js";
 import { workspaceBackupRequest } from "../src/workspace-backup.js";
 import { Workspace } from "../src/workspace.js";
-import { freshWorkspace, tmp } from "./helpers.js";
+import { freshWorkspace, tmp, workout } from "./helpers.js";
 
 it("目标状态损坏时保留当前工作区和指针，修好后可重新打开", async () => {
   const current = await freshWorkspace();
@@ -119,9 +121,18 @@ it.skipIf(process.platform === "win32").each([
       expect(fs.readdirSync(shared)).toEqual(["kaitu-backup.json"]);
       await workspaceBackupRequest(ws, "activate", { root: shared });
       expect(driveStatus(ws)).toMatchObject({ existing: [], mode: "drive", provider });
-      expect(
-        ["secrets.json", "history.git"].filter((name) => fs.existsSync(join(shared, ".kaitu", name))),
-      ).toEqual([]);
+      expect(fs.readdirSync(join(shared, ".kaitu"))).toEqual(["config.json"]);
+
+      // 另一台电脑打开同一份：本机状态目录不同，第一台的看不到；照常记录并存版本。
+      const first = JSON.parse(fs.readFileSync(join(shared, ".kaitu/config.json"), "utf8")).state_dir;
+      fs.renameSync(first, `${first}-first-computer`);
+      vi.stubEnv("KAITU_LOCAL_STATE_DIR", join(home, "second-computer"));
+      const second = new Workspace(shared);
+      addRecords(second, "workout", [workout]);
+      expect(await snapshot(second, "第二台电脑记一条训练")).toBeTruthy();
+      expect((await history(second)).map((version) => version.message)).toEqual(["第二台电脑记一条训练"]);
+      expect(driveStatus(second)).toMatchObject({ mode: "drive", provider });
+      expect(fs.readdirSync(join(shared, ".kaitu"))).toEqual(["config.json"]);
     } finally {
       vi.unstubAllEnvs();
     }
