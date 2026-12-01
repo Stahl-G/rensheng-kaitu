@@ -26,7 +26,7 @@ export interface StorageInfo {
   /** 已接上 GitHub 同步。 */
   github?: boolean;
   suggested?: { icloud: string | null; drive: string | null; nutstore: string | null; home: string };
-  /** 云盘默认位置已有的另一份开图资料。 */
+  /** 各同步盘根目录下已有的另一份开图资料。 */
   existing?: string[];
 }
 
@@ -53,6 +53,11 @@ export function StorageChoice({
   const t = useT();
   const current: Choice =
     storage.github && (storage.provider ?? "local") === "local" ? "github" : (storage.provider ?? "local");
+  const cloud = (id: Choice) => {
+    const key = PROVIDERS.find((entry) => entry.id === id)?.key;
+    const folder = key ? storage.suggested?.[key] : null;
+    return folder ? `${folder}/kaitu-ai-memory` : "";
+  };
   const suggestion = (id: Choice) => {
     if (id === current) return storage.root;
     if (id === "github" || id === "local")
@@ -61,15 +66,31 @@ export function StorageChoice({
         : storage.suggested
           ? `${storage.suggested.home}/kaitu`
           : "";
-    const key = PROVIDERS.find((entry) => entry.id === id)?.key;
-    const folder = key ? storage.suggested?.[key] : null;
-    return folder ? `${folder}/kaitu-ai-memory` : "";
+    if (id !== "folder") return cloud(id);
+    // Dropbox、OneDrive 等其他同步盘里已有的开图资料。
+    return (
+      (storage.existing ?? []).find(
+        (existing) => !PROVIDERS.some((item) => item.key && samePath(cloud(item.id), existing)),
+      ) ?? ""
+    );
   };
   const [provider, setProvider] = useState<Choice>(current);
   const [path, setPath] = useState(storage.root);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const opening = !!workspaceBackup && (storage.existing ?? []).some((existing) => samePath(path, existing));
+  // 用「选择文件夹…」选到的、已有开图资料的文件夹。
+  const [found, setFound] = useState<string[]>([]);
+  const opening =
+    !!workspaceBackup && [...(storage.existing ?? []), ...found].some((existing) => samePath(path, existing));
+  const inspect = async (root: string) => {
+    if (!workspaceBackup || root === storage.root) return false;
+    try {
+      return ((await workspaceBackup("inspect", { root })) as { kaitu?: boolean }).kaitu === true;
+    } catch {
+      // 选的是磁盘根目录（去掉末尾分隔符后成了「D:」或空）时不算完整路径，照旧在下面建 kaitu-ai-memory。
+      return false;
+    }
+  };
   const choose = (next: Choice) => {
     setProvider(next);
     if (!path.trim() || PROVIDERS.some((item) => suggestion(item.id) === path) || path === storage.root)
@@ -160,11 +181,13 @@ export function StorageChoice({
               });
               const name = "kaitu-ai-memory";
               const leaf = selected.split(/[\\/]/).at(-1)?.toLowerCase();
-              setPath(
-                selected === storage.root || leaf === "kaitu" || leaf === "kaitu-ai-memory"
+              const own = await inspect(selected);
+              const next =
+                own || selected === storage.root || leaf === "kaitu" || leaf === name
                   ? selected
-                  : `${selected}${separator}${name}`,
-              );
+                  : `${selected}${separator}${name}`;
+              if (own || (next !== selected && (await inspect(next)))) setFound((list) => [...list, next]);
+              setPath(next);
               if (detected) setProvider(detected.id);
             }
           })

@@ -710,7 +710,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
           return json(res, 200, result);
         }
         const backupRead =
-          method === "workspaceBackup" && ["status", "prompts", "gh-status"].includes(String(args[0]));
+          method === "workspaceBackup" &&
+          ["status", "prompts", "gh-status", "inspect"].includes(String(args[0]));
         const relocate = method === "moveStorage" || (method === "workspaceBackup" && args[0] === "activate");
         let draftId: string | undefined;
         if (method === "openAi" && typeof args[0] === "string" && args[0].trim()) {

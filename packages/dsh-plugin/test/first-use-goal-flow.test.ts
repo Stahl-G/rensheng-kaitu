@@ -241,60 +241,104 @@ test("首次开头不迁移资料，话题原文与已选过的位置都保留",
   }
 });
 
-test.skipIf(process.platform === "win32")(
-  "资料放哪选到云盘里已有的开图文件夹时直接打开它，不搬现在这份",
-  async () => {
-    const home = tmp();
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
-    const shared = join(home, "Library/CloudStorage/GoogleDrive-x/我的云端硬盘/kaitu-ai-memory");
-    mkdirSync(shared, { recursive: true });
-    writeFileSync(
-      join(shared, "kaitu-backup.json"),
-      '{ "format": "kaitu-workspace", "version": 1, "text": true, "records": true }\n',
-    );
-    const ws = await initWorkspace(join(home, "kaitu"));
-    const local = ws.root;
-    const moveStorage = vi.fn();
-    const done = vi.fn();
-    let app: ReturnType<typeof create> | undefined;
-    try {
-      await act(async () => {
-        app = create(
-          createElement(OnboardingPage, {
-            status: onboardingStatus(ws),
-            step: STORAGE_STEP,
-            setStep: vi.fn(),
-            onStatus: vi.fn(),
-            builtin: false,
-            loadSettings: async () => ({ storage: driveStatus(ws), backup: {} }),
-            moveStorage,
-            workspaceBackup: (operation: string, input?: Record<string, unknown>) =>
-              workspaceBackupRequest(ws, operation, input ?? {}),
-            chooseOnboarding: (input) => saveOnboardingChoices(ws, input),
-            refresh: async () => {},
-            openSource: vi.fn(),
-            onComplete: done,
-            onPrompt: vi.fn(),
-          } as ComponentProps<typeof OnboardingPage>),
-        );
-      });
-      const drive = PROVIDERS.findIndex((item) => item.id === "google-drive");
-      await vi.waitFor(() =>
-        expect(app?.root.findAllByProps({ type: "radio" })).toHaveLength(PROVIDERS.length),
+test.skipIf(process.platform === "win32").each([
+  ["选 Google Drive", "google-drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘/kaitu-ai-memory", ""],
+  ["选其他同步盘", "folder", "Dropbox/kaitu-ai-memory", ""],
+  ["选文件夹时选到上一层", "folder", "Documents/kaitu-ai-memory", "Documents"],
+  ["选文件夹时选到资料本身", "folder", "Dropbox/AI/我的记忆", "Dropbox/AI/我的记忆"],
+] as const)("资料放哪%s，那里已有开图资料时直接打开它，不搬现在这份", async (_name, choice, folder, pick) => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
+  const shared = join(home, folder);
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(
+    join(shared, "kaitu-backup.json"),
+    '{ "format": "kaitu-workspace", "version": 1, "text": true, "records": true }\n',
+  );
+  const ws = await initWorkspace(join(home, "kaitu"));
+  const local = ws.root;
+  const moveStorage = vi.fn();
+  const done = vi.fn();
+  let app: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      app = create(
+        createElement(OnboardingPage, {
+          status: onboardingStatus(ws),
+          step: STORAGE_STEP,
+          setStep: vi.fn(),
+          onStatus: vi.fn(),
+          builtin: false,
+          loadSettings: async () => ({ storage: driveStatus(ws), backup: {} }),
+          moveStorage,
+          pickStorageFolder: async () => join(home, pick),
+          workspaceBackup: (operation: string, input?: Record<string, unknown>) =>
+            workspaceBackupRequest(ws, operation, input ?? {}),
+          chooseOnboarding: (input) => saveOnboardingChoices(ws, input),
+          refresh: async () => {},
+          openSource: vi.fn(),
+          onComplete: done,
+          onPrompt: vi.fn(),
+        } as ComponentProps<typeof OnboardingPage>),
       );
-      await act(async () => app?.root.findAllByProps({ type: "radio" })[drive]?.props.onChange());
-      const submit = app?.root.findByProps({ type: "submit" });
-      expect(submit?.children).toEqual(["打开这个文件夹"]);
-      await act(async () => app?.root.findByType("form").props.onSubmit({ preventDefault() {} }));
-      await vi.waitFor(() => expect(done).toHaveBeenCalledWith("today", undefined));
-      expect(ws.root).toBe(shared);
-      expect(moveStorage).not.toHaveBeenCalled();
-      expect(readdirSync(local)).toContain("me");
-    } finally {
-      if (app) await act(async () => app?.unmount());
-      vi.unstubAllEnvs();
-      rmSync(home, { recursive: true, force: true });
-    }
-  },
-);
+    });
+    const index = PROVIDERS.findIndex((item) => item.id === choice);
+    await vi.waitFor(() =>
+      expect(app?.root.findAllByProps({ type: "radio" })).toHaveLength(PROVIDERS.length),
+    );
+    await act(async () => app?.root.findAllByProps({ type: "radio" })[index]?.props.onChange());
+    if (pick)
+      await act(async () =>
+        app?.root
+          .findAllByType("button")
+          .find((button) => button.children.includes("选择文件夹…"))
+          ?.props.onClick(),
+      );
+    const submit = app?.root.findByProps({ type: "submit" });
+    expect(submit?.children).toEqual(["打开这个文件夹"]);
+    await act(async () => app?.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith("today", undefined));
+    expect(ws.root).toBe(shared);
+    expect(moveStorage).not.toHaveBeenCalled();
+    expect(readdirSync(local)).toContain("me");
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("资料放哪选磁盘根目录时照旧在下面建 kaitu-ai-memory", async () => {
+  const ws = await freshWorkspace();
+  let app: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      app = create(
+        createElement(StorageChoice, {
+          storage: driveStatus(ws),
+          moveStorage: vi.fn(),
+          workspaceBackup: (operation: string, input?: Record<string, unknown>) =>
+            workspaceBackupRequest(ws, operation, input ?? {}),
+          pickStorageFolder: async () => "/",
+          onDone: vi.fn(),
+          submitLabel: "下一步",
+        }),
+      );
+    });
+    await act(async () =>
+      app?.root
+        .findAllByType("button")
+        .find((button) => button.children.includes("选择文件夹…"))
+        ?.props.onClick(),
+    );
+    await vi.waitFor(() =>
+      expect(app?.root.findByProps({ required: true }).props.value).toBe("/kaitu-ai-memory"),
+    );
+    expect(app?.root.findAllByProps({ role: "alert" })).toHaveLength(0);
+    expect(app?.root.findByProps({ type: "submit" }).children).toEqual(["下一步"]);
+  } finally {
+    if (app) await act(async () => app?.unmount());
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
