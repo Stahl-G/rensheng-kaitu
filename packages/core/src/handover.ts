@@ -21,7 +21,7 @@ import { listProjectStatuses } from "./projects.js";
 import { readRecords } from "./records.js";
 import { redact } from "./redact.js";
 import { hasStatusResult } from "./results.js";
-import type { Task } from "./tasks.js";
+import { type Task, deadlinePassed } from "./tasks.js";
 import { localDate } from "./time.js";
 import type { Goal } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
@@ -302,6 +302,7 @@ function sections(
 ): HandoverSection[] {
   const plans = readPlans(data);
   const since = now.getTime() - 30 * 86400000;
+  const today = localDate(now, data.ws.timeZone());
   const tasks = (data.records.task ?? []) as Task[];
   const t = (zh: string, en: string) => pick(locale, zh, en);
   const origin = (id: string) => {
@@ -315,11 +316,18 @@ function sections(
           : t(`从 ${AI_NAMES[value.source] ?? "AI"} 搬来`, `from ${AI_NAMES[value.source] ?? "AI"}`);
     return t(`（${from}，${value.date}）`, ` (${from}, ${value.date})`);
   };
+  const goalDue = new Map(data.goals.map((goal) => [goal.id, goal.due]));
   const goals = plans.goals.slice(0, 10).map((goal) => {
+    const due = goalDue.get(goal.id);
+    const deadline =
+      typeof due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(due) && due < today
+        ? t(`（原截止日 ${due} 已过，待重定）`, ` (original deadline ${due} passed; review)`)
+        : "";
+    const overdue = deadlinePassed(goal.next?.due, today, now) ? t("（已过期）", " (overdue)") : "";
     const next = goal.next
-      ? ` · ${clip(t(`下一步：${goal.next.title}`, `next: ${goal.next.title}`), locale)}`
+      ? ` · ${clip(t(`下一步：${goal.next.title}`, `next: ${goal.next.title}`), locale)}${overdue}`
       : "";
-    return `- ${clip(goal.title, locale)}${origin(goal.id)}${next}`;
+    return `- ${clip(goal.title, locale)}${origin(goal.id)}${deadline}${next}`;
   });
   const directions = (data.records.direction ?? []) as unknown as Direction[];
   const experiments = (data.records.exploration_experiment ?? []) as unknown as ExplorationExperiment[];
@@ -357,9 +365,13 @@ function sections(
     .slice(-8)
     .map((task) => {
       const goal = taskGoal(task, data.goals);
-      const due = task.due ? t(`（${task.due} 前）`, ` (by ${task.due})`) : "";
+      const due = !task.due
+        ? ""
+        : deadlinePassed(task.due, today, now)
+          ? t(`（原定 ${task.due} 前，已过期）`, ` (was due ${task.due}; overdue)`)
+          : t(`（${task.due} 前）`, ` (by ${task.due})`);
       const why = goal ? t(` · 为了：${goal.title}`, ` · for: ${goal.title}`) : "";
-      return `- ${clip(`${task.title}${due}${why}`, locale)}`;
+      return `- ${clip(`${clip(task.title, locale, Math.max(1, lineLimit - due.length))}${due}${why}`, locale)}`;
     });
   const projects = data.projects
     .filter((project) => project.stage === "active")
