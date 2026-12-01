@@ -323,10 +323,10 @@ function sections(
       typeof due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(due) && due < today
         ? t(`（原截止日 ${due} 已过，待重定）`, ` (original deadline ${due} passed; review)`)
         : "";
-    const next =
-      goal.next && !deadlinePassed(goal.next.due, today, now)
-        ? ` · ${clip(t(`下一步：${goal.next.title}`, `next: ${goal.next.title}`), locale)}`
-        : "";
+    const overdue = deadlinePassed(goal.next?.due, today, now) ? t("（已过期）", " (overdue)") : "";
+    const next = goal.next
+      ? ` · ${clip(t(`下一步：${goal.next.title}`, `next: ${goal.next.title}`), locale)}${overdue}`
+      : "";
     return `- ${clip(goal.title, locale)}${origin(goal.id)}${deadline}${next}`;
   });
   const directions = (data.records.direction ?? []) as unknown as Direction[];
@@ -361,13 +361,17 @@ function sections(
     .slice(0, 8)
     .map((item) => item.line());
   const open = tasks
-    .filter((task) => task.status === "open" && !deadlinePassed(task.due, today, now))
+    .filter((task) => task.status === "open")
     .slice(-8)
     .map((task) => {
       const goal = taskGoal(task, data.goals);
-      const due = task.due ? t(`（${task.due} 前）`, ` (by ${task.due})`) : "";
+      const due = !task.due
+        ? ""
+        : deadlinePassed(task.due, today, now)
+          ? t(`（原定 ${task.due} 前，已过期）`, ` (was due ${task.due}; overdue)`)
+          : t(`（${task.due} 前）`, ` (by ${task.due})`);
       const why = goal ? t(` · 为了：${goal.title}`, ` · for: ${goal.title}`) : "";
-      return `- ${clip(`${task.title}${due}${why}`, locale)}`;
+      return `- ${clip(`${clip(task.title, locale, Math.max(1, lineLimit - due.length))}${due}${why}`, locale)}`;
     });
   const projects = data.projects
     .filter((project) => project.stage === "active")

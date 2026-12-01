@@ -102,11 +102,17 @@ it("过期计划保留原文并标旧；资料包不把过期下一步当成现�
     add("当天尚未到时的一步", "2026-10-16T04:00:00+08:00");
 
     const pack = handoverPack(ws, "zh-CN", now);
-    expect(pack.text).toContain("继续试一件事（原截止日 2026-10-15 已过，待重定）");
+    expect(pack.text).toContain(
+      "继续试一件事（原截止日 2026-10-15 已过，待重定） · 下一步：过期的目标下一步（已过期）",
+    );
     expect(pack.text).toContain("今天的新一步");
     expect(pack.text).toContain("当天尚未到时的一步");
-    expect(pack.text).not.toContain("过期的目标下一步");
-    expect(pack.text).not.toContain("已过时刻的下一步");
+    expect(pack.text).toContain("过期的目标下一步（原定 2026-10-15 前，已过期）");
+    expect(pack.text).toContain("已过时刻的下一步（原定 2026-10-16T00:30:00+08:00 前，已过期）");
+    const en = handoverPack(ws, "en", now);
+    expect(en.text).toContain("next: 过期的目标下一步 (overdue)");
+    expect(en.text).toContain("过期的目标下一步 (was due 2026-10-15; overdue)");
+    expect(en.text).toContain("已过时刻的下一步 (was due 2026-10-16T00:30:00+08:00; overdue)");
 
     refreshOverview(ws, now);
     const overview = ws.readText("OVERVIEW.md");
