@@ -103,8 +103,9 @@ export function historyDirectory(ws: Workspace): string {
   return ws.resolve(".kaitu/history.git", { internal: true });
 }
 
+/** 建好的版本库才有 HEAD；只写了排除规则（info/exclude）的目录还不算。 */
 export function hasHistory(ws: Workspace): boolean {
-  return fs.existsSync(historyDirectory(ws));
+  return fs.existsSync(join(historyDirectory(ws), "HEAD"));
 }
 
 export async function ensureHistory(ws: Workspace): Promise<void> {

@@ -8,11 +8,13 @@ import {
   moveWorkspace,
   rememberWorkspace,
 } from "../src/drive.js";
+import { history, snapshot } from "../src/history.js";
 import { initWorkspace } from "../src/init.js";
+import { addRecords } from "../src/records.js";
 import { listTasks } from "../src/tasks.js";
 import { workspaceBackupRequest } from "../src/workspace-backup.js";
 import { Workspace } from "../src/workspace.js";
-import { freshWorkspace, tmp } from "./helpers.js";
+import { freshWorkspace, tmp, workout } from "./helpers.js";
 
 it("目标状态损坏时保留当前工作区和指针，修好后可重新打开", async () => {
   const current = await freshWorkspace();
@@ -98,14 +100,14 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
   expect(fs.readdirSync(plain)).toEqual(["notes.md"]);
 });
 
-it
-  .skipIf(process.platform === "win32")
-  .each([
-    ["Google Drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘", "google-drive"] as const,
-    ["坚果云", "Nutstore Files/我的坚果云", "nutstore"] as const,
-  ])(
-  "%s默认位置已有开图资料时可以直接打开，迁移不覆盖它，版本与密钥留本机",
-  async (_name, folder, provider) => {
+it.skipIf(process.platform === "win32").each([
+  ["Google Drive", "Library/CloudStorage/GoogleDrive-x/我的云端硬盘", "google-drive", true],
+  ["坚果云", "Nutstore Files/我的坚果云", "nutstore", true],
+  ["Dropbox", "Library/CloudStorage/Dropbox", "folder", false],
+  ["OneDrive", "OneDrive - 合成公司/文稿", "folder", false],
+] as const)(
+  "%s里已有开图资料时可以直接打开，迁移不覆盖它，版本与密钥留本机",
+  async (_name, folder, provider, suggested) => {
     const home = tmp();
     vi.stubEnv("HOME", home);
     vi.stubEnv("XDG_STATE_HOME", join(home, "state"));
@@ -114,14 +116,23 @@ it
       fs.mkdirSync(shared, { recursive: true });
       fs.writeFileSync(join(shared, "kaitu-backup.json"), manifest);
       const ws = await initWorkspace(join(home, "kaitu"));
-      expect(driveStatus(ws).existing).toEqual([shared]);
+      expect(driveStatus(ws).existing).toEqual(suggested ? [shared] : []);
       await expect(moveWorkspace(ws, shared, true, provider)).rejects.toThrow("这里已有开图资料");
       expect(fs.readdirSync(shared)).toEqual(["kaitu-backup.json"]);
       await workspaceBackupRequest(ws, "activate", { root: shared });
       expect(driveStatus(ws)).toMatchObject({ existing: [], mode: "drive", provider });
-      expect(
-        ["secrets.json", "history.git"].filter((name) => fs.existsSync(join(shared, ".kaitu", name))),
-      ).toEqual([]);
+      expect(fs.readdirSync(join(shared, ".kaitu"))).toEqual(["config.json"]);
+
+      // 另一台电脑打开同一份：本机状态目录不同，第一台的看不到；照常记录并存版本。
+      const first = JSON.parse(fs.readFileSync(join(shared, ".kaitu/config.json"), "utf8")).state_dir;
+      fs.renameSync(first, `${first}-first-computer`);
+      vi.stubEnv("KAITU_LOCAL_STATE_DIR", join(home, "second-computer"));
+      const second = new Workspace(shared);
+      addRecords(second, "workout", [workout]);
+      expect(await snapshot(second, "第二台电脑记一条训练")).toBeTruthy();
+      expect((await history(second)).map((version) => version.message)).toEqual(["第二台电脑记一条训练"]);
+      expect(driveStatus(second)).toMatchObject({ mode: "drive", provider });
+      expect(fs.readdirSync(join(shared, ".kaitu"))).toEqual(["config.json"]);
     } finally {
       vi.unstubAllEnvs();
     }
