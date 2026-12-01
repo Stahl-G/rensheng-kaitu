@@ -21,10 +21,10 @@
 <meta name="theme-color" content="#1a1916" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/tokens.css?v=95e81d85">
-<link rel="stylesheet" href="/style.css?v=d873fa52">
+<link rel="stylesheet" href="/tokens.css?v=864f9a41">
+<link rel="stylesheet" href="/style.css?v=2e7a0557">
 <script>document.documentElement.classList.add("js")</script>
-<script src="/app.js?v=f6718613" defer></script>
+<script src="/app.js?v=bff64e45" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -51,7 +51,7 @@
       <dt>Released</dt><dd><time data-rel="date" datetime="2026-11-21">November 21, 2026</time></dd>
       <dt>File</dt><dd><span data-rel="dmg-name">Kaitu.dmg</span> · <span data-rel="size">446 MB</span></dd>
       <dt>System</dt><dd>macOS, Apple silicon (arm64) only</dd>
-      <dt>SHA-256</dt><dd><code data-rel="sha">ee3cc9f77d062471fc3b8745f6150195e807a612173cc64c98c6752c1d501630</code></dd>
+      <dt>SHA-256</dt><dd class="sha-row"><code data-rel="sha">ee3cc9f77d062471fc3b8745f6150195e807a612173cc64c98c6752c1d501630</code><button type="button" class="copy copy-inline" data-copy-target="sha" hidden>Copy</button></dd>
     </dl>
     <div class="dl-actions">
       <a class="btn btn-big btn-primary" data-rel="dmg" href="https://github.com/Stahl-G/rensheng-kaitu/releases/download/v0.1.4-rc.2/Kaitu.dmg">Download Kaitu.dmg</a>
@@ -64,7 +64,7 @@
   <section class="dl-card" id="windows" aria-labelledby="windows-title" style="margin-top:24px">
     <h2 id="windows-title">Windows: DeepSeek Harness plugin</h2>
     <h3 id="plugin">Install the Kaitu plugin</h3>
-    <p>On Windows, Linux and Intel Macs, Kaitu runs as a DeepSeek Harness (DSH) plugin. Support is in preview. Once installed, DSH gets a Kaitu entry in its sidebar with three tabs, Today, Explore and Library, and chats use DSH’s own sessions.</p>
+    <p>On Windows, Linux and Intel Macs, Kaitu runs as a DeepSeek Harness (DSH) plugin. Support is in preview. Once installed, DSH gets a Kaitu entry in its sidebar with Today, Explore, Library and Ask, where Ask reuses DSH’s native sessions, models and credentials.</p>
     <ol>
       <li>Install the DeepSeek Harness desktop app, version 0.2.1-rc.2 or later (see <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness on GitHub</a>). Open it once and set up a model in Settings → Models.</li>
       <li>Open Plugins in the sidebar and install <code>kaitu-dsh</code>.</li>

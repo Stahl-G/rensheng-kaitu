@@ -22,10 +22,10 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script>try{if(!localStorage.getItem("kaitu-lang")){var l=navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language||""];if(!l.some(function(x){return /^zh/i.test(x)})){location.replace("/en"+location.pathname+location.search+location.hash)}}}catch(e){}</script>
-<link rel="stylesheet" href="/tokens.css?v=95e81d85">
-<link rel="stylesheet" href="/style.css?v=d873fa52">
+<link rel="stylesheet" href="/tokens.css?v=864f9a41">
+<link rel="stylesheet" href="/style.css?v=2e7a0557">
 <script>document.documentElement.classList.add("js")</script>
-<script src="/app.js?v=f6718613" defer></script>
+<script src="/app.js?v=bff64e45" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
@@ -52,7 +52,7 @@
       <dt>发布日期</dt><dd><time data-rel="date" datetime="2026-11-21">2026年11月21日</time></dd>
       <dt>文件</dt><dd><span data-rel="dmg-name">Kaitu.dmg</span> · <span data-rel="size">446 MB</span></dd>
       <dt>系统</dt><dd>macOS，只支持 Apple 芯片（arm64）</dd>
-      <dt>SHA-256</dt><dd><code data-rel="sha">ee3cc9f77d062471fc3b8745f6150195e807a612173cc64c98c6752c1d501630</code></dd>
+      <dt>SHA-256</dt><dd class="sha-row"><code data-rel="sha">ee3cc9f77d062471fc3b8745f6150195e807a612173cc64c98c6752c1d501630</code><button type="button" class="copy copy-inline" data-copy-target="sha" hidden>复制</button></dd>
     </dl>
     <div class="dl-actions">
       <a class="btn btn-big btn-primary" data-rel="dmg" href="https://github.com/Stahl-G/rensheng-kaitu/releases/download/v0.1.4-rc.2/Kaitu.dmg">下载 Kaitu.dmg</a>
@@ -65,7 +65,7 @@
   <section class="dl-card" id="windows" aria-labelledby="windows-title" style="margin-top:24px">
     <h2 id="windows-title">Windows：DeepSeek Harness 插件</h2>
     <h3 id="plugin">安装开图插件</h3>
-    <p>在 Windows、Linux 或 Intel Mac 上，开图以 DeepSeek Harness（DSH）插件的形式使用，目前是试用支持。装好后 DSH 侧栏多出「开图」，有今天、开图、资料三个入口；对话用 DSH 自己的会话。</p>
+    <p>在 Windows、Linux 或 Intel Mac 上，开图以 DeepSeek Harness（DSH）插件的形式使用，目前是试用支持。装好后 DSH 侧栏多出「开图」，默认有今天、开图、资料、问问四个入口；问问复用 DSH 原生会话、模型与凭据。</p>
     <ol>
       <li>装好 DeepSeek Harness 桌面版，版本 0.2.1-rc.2 或更新（见 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness 的 GitHub</a>）。打开一次，在「设置 → 模型」配好模型。</li>
       <li>打开侧栏「插件」，安装 <code>kaitu-dsh</code>。</li>

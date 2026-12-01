@@ -11,15 +11,18 @@
   }
 
   /* motion: decorative lines, dots and marks draw in when seen; text is readable before, during and after */
-  const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window;
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const canAnimate = () => !reduceMotion.matches;
+  const motion = canAnimate() && "IntersectionObserver" in window;
   const seen = new Map();
   const io = motion && new IntersectionObserver((entries) => {
     for (const e of entries) {
       if (!e.isIntersecting) continue;
       io.unobserve(e.target);
       seen.get(e.target)?.();
+      seen.delete(e.target);
     }
-  }, { rootMargin: "0px 0px -18% 0px" });
+  }, { rootMargin: "0px 0px -15% 0px" });
   const onSeen = (el, fn) => { if (!io) return; seen.set(el, fn); io.observe(el); };
   if (motion) {
     document.documentElement.classList.add("motion");
@@ -27,22 +30,71 @@
     addEventListener("beforeprint", () => document.querySelectorAll("[data-anim]").forEach((el) => el.classList.add("is-in")));
   }
 
-  /* swap: the AI changes, the list keeps going; it rests on the finished list */
+  /* swap: the AI changes, the list keeps going; clicking any step lets you inspect it directly */
   const swap = document.querySelector("[data-swap]");
-  if (swap && motion) {
+  if (swap) {
     const rows = [...swap.querySelectorAll("li[data-ai]")];
     const chip = swap.querySelector(".swap-chip");
     const label = chip?.firstElementChild;
-    const step = (i) => {
+    let seqTimer = 0;
+    let manual = false;
+    const stopSeq = () => { if (seqTimer) { clearTimeout(seqTimer); seqTimer = 0; } };
+    const buttons = rows.map((row) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "swap-btn";
+      btn.setAttribute("aria-pressed", String(row.classList.contains("now")));
+      while (row.firstChild) btn.append(row.firstChild);
+      row.append(btn);
+      row.classList.add("has-btn");
+      return btn;
+    });
+    const activate = (i, animateChip) => {
       rows.forEach((row, j) => {
         row.classList.toggle("done", j <= i);
         row.classList.toggle("now", j === i);
-        row.classList.toggle("lit", j === i);
+        row.classList.toggle("lit", animateChip && canAnimate() && j === i);
+        buttons[j]?.setAttribute("aria-pressed", String(j === i));
       });
-      if (label) { label.textContent = rows[i].dataset.ai; chip.classList.remove("flip"); void chip.offsetWidth; chip.classList.add("flip"); }
-      if (i + 1 < rows.length) setTimeout(() => step(i + 1), 1150);
+      if (label && rows[i]) {
+        label.textContent = rows[i].dataset.ai;
+        if (animateChip && canAnimate()) {
+          chip.classList.remove("flip");
+          void chip.offsetWidth;
+          chip.classList.add("flip");
+        }
+      }
     };
-    onSeen(swap, () => setTimeout(() => step(0), 250));
+    buttons.forEach((btn, i) => {
+      btn.addEventListener("click", () => {
+        manual = true;
+        stopSeq();
+        if (io) { io.unobserve(swap); seen.delete(swap); }
+        activate(i, true);
+      });
+    });
+    reduceMotion.addEventListener("change", () => {
+      if (reduceMotion.matches) {
+        stopSeq();
+        if (io) { io.unobserve(swap); seen.delete(swap); }
+        document.documentElement.classList.remove("motion");
+      }
+    });
+    if (motion && rows.length) {
+      const step = (i) => {
+        if (manual || !canAnimate()) return;
+        activate(i, true);
+        if (i + 1 < rows.length) seqTimer = setTimeout(() => step(i + 1), 950);
+      };
+      onSeen(swap, () => {
+        if (manual || !canAnimate()) return;
+        seqTimer = setTimeout(() => step(0), 180);
+      });
+    }
+  } else {
+    reduceMotion.addEventListener("change", () => {
+      if (reduceMotion.matches) document.documentElement.classList.remove("motion");
+    });
   }
 
   /* language switch: remember the choice, keep the hash */
@@ -59,6 +111,9 @@
     if (panels.length < 2) continue;
     const bar = document.createElement("div");
     bar.className = "tabs-bar";
+    const stage = document.createElement("div");
+    stage.className = "tabs-stage";
+    for (const panel of panels) stage.append(panel);
     const list = document.createElement("div");
     list.className = "tablist";
     list.setAttribute("role", "tablist");
@@ -70,6 +125,17 @@
     pill.className = "tab-pill";
     pill.setAttribute("aria-hidden", "true");
     list.append(pill);
+    let warmed = false;
+    const warmImages = () => {
+      if (warmed) return;
+      warmed = true;
+      for (const p of panels) {
+        const img = p.querySelector("img");
+        if (!img) continue;
+        if (img.loading === "lazy") img.loading = "eager";
+        img.decode?.().catch(() => {});
+      }
+    };
     const tabs = panels.map((panel, i) => {
       const tab = document.createElement("button");
       tab.type = "button";
@@ -80,31 +146,62 @@
       panel.setAttribute("role", "tabpanel");
       panel.setAttribute("aria-labelledby", tab.id);
       panel.removeAttribute("aria-label");
+      tab.addEventListener("pointerenter", warmImages, { once: true });
+      tab.addEventListener("focus", warmImages, { once: true });
       list.append(tab);
       return tab;
     });
-    let current = 0;
+    let current = -1;
+    let switchSeq = 0;
     const place = () => {
-      const tab = tabs[current];
+      const tab = tabs[current < 0 ? 0 : current];
+      if (!tab) return;
       pill.style.width = `${tab.offsetWidth}px`;
       pill.style.transform = `translateX(${tab.offsetLeft}px)`;
     };
-    const select = (i, focus) => {
+    const showPanel = (i) => {
+      panels.forEach((panel, j) => panel.toggleAttribute("data-on", i === j));
+    };
+    const select = (i, focus, userInitiated) => {
+      const changed = current !== -1 && current !== i;
       current = i;
+      const seq = ++switchSeq;
       tabs.forEach((tab, j) => {
         const on = i === j;
         tab.setAttribute("aria-selected", String(on));
         tab.tabIndex = on ? 0 : -1;
-        panels[j].toggleAttribute("data-on", on);
       });
-      caption.textContent = panels[i].querySelector("p")?.textContent ?? "";
+      const img = panels[i]?.querySelector("img");
+      if (img && img.loading === "lazy") img.loading = "eager";
+      const ready = !changed || !img || (img.complete && img.naturalWidth > 0);
+      if (ready) {
+        showPanel(i);
+      } else {
+        const commit = () => { if (seq === switchSeq) showPanel(i); };
+        const onDone = () => {
+          if (typeof img.decode === "function") img.decode().catch(() => {}).finally(commit);
+          else commit();
+        };
+        if (img.complete) onDone();
+        else {
+          img.addEventListener("load", onDone, { once: true });
+          img.addEventListener("error", commit, { once: true });
+        }
+      }
+      const nextCaption = panels[i]?.querySelector("p")?.textContent ?? "";
+      caption.textContent = nextCaption;
+      if (changed && canAnimate()) {
+        caption.classList.remove("is-swapping");
+        void caption.offsetWidth;
+        caption.classList.add("is-swapping");
+      }
       place();
+      if (userInitiated) {
+        try { history.replaceState(null, "", `#${panels[i].id}`); } catch {}
+      }
       if (focus) tabs[i].focus();
     };
-    tabs.forEach((tab, i) => tab.addEventListener("click", () => {
-      select(i);
-      try { history.replaceState(null, "", `#${panels[i].id}`); } catch {}
-    }));
+    tabs.forEach((tab, i) => tab.addEventListener("click", () => select(i, false, true)));
     if ("ResizeObserver" in window) new ResizeObserver(place).observe(list);
     list.addEventListener("keydown", (e) => {
       const i = tabs.indexOf(document.activeElement);
@@ -112,30 +209,126 @@
       const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
       if (next === undefined) return;
       e.preventDefault();
-      select((next + tabs.length) % tabs.length, true);
+      select((next + tabs.length) % tabs.length, true, true);
     });
     bar.append(list, caption);
-    box.prepend(bar);
+    box.append(bar, stage);
     box.classList.add("tabs-on");
     const fromHash = panels.findIndex((p) => `#${p.id}` === location.hash);
-    select(fromHash < 0 ? 0 : fromHash);
+    select(fromHash < 0 ? 0 : fromHash, false, false);
+    requestAnimationFrame(() => {
+      place();
+      pill.dataset.ready = "true";
+    });
+    if ("IntersectionObserver" in window) {
+      const warmIo = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          warmImages();
+          warmIo.disconnect();
+        }
+      }, { rootMargin: "400px 0px" });
+      warmIo.observe(box);
+    }
   }
 
-  /* copy buttons */
+  /* copy buttons: code blocks and inline copy targets (e.g. SHA-256) */
+  let liveRegion = null;
+  const announce = (msg) => {
+    if (!document.body) return;
+    if (!liveRegion) {
+      liveRegion = document.createElement("span");
+      liveRegion.className = "sr-only";
+      liveRegion.setAttribute("role", "status");
+      liveRegion.setAttribute("aria-live", "polite");
+      document.body.append(liveRegion);
+    }
+    liveRegion.textContent = "";
+    requestAnimationFrame(() => { if (liveRegion) liveRegion.textContent = msg; });
+  };
+  const copyControls = [];
+  const bindCopy = (btn, getSource, targetKey = "") => {
+    const label = btn.textContent;
+    let resetTimer = 0;
+    let lastCopiedValue = "";
+    const resetVisual = () => {
+      if (resetTimer) { clearTimeout(resetTimer); resetTimer = 0; }
+      btn.textContent = label;
+      delete btn.dataset.copied;
+      delete btn.dataset.stale;
+    };
+    const syncVisibility = () => {
+      if (!targetKey) return;
+      const text = getSource()?.textContent?.trim() ?? "";
+      btn.hidden = !text || text === "—";
+    };
+    btn.addEventListener("click", async () => {
+      const src = getSource();
+      const text = src?.textContent?.trim() ?? "";
+      if (!text || text === "—") { syncVisibility(); return; }
+      let ok = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      } catch {
+        if (src) {
+          const r = document.createRange();
+          r.selectNodeContents(src);
+          const s = getSelection();
+          s?.removeAllRanges();
+          s?.addRange(r);
+        }
+      }
+      // If release data updated while clipboard write was in flight, never show stale "Copied" feedback.
+      const currentText = getSource()?.textContent?.trim() ?? "";
+      if (targetKey && currentText !== text) {
+        lastCopiedValue = "";
+        resetVisual();
+        syncVisibility();
+        if (!btn.hidden) {
+          btn.textContent = en ? "Copy again" : "重新复制";
+          btn.dataset.stale = "true";
+        }
+        announce(en ? "Checksum updated — copy again" : "校验值已更新，请重新复制");
+        return;
+      }
+      if (resetTimer) clearTimeout(resetTimer);
+      delete btn.dataset.stale;
+      lastCopiedValue = text;
+      const feedback = ok ? (en ? "Copied" : "已复制") : (en ? "Selected" : "已选中");
+      btn.textContent = feedback;
+      btn.dataset.copied = ok ? "true" : "false";
+      announce(feedback);
+      resetTimer = setTimeout(resetVisual, 1600);
+    });
+    syncVisibility();
+    const ctrl = {
+      key: targetKey,
+      sync: syncVisibility,
+      onTargetChange(nextText) {
+        const hadCopied = !!lastCopiedValue && lastCopiedValue !== nextText;
+        syncVisibility();
+        if (hadCopied) {
+          lastCopiedValue = "";
+          resetVisual();
+          if (!btn.hidden) {
+            btn.textContent = en ? "Copy again" : "重新复制";
+            btn.dataset.stale = "true";
+          }
+          announce(en ? "Checksum updated — copy again" : "校验值已更新，请重新复制");
+        }
+      },
+    };
+    copyControls.push(ctrl);
+    return ctrl;
+  };
   for (const block of document.querySelectorAll(".codeblock")) {
     const btn = block.querySelector(".copy");
     const code = block.querySelector("code");
-    if (!btn || !code) continue;
-    const label = btn.textContent;
-    btn.addEventListener("click", async () => {
-      let ok = false;
-      try { await navigator.clipboard.writeText(code.textContent); ok = true; } catch {
-        const r = document.createRange(); r.selectNodeContents(code);
-        const s = getSelection(); s.removeAllRanges(); s.addRange(r);
-      }
-      btn.textContent = ok ? (en ? "Copied" : "已复制") : (en ? "Selected" : "已选中");
-      setTimeout(() => { btn.textContent = label; }, 1600);
-    });
+    if (btn && code) bindCopy(btn, () => code);
+  }
+  for (const btn of document.querySelectorAll("[data-copy-target]")) {
+    const key = btn.dataset.copyTarget;
+    bindCopy(btn, () => document.querySelector(`[data-rel="${key}"]`), key);
   }
 
   /* docs TOC: scrollspy; on narrow screens the TOC is a <details> that closes after a pick */
@@ -173,13 +366,17 @@
       const set = (name, fn) => document.querySelectorAll(`[data-rel="${name}"]`).forEach(fn);
       const version = r.tag.replace(/^v/, "");
       const date = new Date(r.published);
+      const nextSha = dmg.digest ? dmg.digest.replace(/^sha256:/, "") : "—";
       set("version", (el) => { el.textContent = version; });
       if (!Number.isNaN(date.getTime()))
         set("date", (el) => { el.textContent = new Intl.DateTimeFormat(en ? "en-US" : "zh-CN", { year: "numeric", month: "long", day: "numeric" }).format(date); el.dateTime = r.published.slice(0, 10); });
       set("size", (el) => { el.textContent = `${Math.round(dmg.size / 1048576)} MB`; });
       set("dmg", (el) => { el.href = dmg.url; });
       set("dmg-name", (el) => { el.textContent = dmg.name; });
-      set("sha", (el) => { el.textContent = dmg.digest ? dmg.digest.replace(/^sha256:/, "") : "—"; });
+      set("sha", (el) => { el.textContent = nextSha; });
+      for (const ctrl of copyControls) {
+        if (ctrl.key === "sha") ctrl.onTargetChange(nextSha);
+      }
       set("page", (el) => { el.href = r.page; });
       set("pre", (el) => { el.hidden = !r.prerelease; });
       set("stable", (el) => { el.hidden = r.prerelease; });
@@ -218,17 +415,37 @@
   }
 })();
 
-/* Windows and Linux visitors go to the DSH plugin guide; Macs keep the download. */
+/* OS-aware CTA: Windows/Linux go to DSH plugin guide; mobile highlights browser demo without reordering buttons; Macs keep Kaitu.app. */
 (() => {
   const platform = navigator.userAgentData?.platform || navigator.platform || "";
   const agent = navigator.userAgent || "";
-  const os = /win/i.test(platform) || /Windows/.test(agent)
-    ? "Windows"
-    : (/linux|x11|cros/i.test(platform) || /Linux|X11|CrOS/.test(agent)) && !/Android/.test(agent)
-      ? "Linux"
-      : "";
+  const isIOS = /iPhone|iPad|iPod/i.test(agent) || (platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(agent);
+  const os = isIOS
+    ? "iOS"
+    : isAndroid
+      ? "Android"
+      : /win/i.test(platform) || /Windows/.test(agent)
+        ? "Windows"
+        : /linux|x11|cros/i.test(platform) || /Linux|X11|CrOS/.test(agent)
+          ? "Linux"
+          : "";
   if (!os) return;
   const en = location.pathname.startsWith("/en/");
+  if (os === "iOS" || os === "Android") {
+    document.documentElement.dataset.os = os === "iOS" ? "ios" : "android";
+    for (const el of document.querySelectorAll("[data-dl]")) {
+      el.classList.remove("btn-primary");
+      el.textContent = en ? "Desktop downloads" : "查看电脑版下载";
+      const tryBtn = el.parentElement?.querySelector("[data-try]");
+      if (tryBtn) tryBtn.classList.add("btn-primary");
+    }
+    for (const el of document.querySelectorAll("[data-dl-meta]"))
+      el.textContent = os === "iOS"
+        ? (en ? "iPhone app coming to App Store" : "iPhone 版准备上架 App Store")
+        : (en ? "macOS · Windows · Linux" : "支持 macOS / Windows / Linux");
+    return;
+  }
   for (const el of document.querySelectorAll("[data-dl]")) {
     el.href = `${en ? "/en" : ""}/download/#${os === "Windows" ? "windows" : "plugin"}`;
     el.textContent = os === "Windows" ? (en ? "Install on Windows" : "Windows 插件安装指引") : (en ? "Install on Linux" : "Linux 版安装指引");
