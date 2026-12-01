@@ -15,15 +15,15 @@ import {
 import { type ComponentProps, createElement, useState } from "react";
 import { act, create } from "react-test-renderer";
 import { expect, test, vi } from "vitest";
-import { freshWorkspace } from "../../core/test/helpers.js";
+import { freshWorkspace, tmp } from "../../core/test/helpers.js";
 import { OnboardingMatter } from "../src/client/OnboardingMatter.js";
-import { OnboardingPage, STORAGE_STEP } from "../src/client/OnboardingPage.js";
+import { OnboardingPage } from "../src/client/OnboardingPage.js";
 import { PlansCard } from "../src/client/Plans.js";
 import { StorageChoice } from "../src/client/StorageChoice.js";
-import { LifeHome, TodayStart } from "../src/client/TodayPage.js";
+import { LifeHome } from "../src/client/TodayPage.js";
 import { createTodayBoardSession } from "../src/client/result-session.js";
 
-test("首次已确认的目标经过存放选择后带入手动采纳，并可完成及回读结果", async () => {
+test("输入框回车直接把目标带入手动采纳，并可完成及回读结果", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -68,9 +68,15 @@ test("首次已确认的目标经过存放选择后带入手动采纳，并可�
     await act(async () => {
       app = create(createElement(Flow));
     });
-    await act(async () => app.root.findByType(TodayStart).props.start(goal));
-    await vi.waitFor(() => expect(app.root.findByType(OnboardingPage).props.step).toBe(STORAGE_STEP));
-    await act(async () => app.root.findByType(StorageChoice).props.onDone(false, false));
+    await act(async () =>
+      app.root.findByProps({ id: "onboarding-goal" }).props.onChange({ target: { value: goal } }),
+    );
+    await act(async () => app.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+    await vi.waitFor(() =>
+      expect(app.root.findByProps({ id: "onboarding-original" }).props.value).toBe(goal),
+    );
+    expect(app.root.findAllByType(StorageChoice)).toHaveLength(0);
+    expect(onboardingStatus(ws).choices?.storage).toBe(false);
     expect(app.root.findByType(OnboardingPage).props.step).toBe(1);
     const click = async (label: string) => {
       await act(async () =>
@@ -80,16 +86,14 @@ test("首次已确认的目标经过存放选择后带入手动采纳，并可�
           ?.props.onClick(),
       );
     };
-    await click("自己定下一步");
-    expect(organize).not.toHaveBeenCalled();
-    const field = (label: string) =>
-      app.root
-        .findByType(OnboardingMatter)
-        .findAllByType("label")
-        .find((element) => element.findAllByType("b").some((title) => title.children.includes(label)))
-        ?.findByType("textarea");
-    await vi.waitFor(() => expect(field("当前目标")?.props.value).toBe(goal));
-    await act(async () => field("一个下一步")?.props.onChange({ target: { value: next } }));
+    await click("保存并整理");
+    await vi.waitFor(() => expect(organize).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(app.root.findAllByType("textarea").some((area) => area.props.value === goal)).toBe(true),
+    );
+    const fields = app.root.findByType(OnboardingMatter).findAllByType("textarea");
+    expect(fields[0]?.props.value).toBe(goal);
+    await act(async () => fields[2]?.props.onChange({ target: { value: next } }));
     await click("采纳这个下一步");
     await vi.waitFor(() => expect(done).toHaveBeenCalled());
     const overview = await readOverviewPage(ws);
@@ -128,7 +132,7 @@ test("首次已确认的目标经过存放选择后带入手动采纳，并可�
   }
 });
 
-test("空首页可主动开始，有目标后可直达目标或把近况带去别的 AI", async () => {
+test("空首页可主动开始，已有目标直达其ID，老用户不出现新手开始操作", async () => {
   const ws = await freshWorkspace();
   let app!: ReturnType<typeof create>;
   try {
@@ -154,15 +158,13 @@ test("空首页可主动开始，有目标后可直达目标或把近况带去�
     await act(async () => {
       app = create(createElement(LifeHome, props));
     });
-    const start = app.root.findAllByType("button").find((button) => button.children.includes("写下一件事"));
+    const start = app.root.findAllByType("button").find((button) => button.children.includes("开始"));
     expect(start).toBeDefined();
     expect(app.root.findAllByProps({ id: "life-handover-start" })).toHaveLength(0);
     await act(async () => start?.props.onClick());
     expect(begin).toHaveBeenCalledOnce();
     await act(async () => app.update(createElement(LifeHome, { ...props, firstVisit: false })));
-    expect(app.root.findAllByType("button").some((button) => button.children.includes("写下一件事"))).toBe(
-      false,
-    );
+    expect(app.root.findAllByType("button").some((button) => button.children.includes("开始"))).toBe(false);
     const saved = await saveOnboardingMatter(ws, "合成目标");
     await adoptOnboardingMatter(ws, saved.source, { goal: "合成目标", current: "", next: "合成下一步" });
     const updated = { ...home, data: readHome(await readHomeSources(ws)) };
@@ -173,11 +175,65 @@ test("空首页可主动开始，有目标后可直达目标或把近况带去�
     );
     await act(async () => app.root.findByProps({ "aria-label": "打开合成目标" }).props.onClick());
     expect(openGoal).toHaveBeenCalledWith(target?.id);
-    await act(async () => app.root.findByProps({ id: "life-handover-start" }).props.onClick());
+    const entries = app.root.findAllByProps({ id: "life-handover-start" });
+    expect(entries).toHaveLength(1);
+    await act(async () => entries[0]?.props.onClick());
     expect(handover).toHaveBeenCalledOnce();
     expect(props.library).not.toHaveBeenCalled();
   } finally {
     if (app) await act(async () => app.unmount());
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+test("首次开头不迁移资料，话题原文与已选过的位置都保留", async () => {
+  const ws = await freshWorkspace();
+  const loadSettings = vi.fn();
+  const moveStorage = vi.fn();
+  const options = { stateRoot: tmp() };
+  const Flow = () => {
+    const [step, setStep] = useState(0);
+    const [status, setStatus] = useState(() => onboardingStatus(ws, options));
+    return createElement(OnboardingPage, {
+      status,
+      step,
+      setStep,
+      onStatus: setStatus,
+      builtin: false,
+      loadSettings,
+      moveStorage,
+      chooseOnboarding: (input) => saveOnboardingChoices(ws, input, options),
+      refresh: async () => {},
+      openSource: vi.fn(),
+      onComplete: vi.fn(),
+      onPrompt: vi.fn(),
+    } as ComponentProps<typeof OnboardingPage>);
+  };
+  let app: ReturnType<typeof create> | undefined;
+  try {
+    for (const expected of [false, true]) {
+      if (expected) await saveOnboardingChoices(ws, { storage: true }, options);
+      await act(async () => {
+        app = create(createElement(Flow));
+      });
+      const label = expected ? "还没想好，我想直接说一段" : "学习";
+      const start = app?.root.findAllByType("button").find((button) => button.children.includes(label));
+      expect(start).toBeDefined();
+    expect(app.root.findAllByProps({ id: "life-handover-start" })).toHaveLength(0);
+      await act(async () => start?.props.onClick());
+      await vi.waitFor(() =>
+        expect(app?.root.findByProps({ id: "onboarding-original" }).props.value).toBe(
+          expected ? "" : "我想理一理学习：",
+        ),
+      );
+      expect(onboardingStatus(ws, options).choices?.storage).toBe(expected);
+      expect(moveStorage).not.toHaveBeenCalled();
+      expect(loadSettings).not.toHaveBeenCalled();
+      await act(async () => app?.unmount());
+      app = undefined;
+    }
+  } finally {
+    if (app) await act(async () => app?.unmount());
     rmSync(ws.root, { recursive: true, force: true });
   }
 });

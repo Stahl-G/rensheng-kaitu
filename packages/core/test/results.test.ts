@@ -10,6 +10,7 @@ import {
   buildPhoneToday,
   cancelTask,
   readOverviewPage,
+  readPlanningGoals,
   readRecordRevisions,
   readRecords,
   schemas,
@@ -63,6 +64,32 @@ function status(ws: Workspace) {
   );
   return entry;
 }
+
+it("goal cards use current revisions and the same dated completion rules without a second history scan", async () => {
+  const ws = await workspace();
+  ws.writeJson("me/goals.json", [{ id: "synthetic", title: "Synthetic goal", status: "active" }]);
+  const good = task(ws);
+  for (const [at, text] of [
+    ["2026-11-10T08:00:00", "No offset"],
+    ["2026-11-10T08:00:00Z", "   "],
+  ]) {
+    const bad = task(ws);
+    updateRecord(ws, "task", bad.id, { status: "done", notes: `完成结果：${text}\n完成时间：${at}` });
+  }
+  updateRecord(ws, "task", good.id, {
+    status: "done",
+    notes: completionNotes("", "Actual result", "2026-11-10T08:00:00Z"),
+  });
+  const scan = vi.spyOn(ws, "scanParsed");
+  const first = readPlanningGoals(ws);
+  const taskReads = scan.mock.calls.map(([path]) => path).filter((path) => path.startsWith("me/data/tasks/"));
+  expect(taskReads.length).toBeGreaterThan(0);
+  expect(taskReads).toEqual([...new Set(taskReads)]);
+  expect(first.goals[0]).toMatchObject({ results: 1, lastResult: "Actual result" });
+  expect(first.goals).toEqual((await readOverviewPage(ws)).plans.goals);
+  updateRecord(ws, "task", good.id, { status: "open" }, { by: "user" });
+  expect(readPlanningGoals(ws).goals[0]).toMatchObject({ results: 0, lastResult: null });
+});
 
 it("shares task and STATUS results, counts local activity dates, preserves completion provenance after ordinary edits", async () => {
   const ws = await workspace();

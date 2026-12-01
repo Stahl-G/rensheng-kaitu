@@ -34,14 +34,14 @@ ChatGPT: Then start with the other two and add the scheduling project once you h
     {
       id: "chatgpt",
       name: "ChatGPT",
-      hint: "Also copy the list under Settings → Personalization → Memory → Manage; ChatGPT sometimes leaves a few out.",
+      hint: "Also copy the list under Settings → Personalization → Memory → Manage.",
     },
     { id: "claude", name: "Claude", hint: "If memory is on, also copy what's in Claude's memory settings." },
     { id: "gemini", name: "Gemini", hint: "Also copy what's on the Saved info page." },
     {
       id: "other",
       name: "Other",
-      hint: "Paste the answer from your usual AI; unrecognized lines keep their original text.",
+      hint: "",
     },
   ],
   prompt: `Please list everything you remember about me, as close to the original wording as possible. Don't summarize or leave things out. Include:
