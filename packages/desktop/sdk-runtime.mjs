@@ -65,6 +65,7 @@ export function sdkRuntimePatch({
   // 只收发文字：不开网页和技能工具；万一还有工具被调用，宿主插件在执行前拒绝（KAITU_AGENT_TOOLS=none）。
   const web = textOnly
     ? [
+        { id: "time-context", disabled: true },
         { id: "tool-web", disabled: true },
         { id: "tool-skill", disabled: true },
       ]

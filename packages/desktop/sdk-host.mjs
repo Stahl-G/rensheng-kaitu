@@ -21,6 +21,13 @@ export async function apply(ctx) {
     ctx.on("agent/created", ({ agent }) => {
       agent.ctx.tools.restrict({ allow: [] });
       const { systemPrompt } = agent.ctx;
+      // Replace the assembled host prompt: disabling tools alone still sends their workspace guide.
+      systemPrompt.section({
+        name: "kaitu:text-only",
+        order: 0,
+        complete: true,
+        text: "Work only with the text in the user message.",
+      });
       systemPrompt.suppressRuntimeContext();
       // The host marks cwd as required; override it for text-only agents without changing filesystem policy.
       systemPrompt.context({
