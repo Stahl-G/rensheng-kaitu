@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { KaituError } from "./errors.js";
-import { type ResultRow, taskResult } from "./results.js";
+import { isCaptureSource } from "./inbox-notes.js";
+import { listRecordTypes } from "./modules.js";
+import { readRecords } from "./records.js";
+import { type ResultRow, completedTaskResult, taskResult } from "./results.js";
 import { schemas } from "./schema.js";
 import type { Task } from "./tasks.js";
 import type { Goal, WorkbenchData } from "./workbench.js";
@@ -88,12 +91,27 @@ export function completedAt(task: Task): number {
   return Number.isFinite(at) ? at : Number.NaN;
 }
 
+export interface PlanContext {
+  source?: string;
+  captureSource?: string;
+  current?: string;
+}
+export function planContext(task: Pick<Task, "source" | "notes">): PlanContext {
+  const source = task.source;
+  const current = noteLine(task.notes ?? "", "已知现状");
+  return {
+    ...(source ? { source } : {}),
+    ...(isCaptureSource(source) ? { captureSource: source } : {}),
+    ...(current ? { current } : {}),
+  };
+}
+
 export interface PlanGoal {
   id: string;
   title: string;
   area: string | null;
   origin: { source: GoalOrigin; date: string } | null;
-  next: { id: string; title: string; due: string | null; rev: number } | null;
+  next: ({ id: string; title: string; due: string | null; rev: number } & PlanContext) | null;
   results: number;
   lastResult: string | null;
 }
@@ -122,6 +140,8 @@ export function readPlans(
   }
   const linked = new Map<string, Task[]>();
   const sources: PlansData["sources"] = {};
+  const completedIds =
+    sharedResults && new Set(sharedResults.filter((row) => row.file === "task").map((row) => row.id));
   for (const task of tasks) {
     if (task.status === "proposed") continue;
     const ref = goalRef(task);
@@ -147,20 +167,22 @@ export function readPlans(
       const own = linked.get(goal.id) ?? [];
       const open = own.filter((task) => task.status === "open").at(-1);
       const results = own
-        .filter((task) =>
-          sharedResults
-            ? sharedResults.some((row) => row.file === "task" && row.id === task.id)
-            : task.status === "done" &&
-              Number.isFinite(completedAt(task)) &&
-              noteLine(task.notes ?? "", "完成结果").trim(),
-        )
+        .filter((task) => (completedIds ? completedIds.has(task.id) : !!completedTaskResult(task)))
         .sort((a, b) => completedAt(a) - completedAt(b));
       return {
         id: goal.id,
         title: goal.title,
         area: goal.area ?? null,
         origin: goalOrigin(goal.id),
-        next: open ? { id: open.id, title: open.title, due: open.due ?? null, rev: open.rev ?? 1 } : null,
+        next: open
+          ? {
+              id: open.id,
+              title: open.title,
+              due: open.due ?? null,
+              rev: open.rev ?? 1,
+              ...planContext(open),
+            }
+          : null,
         results: results.length,
         lastResult: results.length ? noteLine(results.at(-1)?.notes ?? "", "完成结果") : null,
       };
@@ -168,4 +190,15 @@ export function readPlans(
     projects: data.projects.filter((project) => project.stage === "active").length,
     directions: (data.records.direction ?? []).filter((row) => row.status === "active").length,
   };
+}
+
+/** Same goal cards as the overview, without reading unrelated health, notes or calendar data. */
+export function readPlanningGoals(ws: Workspace): { root: string; goals: PlanGoal[] } {
+  const types = listRecordTypes(ws);
+  const records: WorkbenchData["records"] = types.some((item) => item.type === "task")
+    ? { task: readRecords(ws, "task", {}, types) }
+    : {};
+  const goals = ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json") : [];
+  // Provenance needs the revision history in the overview, but goal cards only use each current result.
+  return { root: ws.root, goals: readPlans({ goals, records, projects: [] }).goals };
 }

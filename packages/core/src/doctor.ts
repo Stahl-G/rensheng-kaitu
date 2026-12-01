@@ -138,8 +138,9 @@ export async function doctor(ws: Workspace): Promise<Check[]> {
   try {
     const investments = new Set(listInvestments(ws).map((item) => item.ref));
     const dangling: string[] = [];
-    for (const ref of listRecordTypes(ws)) {
-      for (const record of readRecords(ws, ref.type)) {
+    const types = listRecordTypes(ws);
+    for (const ref of types) {
+      for (const record of readRecords(ws, ref.type, {}, types)) {
         const refs = [
           investmentOf(record),
           ...(ref.type === "phase" && Array.isArray(record.investments) ? record.investments : []),

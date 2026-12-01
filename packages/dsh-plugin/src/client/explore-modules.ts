@@ -80,18 +80,21 @@ export interface ExploreContent {
 }
 export function exploreDestination(
   entries: readonly string[],
-  content: ExploreContent,
+  content: Partial<ExploreContent>,
   available: readonly string[] = exploreModules.map(({ id }) => id),
-): string {
-  if (entries.find((id) => available.includes(id)) === "life-map") return "life-map";
-  if (
-    !content.hometown &&
-    !content.experiences &&
-    !content.healthRecords &&
-    !content.newsTopics &&
-    !content.goals &&
-    !content.directions
-  )
-    return "modules";
-  return entries.find((id) => available.includes(id)) ?? "modules";
+): string | null {
+  const first = entries.find((id) => available.includes(id));
+  if (!first) return "modules";
+  const facts = [
+    content.hometown,
+    content.experiences,
+    content.healthRecords,
+    content.newsTopics,
+    content.goals,
+    content.directions,
+  ];
+  if (first === "life-map" || facts.some(Boolean)) return first;
+  // A single known positive settles the choice; an empty workspace needs all six facts.
+  if (facts.some((value) => value === undefined)) return null;
+  return "modules";
 }

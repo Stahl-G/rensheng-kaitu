@@ -79,7 +79,8 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
   }
 
   // module.json
-  for (const m of listModules(ws)) {
+  const modules = listModules(ws);
+  for (const m of modules) {
     const f = `${m.dir}/module.json`;
     check(reg.builtin("module.schema.json"), m.def, f, issues);
     if (m.def.id !== m.dir) issues.push({ file: f, message: `id「${m.def.id}」应与目录名「${m.dir}」一致` });
@@ -93,7 +94,7 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
   }
   // 顶层有 module.json 但读不出来的目录
   for (const f of files) {
-    if (/^[^/]+\/module\.json$/.test(f) && !listModules(ws).some((m) => `${m.dir}/module.json` === f)) {
+    if (/^[^/]+\/module\.json$/.test(f) && !modules.some((m) => `${m.dir}/module.json` === f)) {
       const value = json(f);
       if (value !== undefined) check(reg.builtin("module.schema.json"), value, f, issues);
     }
@@ -101,6 +102,7 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
 
   // 记录：逐行校验，并检查是否放在 ts 本地月份对应的文件
   const seenTypes = new Map<string, string>();
+  const base = reg.builtin("record-base.schema.json");
   for (const ref of listRecordTypes(ws)) {
     const other = seenTypes.get(ref.type);
     if (other)
@@ -124,6 +126,8 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
       issues.push({ file: `${ref.module.dir}/module.json`, message: (error as Error).message });
       continue;
     }
+    let previousFile: string | undefined;
+    let fileMonth: string | undefined;
     for (const l of lines) {
       if (!inScope(l.file)) continue;
       let rec: Record<string, unknown>;
@@ -134,7 +138,7 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
         continue;
       }
       if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
-        check(reg.builtin("record-base.schema.json"), rec, l.file, issues, l.line);
+        check(base, rec, l.file, issues, l.line);
         continue;
       }
       if (rec.deleted === true) {
@@ -142,11 +146,14 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
         continue;
       }
       check(fn, rec, l.file, issues, l.line);
-      check(reg.builtin("record-base.schema.json"), rec, l.file, issues, l.line);
+      check(base, rec, l.file, issues, l.line);
       if (tz && typeof rec.ts === "string") {
         try {
           const month = localMonth(parseTs(rec.ts), tz);
-          const fileMonth = match.exec(l.file.split("/").pop() ?? "")?.[1];
+          if (l.file !== previousFile) {
+            previousFile = l.file;
+            fileMonth = match.exec(l.file.split("/").pop() ?? "")?.[1];
+          }
           if (fileMonth && fileMonth !== month) {
             issues.push({
               file: l.file,

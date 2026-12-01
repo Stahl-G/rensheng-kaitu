@@ -173,8 +173,11 @@ const promisesWithoutTemp = {
 };
 const plainHistoryFs = { ...fs, promises: promisesWithoutTemp };
 
-function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map()) {
-  if (!ws.isICloud && !changed.size) return plainHistoryFs;
+function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map(), witness?: RenameHistory) {
+  // Capture real disk metadata before invalidation changes mtime for Git. An unnamed
+  // watcher event must reread the source, not invalidate every destination path again.
+  const base = witness ? witness.observe(plainHistoryFs) : plainHistoryFs;
+  if (!ws.isICloud && !changed.size) return base;
   const gitdir = historyDirectory(ws);
   // 事件没有文件名时，整棵工作树都可能有同秒等长的改写。
   const wholeWorkspace = changed.has("工作区") || changed.has(".");
@@ -190,7 +193,7 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
     return fs.promises.readFile(path, options);
   }) as typeof fs.promises.readFile;
   const lstat = (async (...args: Parameters<typeof fs.promises.lstat>) => {
-    const stat = await fs.promises.lstat(...args);
+    const stat = await base.promises.lstat(...args);
     const path = resolve(String(args[0]));
     // 用户目录事件不能使 Git 自己的索引失效，否则每个工作区条目都会重读整份 index。
     if (path === gitdir || path.startsWith(`${gitdir}${sep}`)) return stat;
@@ -210,7 +213,7 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
     }
     return stat;
   }) as typeof fs.promises.lstat;
-  return { ...fs, promises: { ...promisesWithoutTemp, ...(ws.isICloud ? { readFile } : {}), lstat } };
+  return { ...fs, promises: { ...base.promises, ...(ws.isICloud ? { readFile } : {}), lstat } };
 }
 
 function snapshotFile(ws: Workspace, file: string): boolean {
@@ -344,7 +347,7 @@ const indexTrees = new WeakMap<
 >();
 
 /** Git 树对象不可变；完整读取当前索引，只让变化的目录重新生成对象。 */
-async function indexTree(ws: Workspace, cache: object): Promise<string> {
+async function indexTree(ws: Workspace, cache: object, checkpointHead?: string): Promise<string> {
   const previous = indexTrees.get(ws);
   const entries = new Map<string, { content: string; oid: string }>();
   const dir = ws.root;
@@ -354,24 +357,48 @@ async function indexTree(ws: Workspace, cache: object): Promise<string> {
     dir,
     gitdir,
     cache,
-    trees: [git.STAGE()],
-    map: async (file, [stage]) => {
-      if (!stage) return;
+    // A freshly opened owner has no in-memory tree cache yet. Its full status walk already
+    // read HEAD's immutable trees; retain equal subtrees without rewriting every directory.
+    trees:
+      checkpointHead && previous?.root !== dir
+        ? [git.STAGE(), git.TREE({ ref: checkpointHead })]
+        : [git.STAGE()],
+    map: async (file, [stage, prior]) => {
+      if (!stage) return { deleted: true };
+      const priorOid = await prior?.oid();
+      const priorMode = (await prior?.mode())?.toString(8);
       const type = await stage.type();
       return {
         file,
         path: basename(file),
+        priorOid,
+        priorMode,
         mode: type === "tree" ? "040000" : (await stage.mode()).toString(8),
         type,
         oid: type === "tree" ? "" : await stage.oid(),
       };
     },
     reduce: async (parent, children) => {
-      if (parent.type !== "tree") return parent;
-      const tree: TreeEntry[] = children.map(({ file: _file, ...entry }) => entry);
+      if (parent.deleted || parent.type !== "tree") return parent;
+      const tree: TreeEntry[] = children
+        .filter((child) => !child.deleted)
+        .map(({ path, mode, type, oid }) => ({ path, mode, type, oid }));
       const content = JSON.stringify(tree);
       const cached = previous?.root === dir ? previous.entries.get(parent.file) : undefined;
-      const oid = cached?.content === content ? cached.oid : await git.writeTree({ fs, dir, gitdir, tree });
+      const sameHeadTree =
+        parent.priorMode === "40000" &&
+        children.every(
+          (child) =>
+            !child.deleted &&
+            child.priorOid === child.oid &&
+            Number.parseInt(child.mode, 8) === Number.parseInt(child.priorMode ?? "", 8),
+        );
+      const oid =
+        cached?.content === content
+          ? cached.oid
+          : sameHeadTree
+            ? parent.priorOid
+            : await git.writeTree({ fs, dir, gitdir, tree });
       entries.set(parent.file, { content, oid });
       return { ...parent, oid };
     },
@@ -380,12 +407,93 @@ async function indexTree(ws: Workspace, cache: object): Promise<string> {
   return root.oid;
 }
 
+/** Only live between the two checkpoints of one local folder move. */
+export class RenameHistory {
+  private files = new Map<string, string>();
+  private dirs = new Map<string, string[]>();
+  private dirIds = new Map<string, string>();
+  head?: string;
+  index?: string;
+  exclude?: string;
+
+  constructor(readonly source: string) {}
+
+  private stamp(stat: fs.Stats) {
+    return [stat.dev, stat.ino, stat.mode, stat.size, stat.ctimeMs, stat.mtimeMs].join(":");
+  }
+
+  observe<
+    T extends { promises: { readdir(path: string): Promise<string[]>; lstat: typeof fs.promises.lstat } },
+  >(io: T): T {
+    const dir = this.source;
+    const name = (path: string) => relative(dir, path).split(sep).join("/");
+    const worktree = (file: string) =>
+      file !== ".." &&
+      !file.startsWith("../") &&
+      !isAbsolute(file) &&
+      !file.split("/").includes(".git") &&
+      !neverTrack(file) &&
+      !neverTrack(`${file}/`);
+    // Observe exactly the paths Git reads. Don't walk ignored/private folders or copy file data.
+    return {
+      ...io,
+      promises: {
+        ...io.promises,
+        readdir: async (path: string) => {
+          const names = await io.promises.readdir(path);
+          const file = name(path);
+          if (worktree(file)) this.dirs.set(file, [...names].sort());
+          return names;
+        },
+        lstat: (async (path: string) => {
+          const stat = await io.promises.lstat(path);
+          const file = name(path);
+          if (worktree(file)) {
+            if (stat.isDirectory()) this.dirIds.set(file, `${stat.dev}:${stat.ino}`);
+            else this.files.set(file, this.stamp(stat));
+          }
+          return stat;
+        }) as typeof fs.promises.lstat,
+      },
+    };
+  }
+
+  changes(root: string): string[] | undefined {
+    if (!this.dirs.has("") || !this.dirIds.has("")) return;
+    // Watchers are stopped during a move, so known app writes alone are insufficient.
+    // New/removed entries, ignore rule changes or an unreadable path need a full Git walk.
+    try {
+      for (const [dir, names] of this.dirs) {
+        // Parents were observed before their children. Never traverse a replaced directory/symlink.
+        const meta = fs.lstatSync(join(root, dir));
+        if (!meta.isDirectory() || this.dirIds.get(dir) !== `${meta.dev}:${meta.ino}`) return;
+        const current = fs
+          .readdirSync(join(root, dir))
+          .filter((name) => !name.endsWith(".tmp"))
+          .sort();
+        if (names.length !== current.length || names.some((name, i) => name !== current[i])) return;
+      }
+      const changed: string[] = [];
+      for (const [file, stamp] of this.files) {
+        if (stamp === this.stamp(fs.lstatSync(join(root, file)))) continue;
+        if (basename(file) === ".gitignore") return;
+        changed.push(file);
+      }
+      return changed;
+    } catch {
+      return;
+    }
+  }
+}
+
+type SnapshotOptions = { changedOnly?: boolean; checkpoint?: boolean; rename?: RenameHistory };
+
 /** 立刻存版本；可用本次盘点生成说明，返回 null 则跳过本次提交。 */
 export async function snapshotNow(
   ws: Workspace,
   message: SnapshotMessage,
   now = new Date(),
-  options: { changedOnly?: boolean } = {},
+  options: SnapshotOptions = {},
 ): Promise<string | null> {
   try {
     refreshOverview(ws, now);
@@ -406,7 +514,7 @@ async function saveSnapshot(
   ws: Workspace,
   message: SnapshotMessage,
   now: Date,
-  options: { changedOnly?: boolean } = {},
+  options: SnapshotOptions = {},
 ): Promise<string | null> {
   await ensureHistory(ws);
   const dir = ws.root;
@@ -415,30 +523,50 @@ async function saveSnapshot(
   const cache = {};
   const head = await headOid(ws);
   const saved = savedRoots.get(ws);
+  const rename = options.rename;
+  const destination =
+    rename &&
+    rename.source !== dir &&
+    rename.head === head &&
+    head &&
+    rename.index !== "missing" &&
+    rename.index === projectionFingerprint(join(historyDirectory(ws), "index")) &&
+    rename.exclude === projectionFingerprint(historyExcludeFile(ws))
+      ? rename
+      : undefined;
+  const renameChanges = destination?.changes(dir);
   const current = saved?.root === ws.root && saved.oid === head;
-  if (!current) indexTrees.delete(ws);
+  const previousTree = indexTrees.get(ws);
+  if (destination && previousTree?.root === destination.source && saved?.oid === head)
+    previousTree.root = dir;
+  else if (!current) indexTrees.delete(ws);
   const changedFiles = new Map(invalidated.get(ws));
+  if (rename && rename.source !== dir) {
+    for (const file of renameChanges ?? ["."]) changedFiles.set(file, Symbol());
+  }
   // 只供已建立文件监听的后台保存使用。入口写入和监听共用失效记录；启动、
   // 换目录、未知事件和 ignore 规则变化仍完整盘点。恢复等边界调用保持默认。
+  const knownPaths = [...changedFiles.keys()].every(
+    (file) =>
+      file !== "工作区" &&
+      file !== "." &&
+      !file.startsWith("../") &&
+      !isAbsolute(file) &&
+      file.split("/").at(-1) !== ".gitignore",
+  );
   const filepaths =
-    options.changedOnly &&
-    current &&
-    changedFiles.size > 0 &&
-    [...changedFiles.keys()].every(
-      (file) =>
-        file !== "工作区" &&
-        file !== "." &&
-        !file.startsWith("../") &&
-        file.split("/").at(-1) !== ".gitignore",
-    )
+    options.changedOnly && current && changedFiles.size && knownPaths
       ? [...changedFiles.keys(), "OVERVIEW.md"]
       : undefined;
-  const statusFs = historyFs(ws, changedFiles);
+  const statusFs = historyFs(ws, changedFiles, rename?.source === dir ? rename : undefined);
   const matrix =
     (filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
     (await git.statusMatrix({
       cache,
       fs: statusFs,
+      ...(renameChanges && knownPaths
+        ? { filepaths: [...new Set([...renameChanges, ...changedFiles.keys(), "OVERVIEW.md"])] }
+        : {}),
       refresh: !changedFiles.size,
       dir,
       gitdir: historyDirectory(ws),
@@ -472,7 +600,8 @@ async function saveSnapshot(
     if (workdir === 0) removals.push(filepath);
     else additions.push(filepath);
   }
-  if (!additions.length && !removals.length) {
+  const unchanged = !additions.length && !removals.length;
+  if (unchanged && !options.checkpoint) {
     clearInvalidated(ws, changedFiles);
     savedRoots.set(ws, { root: ws.root, oid: head });
     return null;
@@ -487,10 +616,18 @@ async function saveSnapshot(
     fs,
     dir,
     gitdir: historyDirectory(ws),
-    tree: await indexTree(ws, cache),
+    tree:
+      unchanged && head
+        ? (await git.readCommit({ fs, dir, gitdir: historyDirectory(ws), oid: head, cache })).commit.tree
+        : await indexTree(ws, cache, options.checkpoint ? (head ?? undefined) : undefined),
     message: description,
     author: { ...AUTHOR, timestamp, timezoneOffset: now.getTimezoneOffset() },
   });
+  if (rename?.source === dir) {
+    rename.head = oid;
+    rename.index = projectionFingerprint(join(historyDirectory(ws), "index"));
+    rename.exclude = projectionFingerprint(historyExcludeFile(ws));
+  }
   clearInvalidated(ws, changedFiles);
   savedRoots.set(ws, { root: ws.root, oid });
   return oid;
@@ -698,5 +835,18 @@ export async function restore(
 export async function isTracked(ws: Workspace, path: string): Promise<boolean> {
   const head = await headOid(ws);
   if (!head) return false;
-  return (await git.listFiles({ fs, dir: ws.root, gitdir: historyDirectory(ws), ref: head })).includes(path);
+  // The committed tree is immutable. Follow just the named path at this HEAD, without
+  // reading the contents of a potentially private blob or walking unrelated notes.
+  const parts = path.split("/");
+  let oid = head;
+  const gitdir = historyDirectory(ws);
+  for (const [i, part] of parts.entries()) {
+    const { tree } = await git.readTree({ fs, dir: ws.root, gitdir, oid });
+    const entry = tree.find((item) => item.path === part);
+    if (!entry) return false;
+    if (i === parts.length - 1) return entry.type !== "tree";
+    if (entry.type !== "tree") return false;
+    oid = entry.oid;
+  }
+  return false;
 }

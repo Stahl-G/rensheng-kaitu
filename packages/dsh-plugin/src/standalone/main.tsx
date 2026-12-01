@@ -103,7 +103,9 @@ const props: OverviewPageProps = {
   workspaceBackup: (operation, input = {}) => call("workspaceBackup", operation, input),
   desktopUpdate: (action) => call("desktopUpdate", action),
   privacyNotice: () => call("privacyNotice"),
-  plugins: (action, input) => call("plugins", action, input),
+  plugins: document.documentElement.hasAttribute("data-plugins")
+    ? (action, input) => call("plugins", action, input)
+    : undefined,
   configureAutomation: (tasks, times) => call("configureAutomation", tasks, times),
   exportWorkspace: () => call("exportWorkspace"),
   restoreVersion: (oid) => call("restoreVersion", oid),
@@ -159,6 +161,7 @@ const props: OverviewPageProps = {
   loadLifeAtlasProgress: () => call("lifeAtlasProgress"),
   generateLifeAtlas: (input) => call("lifeAtlasGenerate", input),
   changeLifeAtlas: (id, action) => call("lifeAtlasChange", id, action),
+  loadPlanningGoals: () => call("planningGoals"),
   loadDirectionMap: (locale) => call("directionMap", locale),
   generateDirectionMap: (locale) => call("directionMapGenerate", locale),
   dismissDirectionLink: (goal, project) => call("directionMapDismiss", goal, project),

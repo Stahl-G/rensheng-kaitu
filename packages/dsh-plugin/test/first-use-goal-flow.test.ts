@@ -15,15 +15,15 @@ import {
 import { type ComponentProps, createElement, useState } from "react";
 import { act, create } from "react-test-renderer";
 import { expect, test, vi } from "vitest";
-import { freshWorkspace } from "../../core/test/helpers.js";
+import { freshWorkspace, tmp } from "../../core/test/helpers.js";
 import { OnboardingMatter } from "../src/client/OnboardingMatter.js";
-import { OnboardingPage, STORAGE_STEP } from "../src/client/OnboardingPage.js";
+import { OnboardingPage } from "../src/client/OnboardingPage.js";
 import { PlansCard } from "../src/client/Plans.js";
 import { StorageChoice } from "../src/client/StorageChoice.js";
-import { LifeHome, TodayStart } from "../src/client/TodayPage.js";
+import { LifeHome } from "../src/client/TodayPage.js";
 import { createTodayBoardSession } from "../src/client/result-session.js";
 
-test("首次已确认的目标经过存放选择后带入手动采纳，并可完成及回读结果", async () => {
+test("输入框回车直接把目标带入手动采纳，并可完成及回读结果", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -68,9 +68,15 @@ test("首次已确认的目标经过存放选择后带入手动采纳，并可�
     await act(async () => {
       app = create(createElement(Flow));
     });
-    await act(async () => app.root.findByType(TodayStart).props.start(goal));
-    await vi.waitFor(() => expect(app.root.findByType(OnboardingPage).props.step).toBe(STORAGE_STEP));
-    await act(async () => app.root.findByType(StorageChoice).props.onDone(false, false));
+    await act(async () =>
+      app.root.findByProps({ id: "onboarding-goal" }).props.onChange({ target: { value: goal } }),
+    );
+    await act(async () => app.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+    await vi.waitFor(() =>
+      expect(app.root.findByProps({ id: "onboarding-original" }).props.value).toBe(goal),
+    );
+    expect(app.root.findAllByType(StorageChoice)).toHaveLength(0);
+    expect(onboardingStatus(ws).choices?.storage).toBe(false);
     expect(app.root.findByType(OnboardingPage).props.step).toBe(1);
     const click = async (label: string) => {
       await act(async () =>
@@ -169,6 +175,57 @@ test("空首页可主动开始，已有目标直达其ID，老用户不出现新
     expect(props.library).not.toHaveBeenCalled();
   } finally {
     if (app) await act(async () => app.unmount());
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+test("首次开头不迁移资料，话题原文与已选过的位置都保留", async () => {
+  const ws = await freshWorkspace();
+  const loadSettings = vi.fn();
+  const moveStorage = vi.fn();
+  const options = { stateRoot: tmp() };
+  const Flow = () => {
+    const [step, setStep] = useState(0);
+    const [status, setStatus] = useState(() => onboardingStatus(ws, options));
+    return createElement(OnboardingPage, {
+      status,
+      step,
+      setStep,
+      onStatus: setStatus,
+      builtin: false,
+      loadSettings,
+      moveStorage,
+      chooseOnboarding: (input) => saveOnboardingChoices(ws, input, options),
+      refresh: async () => {},
+      openSource: vi.fn(),
+      onComplete: vi.fn(),
+      onPrompt: vi.fn(),
+    } as ComponentProps<typeof OnboardingPage>);
+  };
+  let app: ReturnType<typeof create> | undefined;
+  try {
+    for (const expected of [false, true]) {
+      if (expected) await saveOnboardingChoices(ws, { storage: true }, options);
+      await act(async () => {
+        app = create(createElement(Flow));
+      });
+      const label = expected ? "还没想好，我想直接说一段" : "学习";
+      const start = app?.root.findAllByType("button").find((button) => button.children.includes(label));
+      expect(start).toBeDefined();
+      await act(async () => start?.props.onClick());
+      await vi.waitFor(() =>
+        expect(app?.root.findByProps({ id: "onboarding-original" }).props.value).toBe(
+          expected ? "" : "我想理一理学习：",
+        ),
+      );
+      expect(onboardingStatus(ws, options).choices?.storage).toBe(expected);
+      expect(moveStorage).not.toHaveBeenCalled();
+      expect(loadSettings).not.toHaveBeenCalled();
+      await act(async () => app?.unmount());
+      app = undefined;
+    }
+  } finally {
+    if (app) await act(async () => app?.unmount());
     rmSync(ws.root, { recursive: true, force: true });
   }
 });
