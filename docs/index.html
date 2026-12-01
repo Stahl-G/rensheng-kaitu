@@ -22,10 +22,10 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script>try{if(!localStorage.getItem("kaitu-lang")){var l=navigator.languages&&navigator.languages.length?navigator.languages:[navigator.language||""];if(!l.some(function(x){return /^zh/i.test(x)})){location.replace("/en"+location.pathname+location.search+location.hash)}}}catch(e){}</script>
-<link rel="stylesheet" href="/tokens.css?v=95e81d85">
-<link rel="stylesheet" href="/style.css?v=d873fa52">
+<link rel="stylesheet" href="/tokens.css?v=864f9a41">
+<link rel="stylesheet" href="/style.css?v=2e7a0557">
 <script>document.documentElement.classList.add("js")</script>
-<script src="/app.js?v=f6718613" defer></script>
+<script src="/app.js?v=bff64e45" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
@@ -92,12 +92,12 @@
   <thead><tr><th>入口</th><th>里面有什么</th></tr></thead>
   <tbody>
     <tr><td>今天</td><td>现在最该做的一件事；你带来的规划（目标、来源和下一步）；最多三条下一步；要你核对的事；今天的日程；最近的变化和近期回顾；「随手记一句」</td></tr>
-    <tr><td>开图</td><td>健康、足迹、资讯、方向，默认打开健康</td></tr>
+    <tr><td>开图</td><td>足迹、健康、资讯、方向，另可按需添加人生地图、工作与求职</td></tr>
     <tr><td>资料</td><td>日程、在做的事、健康、财务、笔记与决策、收件箱；导入、对账和详细图表也在这里</td></tr>
     <tr><td>问问</td><td>内置 AI 对话：会话列表、引用资料和附件、每一步读了什么做了什么</td></tr>
   </tbody>
 </table></div>
-<p>个人档案、AI 与连接、设置在右上角头像里。DSH 插件只有今天、开图、资料三个入口，没有问问页。</p>
+<p>个人档案、AI 与连接、设置在右上角头像里。DSH 插件默认同样有今天、开图、资料、问问四个入口，问问复用 DSH 原生会话、模型与凭据。</p>
 <h3 id="today">今天<a class="anchor" href="#today" aria-label="#">#</a></h3>
 <ul>
   <li>勾选下一步就是完成；做完可以记一句实际结果，做不了就改到以后。</li>
@@ -284,7 +284,7 @@
 <div class="tablewrap"><table class="plugins">
   <thead><tr><th>插件</th><th>包名</th><th>用途</th></tr></thead>
   <tbody>
-    <tr><td>人生开图</td><td><code>kaitu-dsh</code></td><td>在 DeepSeek Harness 里用开图：今天、开图、资料和开图的 AI 工具。Windows、Linux 和 Intel Mac 用这个（试用支持）。</td></tr>
+    <tr><td>人生开图</td><td><code>kaitu-dsh</code></td><td>在 DeepSeek Harness 里用开图：今天、开图、资料、问问和开图的 AI 工具。Windows、Linux 和 Intel Mac 用这个（试用支持）。</td></tr>
     <tr><td>小说工作台</td><td><code>kaitu-novel-workspace</code></td><td>章节与资料、世界书、续写候选和科幻设定校对。</td></tr>
     <tr><td><a href="https://github.com/Stahl-G/dsh-kaitu-fortune/tree/ee4884e02e02f8c9662948f63de6fa67c1488a00">命理与星象 0.1.1</a></td><td><code>kaitu-fortune</code></td><td>八字、紫微、星盘与塔罗，本机排盘、AI 盲评后开新对话继续聊。</td></tr>
   </tbody>
@@ -336,7 +336,7 @@ node packages/cli/dist/main.js --dir ~/kaitu-demo ui</code></pre><button type="b
 <ol>
   <li>打开一次 DSH，在「设置 → 模型」配好模型。</li>
   <li>运行 <code>kaitu dsh --install</code>。同一个资料文件夹也在 Kaitu.app 里用时，加 <code>--no-automation</code>，后台任务只在 Kaitu.app 里跑。</li>
-  <li>退出再打开 DSH，侧栏点「开图」：今天、开图、资料三个入口。DSH 保持自己的品牌和面板，对话用 DSH 自己的会话。</li>
+  <li>退出再打开 DSH，侧栏点「开图」：今天、开图、资料、问问四个入口。DSH 保持自己的品牌和面板，问问复用 DSH 原生会话、模型与凭据。</li>
 </ol>
 <p><code>kaitu</code> 命令来自 <code>npm install -g rensheng-kaitu@next</code>（见下载页）。不加 <code>--install</code> 会打印网页版的启动命令。</p>
 

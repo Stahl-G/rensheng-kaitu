@@ -21,10 +21,10 @@
 <meta name="theme-color" content="#1a1916" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="/tokens.css?v=95e81d85">
-<link rel="stylesheet" href="/style.css?v=d873fa52">
+<link rel="stylesheet" href="/tokens.css?v=864f9a41">
+<link rel="stylesheet" href="/style.css?v=2e7a0557">
 <script>document.documentElement.classList.add("js")</script>
-<script src="/app.js?v=f6718613" defer></script>
+<script src="/app.js?v=bff64e45" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -93,12 +93,12 @@
   <thead><tr><th>Tab</th><th>What's in it</th></tr></thead>
   <tbody>
     <tr><td>Today</td><td>The one thing to do now; Your plans (goals, where they came from, next steps); up to three next steps; things to review; Today's schedule; recent changes and reviews; Quick note</td></tr>
-    <tr><td>Explore</td><td>Health, Footprints, News and Directions; opens on Health</td></tr>
+    <tr><td>Explore</td><td>Footprints, Health, News and Directions, plus optional Life map and Work and job search</td></tr>
     <tr><td>Library</td><td>Schedule, Projects, Health, Finance, Notes and decisions, Inbox; imports, reconciliation and detailed charts live here too</td></tr>
     <tr><td>Ask</td><td>A built-in AI chat: conversation list, quoting notes and attachments, and what it read and did at each step</td></tr>
   </tbody>
 </table></div>
-<p>Profile, AI &amp; connections and Settings are in the avatar menu at the top right. The DSH plugin has only Today, Explore and Library; there's no Ask tab.</p>
+<p>Profile, AI &amp; connections and Settings are in the avatar menu at the top right. The DSH plugin also has Today, Explore, Library and Ask by default, where Ask reuses DSH's native sessions, models and credentials.</p>
 <h3 id="today">Today<a class="anchor" href="#today" aria-label="#">#</a></h3>
 <ul>
   <li>Tick a next step to mark it done; you can add one line about how it went, or move it to later.</li>
@@ -285,7 +285,7 @@
 <div class="tablewrap"><table class="plugins">
   <thead><tr><th>Plugin</th><th>Package</th><th>What it does</th></tr></thead>
   <tbody>
-    <tr><td>Kaitu</td><td><code>kaitu-dsh</code></td><td>Kaitu inside DeepSeek Harness: Today, Explore, Library and Kaitu’s AI tools. This is how Kaitu runs on Windows, Linux and Intel Macs (in preview).</td></tr>
+    <tr><td>Kaitu</td><td><code>kaitu-dsh</code></td><td>Kaitu inside DeepSeek Harness: Today, Explore, Library, Ask and Kaitu’s AI tools. This is how Kaitu runs on Windows, Linux and Intel Macs (in preview).</td></tr>
     <tr><td>Novel workspace</td><td><code>kaitu-novel-workspace</code></td><td>Chapters and notes, world books, continuation drafts and sci-fi consistency checks.</td></tr>
     <tr><td><a href="https://github.com/Stahl-G/dsh-kaitu-fortune/tree/ee4884e02e02f8c9662948f63de6fa67c1488a00">Fortune 0.1.1</a></td><td><code>kaitu-fortune</code></td><td>Local charts and AI blind readings, then continue in a new Kaitu conversation.</td></tr>
   </tbody>
@@ -337,7 +337,7 @@ node packages/cli/dist/main.js --dir ~/kaitu-demo ui</code></pre><button type="b
 <ol>
   <li>Open DSH once and set up a model in Settings → Models.</li>
   <li>Run <code>kaitu dsh --install</code>. If Kaitu.app uses the same notes folder, add <code>--no-automation</code> so background tasks only run in Kaitu.app.</li>
-  <li>Quit and reopen DSH, then click Kaitu in the sidebar: Today, Explore and Library. DSH keeps its own brand and panels, and chats use DSH's own sessions.</li>
+  <li>Quit and reopen DSH, then click Kaitu in the sidebar: Today, Explore, Library and Ask. DSH keeps its own brand and panels, and Ask reuses DSH's native sessions, models and credentials.</li>
 </ol>
 <p>The <code>kaitu</code> command comes from <code>npm install -g rensheng-kaitu@next</code> (see the download page). Without <code>--install</code> it prints the command to start the web version.</p>
 
