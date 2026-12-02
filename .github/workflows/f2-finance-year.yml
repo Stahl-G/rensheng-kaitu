@@ -83,7 +83,7 @@ jobs:
           wallet(["2025-10-13","收入","SYN-P","precision","收入","0.100000000000000001","交易成功","tiny","","CNY"]);book(1,"2025-10-13","0.100000000000000001","income");
           const dup=csv("overlap",1,"交易时间,交易类型,交易对方,商品,收/支,金额,当前状态,交易单号,币种");
           dup(["2025-10-13","消费","SYN-D","dup","支出","12.34","支付成功","dup-2","CNY"]);
-          const xml='<FlexQueryResponse><Trades>\n<Trade assetCategory="STK" currency="USD" symbol="MOCK" tradeID="buy" dateTime="2025-03-01T10:00:00Z" quantity="10" tradePrice="10" tradeMoney="100" netCash="-100" buySell="BUY"/>\n<Trade assetCategory="STK" currency="USD" symbol="MOCK" tradeID="sell" dateTime="2025-04-01T10:00:00Z" quantity="4" tradePrice="15" tradeMoney="60" netCash="60" costBasis="40.00" buySell="SELL"/>\n<CashTransaction currency="USD" transactionID="div" dateTime="2025-05-01T10:00:00Z" type="Dividends" amount="3.21"/>\n<CashTransaction currency="USD" transactionID="fee" dateTime="2025-05-02T10:00:00Z" type="Broker Fee" amount="-0.31"/>\n</Trades></FlexQueryResponse>';
+          const xml='<FlexQueryResponse><Trades>\n<Trade assetCategory="STK" currency="USD" symbol="MOCK" tradeID="buy" dateTime="2025-03-01T10:00:00Z" quantity="10" tradePrice="10" tradeMoney="100" netCash="-100" buySell="BUY"/>\n<Trade assetCategory="STK" currency="USD" symbol="MOCK" tradeID="sell" dateTime="2025-04-01T10:00:00Z" quantity="4" tradePrice="15" tradeMoney="60" netCash="60" cost="-40.00" openCloseIndicator="C" buySell="SELL"/>\n<CashTransaction currency="USD" transactionID="div" dateTime="2025-05-01T10:00:00Z" type="Dividends" amount="3.21"/>\n<CashTransaction currency="USD" transactionID="fee" dateTime="2025-05-02T10:00:00Z" type="Broker Fee" amount="-0.31"/>\n</Trades></FlexQueryResponse>';
           files.push({key:"broker",a:4,xml});
           book(4,"2025-03-01","-100","buy");book(4,"2025-04-01","60","sale","20");book(4,"2025-05-01","3.21","dividend","3.21");book(4,"2025-05-02","-0.31","fee","-0.31");
           const holding=csv("holdings",4,"快照时间,证券代码,证券名称,持仓数量,成本价,市价,币种");
@@ -128,8 +128,28 @@ jobs:
            const fx=yr.converted.income.conversions.find(r=>r.original_amount!=="0");
            const actual={balances:ids.map(id=>ac.accounts.find(a=>a.id===id).balance.amount),monthly,annual:Object.fromEntries(["income","consumption","returns"].map(k=>[k,yr.converted[k].complete?yr.converted[k].amount:null])),fx:fx&&[fx.original_amount,fx.rate,fx.rate_date,fx.amount],holding:inv.holdings.map(h=>[h.quantity.amount,h.cost.amount,h.valuation.amount,h.unrealized_gain.amount]),realized:inv.currencies.find(c=>c.currency==="USD")?.realized_gain.amount,pendingNotifications:ov.pending.filter(r=>r.reason==="bank_notification").length};
            if(!run) console.log("F2_EVIDENCE "+JSON.stringify({expected,actual,samples,previews}));
+           assert.deepEqual(actual.balances,expected.balances);
+           assert.deepEqual(actual.monthly,expected.monthly);
+           assert.deepEqual(actual.annual,expected.annual);
+           assert.deepEqual(actual.holding,[["6","60","78","18"]]);
+           assert.equal(actual.realized,"20");
+           assert.deepEqual(samples.duplicate,["candidate_duplicate","candidate_duplicate",true,false,2]);
+           assert.equal(previews.overlap.first,"candidate_duplicate");
+           assert.deepEqual(samples.transfer,["ok","ok",true]);
+           assert.deepEqual(samples.refund,["ok",true]);
+           assert.deepEqual(samples.notification,[true,0,null]);
+           assert.equal(actual.pendingNotifications,1);
+           assert.deepEqual(samples.precision,["0.100000000000000001","string"]);
+           assert.deepEqual(actual.fx,["37.79","7.25","2025-01-06","273.9775"]);
            console.log("F2_RUN "+(run+1)+" "+JSON.stringify(Object.fromEntries(Object.entries(timing).map(([k,v])=>[k,Number(v.at(-1).toFixed(2))]))));
            } finally {rmSync(base,{recursive:true,force:true});}
           }
           console.log("F2_TIMES "+JSON.stringify(Object.fromEntries(Object.entries(timing).map(([k,v])=>{const s=v.toSorted((a,b)=>a-b);return [k,{n:s.length,median:(s[4]+s[5])/2,p95:s[9]}];}))));
           F2_SYNTHETIC
+      - name: Verify finance regressions
+        shell: bash
+        run: |
+          export HOME="$(mktemp -d)"
+          export TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$HOME" "$TMPDIR"' EXIT
+          node node_modules/vitest/vitest.mjs run packages/core/test/finance.test.ts packages/core/test/finance-providers.test.ts packages/core/test/finance-first-import.test.ts packages/core/test/finance-bank-notifications.test.ts packages/core/test/finance-quotes.test.ts
