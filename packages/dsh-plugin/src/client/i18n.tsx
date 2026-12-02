@@ -13,6 +13,16 @@ export function useT() {
   return useCallback((zh: string, en: string) => (locale === "en" ? en : zh), [locale]);
 }
 
+export function providerDisplayName(name: string, t: ReturnType<typeof useT>) {
+  const english: Record<string, string> = {
+    "ChatGPT 计划": "ChatGPT plan",
+    智谱: "Zhipu",
+    通义千问: "Qwen",
+    自定义服务: "Custom provider",
+  };
+  return t(name, english[name] ?? name);
+}
+
 export function calendarSourceName(source: string, t: ReturnType<typeof useT>) {
   const names: Record<string, string> = {
     开图: "Kaitu",

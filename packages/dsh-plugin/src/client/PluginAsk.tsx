@@ -11,6 +11,7 @@ import type {
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { useEffect, useRef, useState } from "react";
+import { askErrorText } from "./ask-error-text.js";
 import type { PortraitDraft } from "./ask-handoff.js";
 import { useT } from "./i18n.js";
 import type { PluginAskSession } from "./plugin-ask-session.js";
@@ -126,7 +127,7 @@ export function PluginAsk({
   }, [reference, portraitDraft, services, session]);
 
   const pendingPrompt = pendingPrompts.join("\n\n");
-  if (error) return <p role="alert">{error}</p>;
+  if (error) return <p role="alert">{askErrorText(error, t)}</p>;
   if (!reference) return null;
   return (
     <>
