@@ -362,7 +362,11 @@ test("资料放哪选磁盘根目录时照旧在下面建 kaitu-ai-memory", asyn
 });
 
 test("多个其他同步盘都有资料时，必须选定路径才能打开已有资料", async () => {
-  const folders = ["/synthetic/Dropbox/kaitu-ai-memory", "/synthetic/OneDrive/kaitu-ai-memory"];
+  const folders = [
+    "/synthetic/Dropbox/kaitu-ai-memory",
+    "/synthetic/OneDrive/kaitu-ai-memory",
+    "/synthetic/Drive/kaitu-ai-memory",
+  ];
   const workspaceBackup = vi.fn(async () => ({}));
   const moveStorage = vi.fn();
   let app!: ReturnType<typeof create>;
@@ -370,7 +374,11 @@ test("多个其他同步盘都有资料时，必须选定路径才能打开已�
     await act(async () => {
       app = create(
         createElement(StorageChoice, {
-          storage: { root: "/synthetic/local", existing: folders },
+          storage: {
+            root: "/synthetic/local",
+            existing: folders,
+            suggested: { home: "/synthetic", drive: "/synthetic/Drive", icloud: null, nutstore: null },
+          },
           workspaceBackup,
           moveStorage,
           pickStorageFolder: async () => null,
@@ -382,6 +390,9 @@ test("多个其他同步盘都有资料时，必须选定路径才能打开已�
     const folderChoice = PROVIDERS.findIndex((item) => item.id === "folder");
     await act(async () => app.root.findAllByProps({ type: "radio" })[folderChoice]?.props.onChange());
     expect(app.root.findByProps({ type: "submit" }).props.disabled).toBe(true);
+    await act(async () => app.root.findByType("select").props.onChange({ target: { value: folders[2] } }));
+    const driveChoice = PROVIDERS.findIndex((item) => item.id === "google-drive");
+    expect(app.root.findAllByProps({ type: "radio" })[driveChoice]?.props.checked).toBe(true);
     await act(async () => app.root.findByType("select").props.onChange({ target: { value: folders[1] } }));
     await act(async () => app.root.findByType("form").props.onSubmit({ preventDefault() {} }));
     expect(workspaceBackup).toHaveBeenCalledWith("activate", { root: folders[1] });
