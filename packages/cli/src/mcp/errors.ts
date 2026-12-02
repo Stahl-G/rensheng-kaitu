@@ -1,4 +1,4 @@
-import type { listProjects, projectGithub, syncProject } from "@kaitu/core";
+import { KaituError, type listProjects, type projectGithub, type syncProject } from "@kaitu/core";
 
 /** Only these messages may cross the MCP boundary. Exception details are local diagnostics. */
 export function mcpErrorText(code: unknown): string {
@@ -42,6 +42,22 @@ export function mcpErrorText(code: unknown): string {
 
 export function exceptionCode(error: unknown): unknown {
   return error instanceof Error && "code" in error ? error.code : undefined;
+}
+
+// Kaitu writes these from the client's own input and names the field or item to fix.
+const inputErrors = new Set([
+  "BAD_ARGS",
+  "BAD_REFERENCE",
+  "CONFLICT",
+  "INVALID_DOCUMENT",
+  "INVALID_MEMORY",
+  "INVALID_RECORD",
+]);
+
+export function mcpErrorMessage(error: unknown): string {
+  return error instanceof KaituError && inputErrors.has(error.code)
+    ? error.message
+    : mcpErrorText(exceptionCode(error));
 }
 
 function githubProblemText(problem: unknown) {
