@@ -17,7 +17,8 @@ import { KaituError } from "../../core/dist/errors.js";
 
 import type { Values } from "./main.js";
 
-const HELP = `开图 kaitu
+function help(fileImportSources: readonly string[]): string {
+  return `开图 kaitu
 
 用法：
   kaitu init [目录] [--timezone Asia/Shanghai] [--sample]   创建工作区（默认 ~/kaitu-ai-memory）
@@ -100,6 +101,7 @@ const HELP = `开图 kaitu
   --by <来源>      user | agent | import:<来源>，默认 agent
   --json-out       以 JSON 输出结果
 `;
+}
 
 function who(by: By): string {
   if (by === "user") return "你";
@@ -142,7 +144,8 @@ function out(values: Values, data: unknown, text: string): void {
 
 export async function run(cmd: string | undefined, args: string[], values: Values): Promise<number> {
   if (!cmd || values.help) {
-    console.log(HELP);
+    const { fileImportSources } = await import("@kaitu/core");
+    console.log(help(fileImportSources));
     return 0;
   }
 
@@ -960,6 +963,6 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return 0;
     }
     default:
-      throw new KaituError(`未知命令：${cmd}\n\n${HELP}`, "BAD_ARGS");
+      throw new KaituError(`未知命令：${cmd}\n\n${help(fileImportSources)}`, "BAD_ARGS");
   }
 }
