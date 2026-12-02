@@ -1,0 +1,295 @@
+name: H3 health measurement
+on:
+  push:
+    branches: [codex/1202b17-h3-health-page]
+    paths: ['.github/workflows/h3-health-measure.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare isolated measurement
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/seed.py" <<'H3_SRC'
+          from collections import Counter,defaultdict
+          from datetime import date,timedelta
+          from pathlib import Path
+          import hashlib,json,os,shutil
+          s=Path(os.environ["H3_WS"])
+          shutil.copytree("templates/kaitu",s)
+          start=date(2023,12,3)
+          day=lambda i:(start+timedelta(days=i)).isoformat()
+          j=lambda x:json.dumps(x,ensure_ascii=False,separators=(",",":"))
+          tables=defaultdict(list)
+          counts=Counter()
+          def doc(fm,title,body):
+           return "---\n"+"".join(f"{k}: {j(v)}\n" for k,v in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def put(p,t):
+           p=s/p;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(t)
+          def ulid(ms,n):
+           a="0123456789ABCDEFGHJKMNPQRSTVWXYZ";v=(ms<<80)|n
+           return "".join(a[(v>>b)&31] for b in range(125,-1,-5))
+          serial=0
+          def record(label,directory,i,body):
+           global serial
+           serial+=1;dd=day(i)
+           epoch_days=(start+timedelta(days=i)-date(1970,1,1)).days
+           oid=ulid((epoch_days*24+4)*3600*1000,serial)
+           tables[directory+"/"+dd[:7]+".jsonl"].append(j(dict(id=oid,ts=dd+"T12:00:00+08:00",by="user",**body)))
+           counts[label]+=1
+          for i in range(1096):
+           dd=day(i)
+           record("health","health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+           record("health","health/data/metrics",i,dict(kind="weight",value=60+i%7,unit="kg",source="synthetic"))
+           record("health","health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+           record("health","health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+           if i%2==0: record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+           for n in range(30):
+            record("finance","finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+           for n in range(4):record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+           for n in range(2):
+            record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+            record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):record("tasks","me/data/tasks",1095,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+           i=1095*n//36
+           record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+           record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          h=hashlib.sha256()
+          for path,rows in sorted(tables.items()):
+           put(path,"\n".join(rows)+"\n");h.update(path.encode()+b"\0"+(s/path).read_bytes()+b"\0")
+          assert h.hexdigest()=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f",h.hexdigest()
+          for n in range(2000):
+           dd=day(1095*n//1999);name=f"合成记忆 {n}";put(f"memory/item-{n:04}.md",doc(dict(type="person" if n%7==0 else "fact",name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"));counts["memories"]+=1
+          for n in range(500):
+           dd=day(1095*n//499);put(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"));counts["handoffs"]+=1
+          for n in range(400):
+           dd=day(1095*n//399);put(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n");counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+           for n in range(count):
+            slug=("project" if area=="projects" else "topic")+f"-{n}";title=f"合成{area} {n}"
+            put(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(1095)+"T12:00:00+08:00",next=[]),title,"合成内容。"));put(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+            if area=="projects":put(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+            counts[area]+=1
+          for n in range(36):put(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n");counts["decisions"]+=1
+          for n in range(158):
+           dd=day(1095*n//157);put(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n");counts["reviews"]+=1
+          for d in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:(s/d).mkdir(exist_ok=True,parents=True)
+          put(".kaitu/config.json",j(dict(version=1,modules=sorted(p.parent.name for p in s.glob("*/module.json")),created=day(0)+"T12:00:00+08:00",sources={}))+"\n")
+          put(".kaitu/secrets.json","{}\n");(s/".kaitu/secrets.json").chmod(0o600)
+          print("A1",h.hexdigest(),j(counts),sum(len(v) for v in tables.values()),flush=True)
+          H3_SRC
+          cat > "$RUNNER_TEMP/overlay.py" <<'H3_SRC'
+          from pathlib import Path
+          import os,json
+          from datetime import datetime,timedelta,timezone
+          s=Path(os.environ["H3_WS"]);n=0
+          def add(table,ts,**fields):
+           global n
+           n+=1
+           rec={"id":f"01KBH30000000000000{n:07d}","ts":ts,"by":"user",**fields}
+           p=s/f"health/data/{table}/{ts[:7]}.jsonl";p.parent.mkdir(exist_ok=True,parents=True)
+           with p.open("a") as f:f.write(json.dumps(rec,ensure_ascii=False)+"\n")
+           return rec
+          p=s/"me/rules.md";p.write_text(p.read_text().replace("goal_priority: []","goal_priority: []\nnutrition:\n  protein_g: [70, 90]"))
+          for d in ["2026-11-09","2026-11-16","2026-11-23","2026-11-30","2026-12-01","2026-12-02"]:
+           ts=d+"T08:30:00+08:00"
+           add("workouts",ts,exercise="H3 Squat",sets=3,reps=8,weight_kg=48,session_id=d,duration_min=20)
+           add("workouts",ts,exercise="H3 Row",sets=2,reps=5,weight_kg=25,session_id=d,duration_min=20)
+           add("workouts",d+"T09:00:00+08:00",exercise="H3 Run",modality="cardio",duration_min=27,distance_km=5,avg_pace_s_per_km=324)
+          add("meals","2026-12-01T09:00:00+08:00",meal="早",items=[{"name":"H3 Oats"}],kcal=420,protein_g=23,uncertainty=45,source="nut-ai")
+          add("metrics","2026-12-01T10:00:00+08:00",kind="body_fat",value=21,unit="%",source="fixture")
+          add("metrics","2026-12-01T11:00:00+08:00",kind="bp",value="122/78",unit="mmHg",source="fixture")
+          add("moods","2026-12-01T12:00:00+08:00",valence="slightly_pleasant",source="fixture")
+          add("symptoms","2026-12-01T13:00:00+08:00",kind="headache",severity="mild",source="fixture")
+          add("heart-notifications","2026-12-01T14:00:00+08:00",kind="irregular_rhythm",source="fixture")
+          for start,end in [("2026-03-07T23:00:00-05:00","2026-03-08T07:00:00-04:00"),("2026-10-31T23:00:00-04:00","2026-11-01T07:00:00-05:00"),("2026-11-30T23:40:00+08:00","2026-12-01T06:40:00+08:00")]:
+           a=datetime.fromisoformat(start);b=datetime.fromisoformat(end);split=(a+timedelta(hours=2)).isoformat()
+           add("sleep",end,start=start,end=end,duration_min=(b-a).total_seconds()/60,stages=[dict(stage="asleep_deep",start=start,end=split),dict(stage="asleep_core",start=split,end=end)],source="fixture")
+          for k in range(int(os.environ.get("H3_BACKLOG","0"))):
+           d=s/f"inbox/processed/h3/{k//10:03}";d.mkdir(parents=True,exist_ok=True)
+           (d/f"{k}.records.jsonl").write_text(json.dumps({"type":"workout","agent":"H3 Cloud","exercise":"H3 Archive","session_id":f"h3-{k}","ts":"2026-12-01T09:00:00+08:00"})+"\n")
+          H3_SRC
+          cat > "$RUNNER_TEMP/ui.py" <<'H3_SRC'
+          import os,re,time,json,sys,subprocess,threading,shutil
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          workspace=Path(os.environ["H3_WS"]);out=Path(os.environ["H3_OUT"]);out.mkdir(exist_ok=True,parents=True)
+          cli=["node",str(Path("packages/cli/dist/main.js").resolve())];env=dict(os.environ)
+          log=(out/"server.log").open("w",buffering=1)
+          p=subprocess.Popen(cli+["ui","--dir",str(workspace),"--no-open","--port","0"],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+          url=None
+          for line in p.stdout:
+           log.write(line)
+           m=re.search(r"http://127\.0\.0\.1:\d+",line)
+           if m:url=m.group(0);break
+          assert url,"server failed"
+          def drain():
+           for line in p.stdout:log.write(line)
+          threading.Thread(target=drain,daemon=True).start()
+          def sample(name,**fields):
+           with (out/"samples.jsonl").open("a") as f:f.write(json.dumps(dict(name=name,**fields),ensure_ascii=False)+"\n")
+          def cliwrite(marker):
+           return subprocess.Popen(cli+["record","add","workout","--dir",str(workspace),"--json",json.dumps(dict(exercise=marker,modality="cardio",duration_min=10,ts="2026-12-02T19:00:00+08:00"))],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+          try:
+           with sync_playwright() as pw:
+            b=pw.chromium.launch(executable_path=shutil.which("google-chrome") or shutil.which("chromium"),args=["--disable-background-networking"])
+            ctx=b.new_context(locale="en-US",viewport=dict(width=1280,height=900))
+            ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(url+"/") else route.abort())
+            pg=ctx.new_page()
+            pg.add_init_script("""window.h3={};document.addEventListener('pointerdown',()=>{if(window.h3.arm){window.h3.t=performance.now();window.h3.arm=false}},{capture:true});const f=window.fetch;window.fetch=async(...args)=>{const r=await f(...args);if(String(args[0]).endsWith('/health'))window.h3.headers=performance.now();return r};""")
+            api=lambda method,args:ctx.request.post(url+"/api/product/"+method,headers={"X-Kaitu":"1"},data=args)
+            saved=api("savePreferences",[{"locale":"en","exploreEntries":["health"]}]);assert saved.ok,saved.text()
+            pg.goto(url)
+            def nav(name):return pg.get_by_role("navigation",name="Main navigation").get_by_role("button",name=name,exact=True)
+            def arm():
+             pg.evaluate("window.h3={arm:true}")
+            def painted():return pg.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(performance.now()))))")
+            def go():
+             nav("Today").click()
+             nav("Explore").wait_for()
+             arm()
+             pg.evaluate("""()=>{const started=performance.now();const o=new MutationObserver(()=>{if(!window.h3.t)return;const b=document.querySelector("nav button[aria-current='page']");if(b?.innerText==='Explore'){window.h3.feedback=performance.now();o.disconnect()}});o.observe(document.body,{subtree:true,attributes:true,childList:true})}""")
+             nav("Explore").click()
+             btn=pg.get_by_role("navigation",name="Explore modules").get_by_role("button",name="Health",exact=True)
+             btn.wait_for()
+             if btn.get_attribute("aria-current")!="page":btn.click()
+             pg.get_by_role("heading",name="Body",exact=True).first.wait_for()
+             done=painted();v=pg.evaluate("window.h3");sample("open",ms=done-v["t"],feedback=(v.get("feedback",v["t"])-v["t"]) if "feedback" in v else None,headers_to_paint=done-v["headers"] if "headers" in v else None)
+            for i in range(10):
+             go()
+             period=pg.get_by_role("button",name="7 days",exact=True)
+             if period.count():
+              arm();period.first.click();pg.wait_for_function("""()=>Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="7 days"&&b.getAttribute("aria-pressed")==="true")""");done=painted();sample("range",ms=done-pg.evaluate("h3.t"))
+             elif i==0:sample("range-absent",reason="No date range control")
+             tab=pg.get_by_role("tab",name="Body measurements",exact=True);tab.click()
+             chart=pg.get_by_role("region",name="Weight trend",exact=True)
+             summary=chart.locator("summary");summary.scroll_into_view_if_needed();arm();summary.click()
+             chart.locator("details[open] dd").first.wait_for();done=painted();sample("history",ms=done-pg.evaluate("h3.t"))
+             if i==0:
+              (out/"page.json").write_text(json.dumps(api("health",[]).json(),ensure_ascii=False))
+              (out/"copy-en.txt").write_text(pg.locator("body").inner_text())
+              pg.get_by_role("tab",name="Meals",exact=True).click()
+              (out/"meals-en.txt").write_text(pg.locator("body").inner_text())
+             pg.get_by_role("tab",name="Training",exact=True).click()
+             marker="H3-logged-"+str(i+1)
+             t=time.perf_counter();writer=cliwrite(marker)
+             pg.get_by_text(marker,exact=False).first.wait_for(timeout=30000)
+             painted();ms=(time.perf_counter()-t)*1000
+             output=writer.communicate()[0];assert writer.returncode==0,output
+             sample("record from CLI to visible",ms=ms,marker=marker)
+            for lang in ["en","zh-CN"]:
+             assert api("savePreferences",[{"locale":lang,"exploreEntries":["health"]}]).ok
+             for w,h in [(1280,900),(390,844)]:
+              pg.set_viewport_size(dict(width=w,height=h));pg.reload()
+              pg.get_by_role("navigation",name=re.compile("Main navigation|主要导航")).get_by_role("button",name=re.compile("^(Explore|开图)$")).click()
+              bn=pg.get_by_role("navigation",name=re.compile("Explore modules|开图的模块")).get_by_role("button",name=re.compile("^(Health|健康)$"));bn.wait_for()
+              if bn.get_attribute("aria-current")!="page":bn.click()
+              pg.get_by_role("heading",name=re.compile("^(Body|身体)$")).first.wait_for()
+              pg.evaluate("window.scrollTo(0,0)");painted();pg.screenshot(path=str(out/f"{lang}-{w}.png"))
+            b.close()
+          finally:
+           p.terminate();p.wait();log.close()
+          H3_SRC
+          cat > "$RUNNER_TEMP/audit.py" <<'H3_SRC'
+          from pathlib import Path
+          from collections import defaultdict
+          from datetime import datetime,date,timedelta
+          from zoneinfo import ZoneInfo
+          import os,json,statistics,math
+          ws=Path(os.environ["H3_WS"]);out=Path(os.environ["H3_OUT"]);view=json.loads((out/"page.json").read_text())
+          audit=[]
+          def ck(topic,k,a,b):audit.append(dict(topic=topic,key=k,expected=a,page=b,match=a==b or (isinstance(a,float) and isinstance(b,(float,int)) and abs(a-b)<1e-8)))
+          def rows(d):
+           return [json.loads(l) for p in sorted((ws/"health/data"/d).glob("*.jsonl")) for l in p.read_text().splitlines() if l]
+          z=ZoneInfo(view["timeZone"]);today=date.fromisoformat(view["today"])
+          def ld(ts):return datetime.fromisoformat(ts).astimezone(z).date().isoformat()
+          workouts=[r for r in rows("workouts") if not r["exercise"].startswith("H3-logged-")]
+          for i in range(0,35,7):
+           days=view["training"]["heatmap"][i:i+7];keys={d["date"] for d in days};hits=[r for r in workouts if ld(r["ts"]) in keys]
+           sessions=defaultdict(list)
+           for r in hits:sessions[ld(r["ts"]),r.get("session_id",r["id"])].append(r)
+           ck("weekly sessions",days[0]["date"],len(sessions),sum(d["sessions"] or 0 for d in days))
+           ck("weekly reps",days[0]["date"],sum(r.get("sets",0)*r.get("reps",0) for r in hits),sum(d["repetitions"] or 0 for d in days))
+           ck("weekly minutes",days[0]["date"],sum(max(r.get("duration_min",0) for r in group) for group in sessions.values()),sum(d["minutes"] or 0 for d in days))
+          for sess in view["training"]["recent"]:
+           for ex in sess["exercises"]:
+            if ex["name"]=="H3 Run":
+             rr=next(r for r in workouts if r["id"]==ex["id"]);ck("pace sec/km",ex["id"],rr["duration_min"]*60/rr["distance_km"],ex["pace"])
+          for d in view["nutrition"]["protein"]:
+           hit=[r for r in rows("meals") if ld(r["ts"])==d["date"]];g=sum(r["protein_g"] for r in hit)
+           ck("protein g and delta to lower/upper goal",d["date"],[g,g-70,g-90],[d["value"],d["value"]-view["nutrition"]["target"][0],d["value"]-view["nutrition"]["target"][1]])
+          sl=rows("sleep");groups=defaultdict(int)
+          for r in sl:groups[ld(r["end"])]+=r["duration_min"]
+          dayset=[(today-timedelta(days=i)).isoformat() for i in range(7)]
+          ck("mean hours / recorded days","7",sum(groups[k]/60 for k in dayset)/len([k for k in dayset if k in groups]),statistics.mean(p["value"] for p in view["sleep"][-7:] if p["value"] is not None))
+          for r in sl:
+           if "stages" not in r:continue
+           n=next(n for n in view["dashboard"]["sleep"] if n["id"]==r["id"])
+           ck("wake day",r["start"],ld(r["end"]),n["date"])
+           ck("absolute minutes",r["start"],(datetime.fromisoformat(r["end"])-datetime.fromisoformat(r["start"])).total_seconds()/60,n["durationMin"])
+           for stage in r["stages"]:
+            ck("stage "+stage["stage"],r["start"],(datetime.fromisoformat(stage["end"])-datetime.fromisoformat(stage["start"])).total_seconds()/60,n["stageMinutes"][stage["stage"]])
+          weight=[r for r in rows("metrics") if r["kind"]=="weight" and ld(r["ts"])>=(today-timedelta(days=83)).isoformat()]
+          m=next(m for m in view["dashboard"]["metrics"] if m["kind"]=="weight");ck("weight points","84 days",[r["value"] for r in weight],[p["value"] for p in m["points"]]);ck("weight change","84 days",weight[-1]["value"]-weight[0]["value"],m["change"])
+          meal=next(x for x in view["nutrition"]["meals"] if x["items"]=="H3 Oats");ck("estimated",meal["id"],True,meal["estimated"]);ck("calorie uncertainty kcal",meal["id"],45,meal.get("uncertainty"))
+          copy=(out/"copy-en.txt").read_text();ck("symptom visible","headache",True,"Headache" in copy);ck("device event visible","irregular_rhythm",True,"Irregular rhythm" in copy)
+          (out/"comparisons.json").write_text(json.dumps(audit,ensure_ascii=False))
+          print("COMPARISONS",json.dumps({k:(sum(x["match"] for x in audit if x["topic"]==k),sum(x["topic"]==k for x in audit)) for k in dict.fromkeys(x["topic"] for x in audit)}))
+          H3_SRC
+          cat > "$RUNNER_TEMP/instrument.py" <<'H3_SRC'
+          from pathlib import Path
+          p=Path("packages/core/src/health-page.ts");t=p.read_text()
+          t=t.replace('return buildHealthPage(ws, now);','const start = performance.now();\n  const result = buildHealthPage(ws, now);\n  console.log("H3_END", performance.now()-start);\n  return result;')
+          for line,tag in [('const data = readWorkbench(ws, now);','READ'),('const data = readHealthInputs(ws, now);','READ'),('const cloud = cloudWorkouts(ws, data.warnings);','INBOX'),('const cloud = cloudWorkouts(ws, data.warnings, workouts);','INBOX')]:
+           if line in t:t=t.replace(line,'const t'+tag+' = performance.now();\n  '+line+'\n  console.log("H3_'+tag+'", performance.now()-t'+tag+');')
+          p.write_text(t)
+          p=Path("packages/cli/src/ui/server.ts");t=p.read_text().replace("res.end(JSON.stringify(data));","const start = performance.now();\n  const payload = JSON.stringify(data);\n  if (data && typeof data === 'object' && 'training' in data && 'nutrition' in data) console.log('H3_SERIAL',performance.now()-start);\n  res.end(payload);");p.write_text(t)
+          H3_SRC
+          cat > "$RUNNER_TEMP/summary.py" <<'H3_SRC'
+          from pathlib import Path
+          import os,json,statistics,math
+          out=Path(os.environ["H3_OUT"])
+          if (out/"samples.jsonl").exists():
+           v=[json.loads(l) for l in (out/"samples.jsonl").read_text().splitlines()]
+           for name in dict.fromkeys(a['name'] for a in v):
+            for key in ['ms','feedback','headers_to_paint']:
+             x=sorted(a[key] for a in v if a['name']==name and isinstance(a.get(key),(int,float)))
+             if x:print('TIMING',name,key,len(x),round(statistics.median(x),1),round(x[math.ceil(.95*len(x))-1],1))
+          H3_SRC
+          python "$RUNNER_TEMP/instrument.py"
+          mkdir -p "$RUNNER_TEMP/h3-home" "$RUNNER_TEMP/evidence"
+          echo "HOME=$RUNNER_TEMP/h3-home" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: python -m venv "$RUNNER_TEMP/pw" && "$RUNNER_TEMP/pw/bin/pip" install -q playwright
+      - name: Packaged UI on A1 seed
+        shell: bash
+        run: |
+          for count in 0 1000; do
+            export HOME="$RUNNER_TEMP/h3-home-$count" H3_WS="$RUNNER_TEMP/h3-ws-$count" H3_OUT="$RUNNER_TEMP/evidence/$count" H3_BACKLOG="$count"
+            export KAITU_DIR="$H3_WS" KAITU_LOCAL_STATE_DIR="$HOME/state" KAITU_APP_HOME="$HOME/app" TZ=UTC
+            mkdir -p "$HOME" "$H3_OUT"
+            python "$RUNNER_TEMP/seed.py"
+            python "$RUNNER_TEMP/overlay.py"
+            node packages/cli/dist/main.js agents-md --dir "$H3_WS"
+            "$RUNNER_TEMP/pw/bin/python" "$RUNNER_TEMP/ui.py"
+            python "$RUNNER_TEMP/audit.py"
+            python "$RUNNER_TEMP/summary.py"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-before
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7
