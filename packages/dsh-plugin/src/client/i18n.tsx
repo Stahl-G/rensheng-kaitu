@@ -38,7 +38,6 @@ export function versionText(text: string, locale: Locale): string {
   const task = /^(.+?)(提出了待办建议|记下了待办)：([\s\S]+)$/.exec(text);
   if (task) {
     const [, actor, action, title] = task;
-    if (action === "提出了待办建议" && actor === "DeepSeek") return `Suggested task: ${title}`;
     return `${actor === "你" ? "You" : actor} ${action === "提出了待办建议" ? "suggested" : "added"} a task: ${title}`;
   }
   const labels: Record<string, string> = {

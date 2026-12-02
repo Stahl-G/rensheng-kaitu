@@ -62,7 +62,7 @@ test("keeps separate unsent drafts for the new conversation and an existing conv
   await click("Existing");
   expect(input().props.value).toBe("");
   await type("existing draft");
-  await click("＋ 新对话");
+  await click("+ 新对话");
   expect(input().props.value).toBe("new draft");
   await click("Existing");
   expect(input().props.value).toBe("existing draft");
@@ -154,7 +154,7 @@ test.each(["completed", "uncertain", "failed"])(
     await act(async () =>
       app.root
         .findAllByType("button")
-        .find((item) => item.children.includes("＋ 新对话"))
+        .find((item) => item.children.includes("+ 新对话"))
         ?.props.onClick(),
     );
     await act(async () =>
