@@ -3,11 +3,11 @@ import { conciseDirection } from "./direction-copy.js";
 import { KaituError } from "./errors.js";
 import type { Direction, ExplorationCommand, ExplorationExperiment } from "./exploration.js";
 import { writeExploration } from "./exploration.js";
-import { type AgentConnection, agentCanRead } from "./exposure.js";
+import { type AgentConnection, agentCanRead, agentReadFilter } from "./exposure.js";
 import { financeOverview } from "./finance/views.js";
 import { batchSnapshot } from "./history.js";
 import { type Locale, normalizeLocale, pick } from "./locale.js";
-import { listMemories, memoryStatement } from "./memory.js";
+import { type MemoryType, listMemories, memoryStatement } from "./memory.js";
 import {
   type OnboardingMatter,
   type OnboardingMatterSuggestion,
@@ -384,17 +384,18 @@ function sections(
       (item) =>
         `- ${clip(item.hypothesis ? `${item.title}${t("：", ": ")}${item.hypothesis}` : item.title, locale)}`,
     );
-  const memories = data.memories.filter((memory) =>
-    agentCanRead(data.ws, `memory/${memory.file}`, connection),
-  );
-  const about = memories
-    .filter((memory) => ["preference", "fact", "context"].includes(memory.type))
-    .slice(0, 12)
-    .map((memory) => `- ${clip(memoryStatement(memory), locale)}`);
-  const people = memories
-    .filter((memory) => memory.type === "person")
-    .slice(0, 6)
-    .map((memory) => `- ${clip(memoryStatement(memory), locale)}`);
+  const canRead = agentReadFilter(data.ws, connection);
+  const memoryLines = (types: MemoryType[], limit: number) => {
+    const lines: string[] = [];
+    for (const memory of data.memories) {
+      if (!types.includes(memory.type) || memory.sensitive || !canRead(`memory/${memory.file}`)) continue;
+      lines.push(`- ${clip(memoryStatement(memory), locale)}`);
+      if (lines.length === limit) break;
+    }
+    return lines;
+  };
+  const about = memoryLines(["preference", "fact", "context"], 12);
+  const people = memoryLines(["person"], 6);
   return [
     { id: "goals", title: t("正在推进的目标", "Goals I'm working on"), lines: goals, defaultOn: true },
     {
