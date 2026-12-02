@@ -151,11 +151,14 @@ export class Workspace {
       return;
     }
     if (this.exists(".kaitu/config.json")) {
+      const needsOverview =
+        !options.deferOverview &&
+        (!options.skipInitialOverview || !this.exists("ORGANIZER.md") || !this.exists("OVERVIEW.md"));
       for (const maintain of [
         ensureTaskModule,
         quarantineBankNotes,
         maintainHistoryIgnore,
-        ...(options.deferOverview || options.skipInitialOverview ? [] : [refreshOverview]),
+        ...(needsOverview ? [refreshOverview] : []),
       ]) {
         try {
           maintain(this);
