@@ -62,13 +62,13 @@ export function deadlinePassed(due: string | null | undefined, localToday: strin
 export function nextStepOrder(today: string, timeZone: string, now: Date) {
   type Step = { due?: string | null; priority?: string };
   const deadlines = new Map<string, { overdue: boolean; day: string; instant: number }>();
-  const undated = { overdue: false, day: "9999-12-31", instant: Infinity };
+  const undated = { overdue: false, day: "9999-12-31", instant: Number.POSITIVE_INFINITY };
   function deadline(due: Step["due"]) {
     if (!due) return undated;
     const cached = deadlines.get(due);
     if (cached) return cached;
     const dateOnly = due.length === 10;
-    const instant = dateOnly ? Infinity : Date.parse(due);
+    const instant = dateOnly ? Number.POSITIVE_INFINITY : Date.parse(due);
     if (Number.isNaN(instant)) return undated;
     const value = {
       overdue: dateOnly ? due < today : instant < now.getTime(),
