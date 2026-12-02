@@ -98,7 +98,11 @@ it("四种收件箱各一个带来源版本，混合记录保留合法行与错�
     expect(validateWorkspace(ws)).toEqual([]);
     const partial = "inbox/agents/partial.memory.json";
     ws.writeText(partial, '[{"type":"fact","name":"尚未完成"');
-    expect((await processInbox(ws, { stableMs: 20 })).notes).toHaveLength(1);
+    const partialResult = await processInbox(ws, { stableMs: 20 });
+    expect(partialResult.notes).toHaveLength(1);
+    const partialNote = partialResult.notes.map((path) => ws.readText(path)).join("");
+    expect(partialNote).toContain("JSON 格式错误");
+    expect(partialNote).toContain('[{"type":"fact","name":"尚未完成"');
     expect(listMemories(ws)).toHaveLength(1);
     expect(ws.exists(partial)).toBe(false);
     const afterPartial = await history(ws);

@@ -26,6 +26,7 @@ import { INBOX_FORMATS } from "./inbox-formats.js";
 import { availableInboxPath, findInboxNote, moveInboxFile, noteAgent, noteMetadata } from "./inbox-notes.js";
 import { type MemoryInput, importMemories, memoryInput, memoryType, normalizedMemory } from "./memory.js";
 import { ensurePhoneConsumer, observePhoneConsumer, phoneConsumerStatus } from "./organizer.js";
+import { batchOverview } from "./overview.js";
 import { applyPhoneActions, phoneInboxName } from "./phone-actions.js";
 import { writePhoneReceipts } from "./phone-receipts.js";
 import { type ExperienceInput, addExperiences } from "./places.js";
@@ -74,10 +75,13 @@ function inboxContent(file: string, text: string): InboxContent {
   let value: unknown;
   try {
     value = JSON.parse(text);
-  } catch {
+  } catch (error) {
     // 也可能是没改后缀的 JSONL。
     const rows = parseLines();
-    return rows.length > 1 && rows.every(Boolean) ? { kind: "records", rows } : { kind: "note" };
+    if (rows.length > 1 && rows.every(Boolean)) return { kind: "records", rows };
+    if (file.endsWith(".memory.json") || file.endsWith(".proposal.json"))
+      throw new KaituError(`JSON 格式错误：${(error as Error).message}`, "BAD_INBOX");
+    return { kind: "note" };
   }
   const object =
     value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -108,14 +112,26 @@ function inboxContent(file: string, text: string): InboxContent {
 /** 记录文件的替换回执，以及 seen/ 命名空间下的原文重送回执。 */
 const RECEIPTS = ".kaitu/inbox-records.json";
 type Receipt = { agent: string; records: { type: string; id: string }[]; superseded?: true };
-const readReceipts = (ws: Workspace): Record<string, Receipt> =>
-  ws.exists(RECEIPTS) ? ws.readJson(RECEIPTS) : {};
+/** 收件箱锁内只有这一处写回执；落盘成功后才向下一份文件提供新状态。 */
+function inboxReceipts(ws: Workspace) {
+  let current: Record<string, Receipt> | undefined;
+  return {
+    read() {
+      current ??= ws.exists(RECEIPTS) ? ws.readJson<Record<string, Receipt>>(RECEIPTS) : {};
+      return current;
+    },
+    write(next: Record<string, Receipt>) {
+      ws.writeJson(RECEIPTS, next, { internal: true });
+      current = next;
+    },
+  };
+}
 const inboxHash = (file: string, text: string) =>
   createHash("sha256")
     .update(`${basename(file)}\0${text}`)
     .digest("hex");
 
-async function prepare(ws: Workspace, file: string, text: string) {
+async function prepare(ws: Workspace, file: string, text: string, ledger: ReturnType<typeof inboxReceipts>) {
   if (file.endsWith(".digest.md")) {
     if (text.startsWith("---") && !hasFrontmatter(text))
       throw new KaituError("简报 frontmatter 尚未写完", "INCOMPLETE_INBOX");
@@ -204,7 +220,7 @@ async function prepare(ws: Workspace, file: string, text: string) {
     const agents =
       [...new Set(rows.map((row) => sourceAgent(row?.agent ?? fileAgent)))].join("、") ||
       sourceAgent(header?.agent);
-    const receipts = readReceipts(ws);
+    const receipts = ledger.read();
     const previous = replaces ? receipts[basename(replaces)] : undefined;
     const refused = !replaces
       ? null
@@ -250,7 +266,7 @@ async function prepare(ws: Workspace, file: string, text: string) {
             next[replaced] = { agent: agents, records: [], superseded: true };
           else delete next[replaced];
         }
-        ws.writeJson(RECEIPTS, next, { internal: true });
+        ledger.write(next);
       },
     };
   }
@@ -342,8 +358,7 @@ async function prepare(ws: Workspace, file: string, text: string) {
   return undefined;
 }
 
-function stamp(ws: Workspace, file: string) {
-  const stat = statSync(ws.resolve(file));
+function stamp(ws: Workspace, file: string, stat = statSync(ws.resolve(file))) {
   return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 function saveNote(ws: Workspace, file: string, errors: string[] = [], agent?: string, attach = false) {
@@ -488,6 +503,7 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
     }
     const unavailable = ws.unavailableFiles("inbox");
     const observed = new Map<string, string>();
+    let newestChange = 0;
     for (const dir of ["inbox/agents", "inbox/health"]) {
       if (!ws.exists(dir)) continue;
       for (const entry of readdirSync(ws.resolve(dir), { withFileTypes: true })) {
@@ -500,11 +516,33 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
           continue;
         }
         if (file.startsWith("inbox/agents/") && ws.scanText(file) === undefined) continue;
-        observed.set(file, stamp(ws, file));
+        const stat = statSync(ws.resolve(file));
+        newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
+        observed.set(file, stamp(ws, file, stat));
       }
     }
     if (!observed.size) return result;
-    await setTimeout(options.stableMs ?? 1500);
+    // 已静置满观察窗口的文件直接复核指纹；新文件只等剩下的时间。
+    const remaining = Math.min(1500, Math.max(0, newestChange + 1500 - Date.now()));
+    await setTimeout(options.stableMs ?? remaining);
+    await applyObserved(ws, observed, result);
+    ws.writeJson(".kaitu/inbox-state.json", { lastProcessed: new Date().toISOString() }, { internal: true });
+    return result;
+  } finally {
+    closeSync(fd);
+    rmSync(lock, { force: true });
+    if (result.processed.length || result.notes.length) ensurePhoneConsumer(ws);
+  }
+}
+
+async function applyObserved(
+  ws: Workspace,
+  observed: ReadonlyMap<string, string>,
+  result: { processed: string[]; notes: string[]; pending: string[] },
+) {
+  const ledger = inboxReceipts(ws);
+  // 每份文件的 CLI 快照都会重建现状，批内不再为同一份文件额外重建一次。
+  await batchOverview(ws, async () => {
     for (const [file, before] of observed) {
       if (!ws.exists(file)) continue;
       if (stamp(ws, file) !== before) {
@@ -579,8 +617,8 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
       // 用持久账本而非十四天的展示回执，重启及回执过期后仍不能重复入账。
       const seen = phone ? undefined : `seen/${inboxHash(file, text)}`;
       if (
-        (phone && file.endsWith(".records.jsonl") && readReceipts(ws)[basename(file)]) ||
-        (seen && readReceipts(ws)[seen])
+        (phone && file.endsWith(".records.jsonl") && ledger.read()[basename(file)]) ||
+        (seen && ledger.read()[seen])
       ) {
         moveInboxFile(ws, file, `inbox/processed/${localDate(new Date(), ws.timeZone())}`);
         result.processed.push(file);
@@ -593,7 +631,7 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
       let errors: string[] = [];
       if (!file.endsWith(".md") || file.endsWith(".digest.md")) {
         try {
-          prepared = await prepare(ws, file, text);
+          prepared = await prepare(ws, file, text, ledger);
           errors = prepared?.errors ?? [];
         } catch (error) {
           errors = [`${(error as Error).message}\n\n${INBOX_FORMATS}`];
@@ -632,9 +670,7 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
           const note = errors.length || !prepared;
           if (note) result.notes.push(saveNote(ws, file, errors, sourceAgent(agent)));
           if (seen && applied) {
-            const receipts = readReceipts(ws);
-            receipts[seen] = { agent: sourceAgent(agent), records: [] };
-            ws.writeJson(RECEIPTS, receipts, { internal: true });
+            ledger.write({ ...ledger.read(), [seen]: { agent: sourceAgent(agent), records: [] } });
           }
           if (!note) {
             moveInboxFile(ws, file, `inbox/processed/${localDate(new Date(), ws.timeZone())}`);
@@ -653,11 +689,5 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
           },
         ]);
     }
-    ws.writeJson(".kaitu/inbox-state.json", { lastProcessed: new Date().toISOString() }, { internal: true });
-    return result;
-  } finally {
-    closeSync(fd);
-    rmSync(lock, { force: true });
-    if (result.processed.length || result.notes.length) ensurePhoneConsumer(ws);
-  }
+  });
 }
