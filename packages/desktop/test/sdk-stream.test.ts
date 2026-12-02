@@ -12,6 +12,8 @@ import { createSdkRuntime } from "../sdk-runtime.mjs";
 // The real DSH subprocess talks only to this loopback provider with a synthetic key.
 test.for(["matching", "changed"] as const)(
   "SDK streams and restores history with a %s custom route",
+  // Starting real DSH on Windows can exceed the suite default.
+  { timeout: 30_000 },
   async (route, { onTestFailed, onTestFinished, signal }) => {
     const started = performance.now();
     const stages: { stage: string; elapsedMs: number }[] = [];
@@ -30,9 +32,7 @@ test.for(["matching", "changed"] as const)(
       }
     });
     await running;
-    // Starts real DSH three times: about 12 s on a normal Windows runner, past 15 s on a slow one.
   },
-  30_000,
 );
 
 async function exercise(signal: AbortSignal, mark: (stage: string) => void, route: "matching" | "changed") {
