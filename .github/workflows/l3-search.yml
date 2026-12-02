@@ -221,23 +221,27 @@ jobs:
                               pass
                           page.evaluate("""({q,surface,phase})=>{
                             window.l2=null;delete document.body.dataset.l2done;
+                            window.l3state={start:null,feedback:null,alerts:[]};
                             document.addEventListener('input',e=>{
-                              const start=performance.now();let feedback;
-                              if(phase==='write')window.l2write=fetch('/api/product/capture',{method:'POST',headers:{'Content-Type':'application/json','x-kaitu':'1'},body:JSON.stringify(['L2 synthetic concurrent delivery'])}).then(async r=>({ok:r.ok,body:await r.text(),end:performance.now()-start}));
-                              function frame(){
-                                const now=performance.now();
-                                if(e.target.value===q && feedback===undefined)feedback=now-start;
-                                const list=surface==='palette'?document.querySelector('[role=listbox]'):document.querySelector('section[aria-label="搜索结果"],section[aria-label="Search results"]');
-                                if(list?.querySelector('[role=alert]')){document.body.dataset.l2done='error';throw new Error(list.innerText)}
-                                const done=list&&(surface==='palette'?list.getAttribute('aria-busy')==='false':/(笔记|Notes) [0-9]+/.test(list.querySelector('output')?.textContent||''));
-                                if(done){window.l2={feedback,done:now-start,rows:[...list.querySelectorAll('button')].map(b=>b.innerText)};document.body.dataset.l2done='yes';return}
-                                requestAnimationFrame(frame)
-                              } requestAnimationFrame(frame)
+                              if(e.target.value===q)window.l3state.start=performance.now();
                             },{once:true,capture:true})
                           }""",{'q':q,'surface':surface,'phase':phase})
                           box.fill(q)
                           try:
-                            page.locator('body[data-l2done=yes]').wait_for(state='attached')
+                            page.wait_for_function("""({q,surface})=>{
+                              const state=window.l3state;
+                              if(state.start===null)return false;
+                              const now=performance.now(), input=document.querySelector(surface==='palette'?'[role=combobox]':'input[type=search]');
+                              if(input?.value!==q)return false;
+                              if(state.feedback===null)state.feedback=now-state.start;
+                              const list=surface==='palette'?document.querySelector('[role=listbox]'):document.querySelector('section[aria-label="搜索结果"],section[aria-label="Search results"]');
+                              const alert=list?.querySelector('[role=alert]')?.innerText;
+                              if(alert){if(!state.alerts.includes(alert))state.alerts.push(alert);return false}
+                              const done=list&&(surface==='palette'?list.getAttribute('aria-busy')==='false':Array.from(list.querySelectorAll('output')).some(o=>/(笔记|Notes) [0-9]+/.test(o.textContent||'')));
+                              if(!done)return false;
+                              window.l2={feedback:state.feedback,done:now-state.start,alerts:state.alerts,rows:[...list.querySelectorAll('button')].map(b=>b.innerText)};
+                              return true
+                            }""",arg={'q':q,'surface':surface},polling='raf')
                           except Exception:
                             print('SEARCH DOM',page.locator('body').inner_text()[:6000],flush=True)
                             print('SEARCH STATUS',page.locator('section[aria-label],input[type=search]').evaluate_all("els=>els.map(e=>[e.tagName,e.getAttribute('aria-label'),e.value,e.querySelector('output')?.textContent])"),flush=True)
