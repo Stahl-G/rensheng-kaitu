@@ -6,6 +6,7 @@ import * as core from "@kaitu/core";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AskService } from "../../cli/src/ui/ask.js";
 import { startUi } from "../../cli/src/ui/server.js";
+import { observeSnapshots } from "../../cli/test/snapshot-completion.js";
 import { clonedWorkspace } from "../../core/test/helpers.js";
 import type { ToolDefinition } from "../src/dsh.js";
 // @ts-expect-error Desktop entry points are native ESM.
@@ -89,7 +90,7 @@ test("first data tool opens the selected workspace once and preserves file and c
   }
 });
 
-test("hosted records survive a stopped SDK and are versioned in the source workspace on activation", async () => {
+test("hosted records survive a stopped SDK and are versioned in the source workspace on activation", async ({ signal }) => {
   const source = await clonedWorkspace();
   const next = await clonedWorkspace();
   const record = async (date: string) => {
@@ -130,9 +131,11 @@ test("hosted records survive a stopped SDK and are versioned in the source works
     relocate: () => {},
     close: async () => {},
   } as AskService;
+  const commits = observeSnapshots(active, signal);
   const ui = await startUi(active, { port: 0, open: false, ask, snapshotDelayMs: 20 });
   try {
-    await expect.poll(() => core.isTracked(source, first.file)).toBe(true);
+    await commits.next();
+    expect(await core.isTracked(source, first.file)).toBe(true);
     const activate = await fetch(`${ui.url}/api/product/workspaceBackup`, {
       method: "POST",
       headers: { "X-Kaitu": "1", Origin: ui.url },
@@ -147,6 +150,7 @@ test("hosted records survive a stopped SDK and are versioned in the source works
     expect(source.readText(second.file)).toContain(second.id);
     expect(next.exists(second.file)).toBe(false);
   } finally {
+    await commits.close();
     await ui.close();
   }
 });
