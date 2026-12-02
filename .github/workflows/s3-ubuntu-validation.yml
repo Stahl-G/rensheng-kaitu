@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8f6a1b0cb69bc0d10512450e7aa29432c1fcfae0
+          ref: 8cb51bb5734a6f2d1faae540336106741e865b93
           fetch-depth: 2
           persist-credentials: false
       - name: Prepare isolated directories
@@ -24,14 +24,9 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      - name: Synthetic round trips on the base commit
-        run: |
-          git switch --detach 0a514ec531955d739d261398e945aa2990e0605f
-          pnpm --filter @kaitu/cartographer build
-          pnpm exec vitest run packages/core/test/photos.test.ts packages/core/test/resume.test.ts packages/core/test/finance-first-import.test.ts -t '添加照片复制原件|简历写进同一经历正本|首次导入支付宝' --reporter=verbose
       - name: Build the candidate
         run: |
-          git switch --detach 8f6a1b0cb69bc0d10512450e7aa29432c1fcfae0
+          git switch --detach 8cb51bb5734a6f2d1faae540336106741e865b93
           pnpm build
       - name: Check the candidate
         run: |
