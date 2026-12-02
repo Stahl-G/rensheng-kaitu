@@ -1,0 +1,37 @@
+name: W2 Windows samples
+on:
+  push:
+    branches: [codex/1202b9-w2-corrupt-reading]
+permissions:
+  contents: read
+jobs:
+  target:
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [1, 5]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @kaitu/cartographer build
+      - name: Four independent target file runs
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($round in ${{ matrix.first }}..(${{ matrix.first }} + 3)) {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            pnpm exec vitest run packages/core/test/corrupt-reading.test.ts --maxWorkers=1 --no-file-parallelism --reporter=verbose
+            $code = $LASTEXITCODE
+            $timer.Stop()
+            Write-Output "W2_ROUND=$round MS=$($timer.ElapsedMilliseconds) EXIT=$code"
+            if ($code -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
