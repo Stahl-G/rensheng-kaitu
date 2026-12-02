@@ -432,8 +432,8 @@ export async function apply(ctx: Context) {
                 if (!r.ok) throw new Error(r.error.message);
                 return JSON.parse(r.value);
               },
-              loadSettings: async (limit?: number) => {
-                const r = await ctx.remote.kaitu.settings(limit);
+              loadSettings: async (...args: [limit?: number, before?: string]) => {
+                const r = await ctx.remote.kaitu.settings(...args);
                 if (!r.ok) throw new Error(r.error.message);
                 return r.value;
               },

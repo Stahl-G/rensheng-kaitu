@@ -97,7 +97,7 @@ const props: OverviewPageProps = {
   ),
   subscribe: createEventSubscription("/api/events"),
   load: () => call("overview"),
-  loadSettings: (limit) => call("settings", limit),
+  loadSettings: (...args) => call("settings", ...args),
   selectPhoneConsumer: (deviceId) => call("selectPhoneConsumer", deviceId),
   organizerSeen: () => call("organizerSeen"),
   workspaceBackup: (operation, input = {}) => call("workspaceBackup", operation, input),

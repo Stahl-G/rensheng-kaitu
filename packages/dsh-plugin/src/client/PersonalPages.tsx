@@ -109,7 +109,7 @@ export interface PersonalServices
   plugins?: PluginRequest;
   pluginOpenLabel?: readonly [string, string];
   phoneChannels?: boolean;
-  loadSettings: (limit?: number) => Promise<SettingsData>;
+  loadSettings: (limit?: number, before?: string) => Promise<SettingsData>;
   selectPhoneConsumer?: (deviceId: string) => Promise<OrganizerStatus>;
   organizerSeen?: () => Promise<OrganizerStatus>;
   workspaceBackup?: WorkspaceBackupRequest;
@@ -199,7 +199,8 @@ export function PersonalPages(
     return () => request.abort();
   }, [props.builtinAi, section, t]);
   const [calendarError, setCalendarError] = useState("");
-  const versionLimit = useRef(40);
+  const pendingPage = useRef<string>();
+  const lastPage = useRef<string>();
   const loadAttempt = useRef(0);
   const refresh = useCallback(async () => {
     const attempt = ++loadAttempt.current;
@@ -223,9 +224,15 @@ export function PersonalPages(
     const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
     setError("");
     setCalendarError("");
-    const base = read(props.loadSettings(versionLimit.current))
+    const base = read(props.loadSettings(40))
       .then((settings) => {
-        if (current()) setData(settings);
+        if (!current()) return;
+        setData((previous) =>
+          previous && previous.versions.length > settings.versions.length &&
+          previous.versions[0]?.oid === settings.versions[0]?.oid
+            ? { ...settings, versions: previous.versions }
+            : settings,
+        );
       })
       .catch((err) => {
         if (current()) setError(message(err));
@@ -245,6 +252,26 @@ export function PersonalPages(
     void refresh();
   }, [refresh]);
   useEffect(() => props.subscribe?.(() => void refresh()), [props.subscribe, refresh]);
+  const loadMoreVersions = async () => {
+    const before = data?.versions.at(-1)?.oid;
+    if (!before || data.versions.length < 40 || pendingPage.current === before || lastPage.current === before)
+      return;
+    pendingPage.current = before;
+    try {
+      const { versions } = await props.loadSettings(256, before);
+      if (versions.length < 256) lastPage.current = versions.at(-1)?.oid ?? before;
+      if (versions.length)
+        setData((current) =>
+          current?.versions.at(-1)?.oid === before
+            ? { ...current, versions: [...current.versions, ...versions] }
+            : current,
+        );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (pendingPage.current === before) pendingPage.current = undefined;
+    }
+  };
   const run = async (operation: () => Promise<unknown>, message = t("已保存", "Saved")) => {
     setBusy(true);
     setError("");
@@ -753,11 +780,7 @@ export function PersonalPages(
                       versions={data.versions}
                       locale={props.locale}
                       onRestore={setRestore}
-                      onMore={() => {
-                        if (data.versions.length < versionLimit.current) return;
-                        versionLimit.current = Math.max(256, versionLimit.current * 2);
-                        void refresh();
-                      }}
+                      onMore={loadMoreVersions}
                     />
                   </section>
                 )}
