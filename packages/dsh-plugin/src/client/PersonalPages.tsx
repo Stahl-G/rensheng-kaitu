@@ -5,7 +5,7 @@ import type {
   OrganizerStatus,
   SyncProvider,
 } from "@kaitu/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AutomationKey, AutomationSettings, SettingsData } from "../types.js";
 import { AiSettings } from "./AiSettings.js";
 import { CalendarPushResult, type CalendarPushServices } from "./CalendarPush.js";
@@ -290,6 +290,12 @@ export function PersonalPages(
         : t("搜索设置已保存，下一次搜索生效", "Search settings saved. Applies to the next search."),
     );
   const section = props.view === "profile" ? "profile" : props.section;
+  const restoredMessage = t("已恢复版本", "Version restored");
+  const showRestoreReceipt = section === "backup" && history && receipt === restoredMessage;
+  const restoreReceipt = useRef<HTMLOutputElement>(null);
+  useLayoutEffect(() => {
+    if (showRestoreReceipt) restoreReceipt.current?.scrollIntoView({ block: "nearest" });
+  }, [showRestoreReceipt]);
   const select = (id: SettingsSection) => {
     setConfirmCalendarRemoval(false);
     props.selectSection(id);
@@ -396,7 +402,7 @@ export function PersonalPages(
             </button>
           </p>
         )}
-        {receipt && <output className={css.small}>{receipt}</output>}
+        {receipt && !showRestoreReceipt && <output className={css.small}>{receipt}</output>}
         {section === "profile" ? (
           <MePage {...props} />
         ) : !data ? (
@@ -732,11 +738,16 @@ export function PersonalPages(
                       onRestore={setRestore}
                       onMore={() => {
                         if (data.versions.length < versionLimit.current) return;
-                        versionLimit.current *= 2;
+                        versionLimit.current = Math.max(256, versionLimit.current * 2);
                         void refresh();
                       }}
                     />
                   </section>
+                )}
+                {showRestoreReceipt && (
+                  <output ref={restoreReceipt} className={css.small}>
+                    {receipt}
+                  </output>
                 )}
                 {restore && (
                   <section className={css.ask}>
@@ -746,16 +757,13 @@ export function PersonalPages(
                       className={`${css.btn} ${css["btn-primary"]}`}
                       disabled={busy}
                       onClick={() =>
-                        void run(
-                          async () => {
-                            await props.restoreVersion(restore);
-                            setRestore(null);
-                            void props
-                              .refreshWorkspace()
-                              .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-                          },
-                          t("已恢复版本", "Version restored"),
-                        )
+                        void run(async () => {
+                          await props.restoreVersion(restore);
+                          setRestore(null);
+                          void props
+                            .refreshWorkspace()
+                            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                        }, restoredMessage)
                       }
                     >
                       {busy ? t("正在恢复…", "Restoring…") : t("确认恢复", "Restore")}

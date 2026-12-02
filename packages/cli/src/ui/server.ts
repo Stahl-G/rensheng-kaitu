@@ -400,6 +400,24 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       throw error;
     }
   }
+  async function relocateWorkspace(method: string, args: unknown[]) {
+    try {
+      await pauseWatching();
+      await options.onWorkspaceChanging?.();
+      if (method !== "moveStorage") return await request(method, args);
+      const oldRoot = ws.root;
+      const pending = messages.splice(0);
+      try {
+        return await request(method, args, undefined, [...new Set(pending)].join("；"));
+      } catch (error) {
+        if (ws.root === oldRoot) messages.unshift(...pending);
+        throw error;
+      }
+    } finally {
+      await resumeWatching();
+      if (!closed) await options.onWorkspaceChanged?.();
+    }
+  }
   function changeWorkspace(method: string, args: unknown[]) {
     return exclusive(() =>
       withoutSnapshotTimer(async () => {
@@ -422,22 +440,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             if (messages.length) await saveExternal();
             return await request(method, args);
           }
-          try {
-            await pauseWatching();
-            await options.onWorkspaceChanging?.();
-            if (!moving) return await request(method, args);
-            const oldRoot = ws.root;
-            const pending = messages.splice(0);
-            try {
-              return await request(method, args, undefined, [...new Set(pending)].join("；"));
-            } catch (error) {
-              if (ws.root === oldRoot) messages.unshift(...pending);
-              throw error;
-            }
-          } finally {
-            await resumeWatching();
-            if (!closed) await options.onWorkspaceChanged?.();
-          }
+          return await relocateWorkspace(method, args);
         } finally {
           if (!closed) {
             options.ask?.relocate(ws.root);
