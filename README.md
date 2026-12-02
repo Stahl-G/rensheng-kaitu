@@ -27,7 +27,7 @@
 | [macOS（Apple 芯片）](https://kaitu.si/download/) | 候选版，可日常使用 |
 | [Windows 10 / 11 x64](https://kaitu.si/download/#windows) | 先用 DSH 插件；0.1.1 独立 EXE 尚未完成验收，见 [docs/windows.md](docs/windows.md) |
 | iPhone | 内部 TestFlight 测试中，尚未公开 |
-| [DeepSeek Harness 插件](docs/dsh.md) | `kaitu dsh --install`，在 DSH 里用今天、开图、资料三页 |
+| [DeepSeek Harness 插件](docs/dsh.md) | 先打开一次 DSH 桌面应用，再运行 `kaitu dsh --install`；插件提供今天、开图、资料、问问四个入口 |
 
 全部版本见 [GitHub Releases](https://github.com/Stahl-G/rensheng-kaitu/releases)。
 
@@ -79,7 +79,7 @@
 
 ## 现在的状态
 
-开图还在首批试用前的打磨期，版本号是 `0.1.0-rc`。
+开图还在首批试用前的打磨期，源码对应的 CLI 版本见 [packages/cli/package.json](packages/cli/package.json)。
 
 - 本地文件夹、App 四个页面、问问、GitHub 同步、云端接力、手机消息通道已经可用，并在合成数据上验收过。
 - iPhone App 在内部测试；坚果云、飞书和 QQ 通道还缺真机实测。
@@ -87,7 +87,7 @@
 
 ## 开发
 
-需要 Node 22.19+ 与 pnpm。
+需要 Node.js 24.9.0 或更高版本，以及 pnpm 11。
 
 ```bash
 pnpm install

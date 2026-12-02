@@ -9,7 +9,7 @@
 
 - 做了某个项目的事，就更新这个项目：`projects/<项目>/STATUS.md` 的正文（做到哪、卡在哪）和 `next`，在 `log.md` 记一条，写明对应哪份交接。只改自己做过的项目。
 - 档案、偏好、目标、规则（`me/`、`memory/`）不直接改；想法和建议写进 `inbox/agents/`，等用户确认。用户明确让你改的，照做。
-- 结束前新建一份交接；能运行 `kaitu` 就再跑 `kaitu phone run --as <你的名字>` 更新手机内容。
+- 结束前新建一份交接；能运行 `kaitu` 就在工作区根目录跑 `kaitu phone run --as <你的名字> --dir .` 更新手机内容。
 
 交接文件 `handoffs/<YYYYMMDDTHHMM>-<agent>.md`：
 
@@ -28,4 +28,4 @@ follows: handoffs/20261019T0900-previous-agent.md
 
 ## Git
 
-改之前先 `git pull`；只提交自己改过和新建的文件；冲突保留两边，不强推。
+在记忆目录操作。通过开图恢复并已连接 GitHub 同步时，开始和结束工作时运行 `kaitu backup sync --dir .`。通过 Git 克隆时，改之前先 `git pull`，结束时只提交自己改过和新建的文件。遇到冲突保留两边。
