@@ -2,6 +2,7 @@ import { rmSync, utimesSync, writeFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { suggestProjectGoal } from "../../cli/src/ui/project-ai.js";
 import {
+  Workspace,
   addRecord,
   createProject,
   deferSnapshots,
@@ -334,21 +335,22 @@ it("isolates damaged project, footprint, health and finance files without allowi
     expect(ws.readText(`projects/${good.slug}/STATUS.md`)).toBe(statusBefore);
     expect(ws.readText(metric.file)).toBe(invalidMetric);
     ws.writeText(metric.file, before.get(metric.file) as string);
-    const read = ws.readText.bind(ws);
-    const denied = Object.assign(new Error("synthetic permission denied"), { code: "EACCES" });
-    const blocked = new Set([metric.file, workout.file, account.file, experience.file]);
-    const spy = vi.spyOn(ws, "readText").mockImplementation((file) => {
-      if (blocked.has(file)) throw denied;
-      return read(file);
-    });
-    for (const load of [
-      () => readProjectPage(ws, good.slug),
-      () => readHealthPage(ws),
-      () => financeOverview(ws),
-      () => lifeMap(ws),
-    ])
-      expect(load).toThrow("synthetic permission denied");
-    spy.mockRestore();
+    for (const [file, load] of [
+      [metric.file, (reader: Workspace) => readProjectPage(reader, good.slug)],
+      [workout.file, readHealthPage],
+      [account.file, financeOverview],
+      [experience.file, lifeMap],
+    ] as const) {
+      // Each view must actually read its denied file, even if earlier views warmed their caches.
+      const reader = new Workspace(ws.root, { maintain: false });
+      const read = reader.readText.bind(reader);
+      reader.readText = (path) => {
+        if (path === file)
+          throw Object.assign(new Error("synthetic permission denied"), { code: "EACCES", path });
+        return read(path);
+      };
+      expect(() => load(reader), file).toThrow(expect.objectContaining({ code: "EACCES", path: file }));
+    }
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
   }
