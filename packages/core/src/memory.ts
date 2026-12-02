@@ -90,10 +90,10 @@ export function pendingMemoryReplacements(ws: Workspace): MemoryReplacement[] {
   if (!ws.exists("inbox/agents")) return [];
   const result: MemoryReplacement[] = [];
   for (const file of readdirSync(ws.resolve("inbox/agents"))) {
-    if (!file.endsWith(".memory.json") || file.startsWith(".") || ws.conflictCopy(`inbox/agents/${file}`))
-      continue;
+    const path = `inbox/agents/${file}`;
+    if (!file.endsWith(".memory.json") || file.startsWith(".") || ws.shouldSkipSyncFile(path)) continue;
     try {
-      const raw: unknown = ws.scanParsed(`inbox/agents/${file}`, "memory-replacements", JSON.parse);
+      const raw: unknown = ws.scanParsed(path, "memory-replacements", JSON.parse);
       const rows = Array.isArray(raw) ? raw : ((raw as { memories?: unknown[] })?.memories ?? [raw]);
       for (const row of rows) {
         if (!row || typeof row !== "object" || typeof row.replaces !== "string") continue;
@@ -352,7 +352,7 @@ export function listMemories(ws: Workspace, options: { includeArchived?: boolean
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && !file.startsWith("."))
     .flatMap((file) => {
       // 同步冲突副本不是记忆，先跳过，免得一份副本让全部记忆读不出来。
-      if (ws.conflictCopy(`memory/${file}`)) return [];
+      if (ws.shouldSkipSyncFile(`memory/${file}`)) return [];
       // 文件没变时直接用上次解析的结果；字段不全的照样读，补不出正文的才跳过。
       const path = memoryPath(file);
       const data = datedMemory(ws, path, cache ? cache.read(file, path) : scannedFields(ws, file, path));

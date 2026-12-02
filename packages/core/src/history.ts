@@ -219,7 +219,7 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
 
 function snapshotFile(ws: Workspace, file: string): boolean {
   if (isUserProfile(file)) return false;
-  return (!ws.isICloud || !placeholderOriginal(file)) && !ws.conflictCopy(file) && !ws.isUnavailable(file);
+  return (!ws.isICloud || !placeholderOriginal(file)) && !ws.shouldSkipSyncFile(file, "download");
 }
 
 function pendingFiles(matrix: Awaited<ReturnType<typeof git.statusMatrix>>, includeInbox = false): string[] {
