@@ -217,6 +217,42 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
   return { ...fs, promises: { ...base.promises, ...(ws.isICloud ? { readFile } : {}), lstat } };
 }
 
+// Git asks once per untracked sibling for the same ignore files. Only share outstanding
+// reads: a later batch must see any edited .gitignore or repository-specific info/exclude.
+function shareRead<T>(pending: Map<string, Promise<T>>, path: string, read: () => Promise<T>): Promise<T> {
+  const existing = pending.get(path);
+  if (existing) return existing;
+  const request = read().finally(() => pending.delete(path));
+  pending.set(path, request);
+  return request;
+}
+
+function firstSnapshotFs(io: ReturnType<typeof historyFs>, sizes?: Map<string, number>) {
+  const reads = new Map<string, Promise<string | Buffer>>();
+  const stats = new Map<string, Promise<fs.Stats>>();
+  const exclude = /[\\/]info[\\/]exclude$/;
+  const readFile = ((path, options) => {
+    const read = () => io.promises.readFile(path, options);
+    return typeof path === "string" &&
+      options === "utf8" &&
+      (basename(path) === ".gitignore" || exclude.test(path))
+      ? shareRead(reads, path, read)
+      : read();
+  }) as typeof fs.promises.readFile;
+  const stat = ((path, options) => {
+    const read = () => io.promises.stat(path, options);
+    return typeof path === "string" && options === undefined && exclude.test(path)
+      ? shareRead(stats, path, () => io.promises.stat(path))
+      : read();
+  }) as typeof fs.promises.stat;
+  const lstat = (async (...args: Parameters<typeof fs.promises.lstat>) => {
+    const value = await io.promises.lstat(...args);
+    if (typeof args[0] === "string" && !value.isDirectory()) sizes?.set(resolve(args[0]), Number(value.size));
+    return value;
+  }) as typeof fs.promises.lstat;
+  return { ...io, promises: { ...io.promises, readFile, stat, ...(sizes ? { lstat } : {}) } };
+}
+
 function snapshotFile(ws: Workspace, file: string): boolean {
   if (isUserProfile(file)) return false;
   return (!ws.isICloud || !placeholderOriginal(file)) && !ws.conflictCopy(file) && !ws.isUnavailable(file);
@@ -560,11 +596,12 @@ async function saveSnapshot(
       ? [...changedFiles.keys(), "OVERVIEW.md"]
       : undefined;
   const statusFs = historyFs(ws, changedFiles, rename?.source === dir ? rename : undefined);
+  const sizes = !head && !rename ? new Map<string, number>() : undefined;
   const matrix =
     (filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
     (await git.statusMatrix({
       cache,
-      fs: statusFs,
+      fs: sizes ? firstSnapshotFs(statusFs, sizes) : statusFs,
       ...(renameChanges && knownPaths
         ? { filepaths: [...new Set([...renameChanges, ...changedFiles.keys(), "OVERVIEW.md"])] }
         : {}),
@@ -608,9 +645,29 @@ async function saveSnapshot(
     return null;
   }
   if (removals.length) await git.remove({ fs, dir, gitdir: historyDirectory(ws), filepath: removals, cache });
-  // git.add 支持多路径，但会并行打开该数组里的文件；小批限制文件句柄，同时避免逐文件重写全索引。
-  for (let i = 0; i < additions.length; i += 32)
-    await git.add({ fs: io, dir, gitdir: historyDirectory(ws), filepath: additions.slice(i, i + 32), cache });
+  // Each add rewrites the complete index. A fresh index can group more small files,
+  // while large attachments keep their own batch and open file counts stay bounded.
+  const stageFs = sizes ? firstSnapshotFs(io) : io;
+  const maxFiles = sizes ? 128 : 32;
+  const maxBytes = 8 * 1024 * 1024;
+  for (let start = 0; start < additions.length; ) {
+    let end = start;
+    let bytes = 0;
+    while (end < additions.length && end - start < maxFiles) {
+      const size = sizes ? (sizes.get(resolve(dir, additions[end] as string)) ?? maxBytes) : 0;
+      if (end > start && bytes + size > maxBytes) break;
+      bytes += size;
+      end++;
+    }
+    await git.add({
+      fs: stageFs,
+      dir,
+      gitdir: historyDirectory(ws),
+      filepath: additions.slice(start, end),
+      cache,
+    });
+    start = end;
+  }
   const timestamp = Math.floor(now.getTime() / 1000);
   const oid = await git.commit({
     cache,
