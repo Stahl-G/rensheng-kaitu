@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import git, { type TreeEntry } from "isomorphic-git";
@@ -151,8 +152,17 @@ async function headOid(ws: Workspace, io = fs): Promise<string | null> {
 const invalidated = new WeakMap<Workspace, Map<string, symbol>>();
 const savedRoots = new WeakMap<Workspace, { root: string; oid: string | null }>();
 
+const writeScope = new AsyncLocalStorage<{ ws: Workspace; files: Set<string> }>();
+
+/** For an immediate CLI operation whose writer calls snapshot internally. Start after opening the workspace. */
+export function withSnapshotWrites<T>(ws: Workspace, operation: () => T): T {
+  return writeScope.run({ ws, files: new Set() }, operation);
+}
+
 /** 文件事件比 Git 索引的整秒 stat 更精确；只让这些路径重新读取内容。 */
 export function invalidateHistoryFile(ws: Workspace, file: string): void {
+  const scope = writeScope.getStore();
+  if (scope?.ws === ws) scope.files.add(file);
   const files = invalidated.get(ws) ?? new Map<string, symbol>();
   files.set(file, Symbol());
   invalidated.set(ws, files);
@@ -330,7 +340,13 @@ export async function snapshot(
   now = new Date(),
   options: Pick<SnapshotOptions, "writtenFiles"> = {},
 ): Promise<string | null> {
-  return scheduleSnapshot(ws, message, now, options);
+  const scope = writeScope.getStore();
+  return scheduleSnapshot(
+    ws,
+    message,
+    now,
+    !options.writtenFiles && scope?.ws === ws ? { writtenFiles: [...scope.files] } : options,
+  );
 }
 
 async function scheduleSnapshot(

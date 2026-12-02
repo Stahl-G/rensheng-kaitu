@@ -2,7 +2,7 @@ import fs, { cpSync, existsSync, readFileSync, renameSync, writeFileSync } from 
 import { join, relative, resolve } from "node:path";
 import git from "isomorphic-git";
 import { describe, expect, it, vi } from "vitest";
-import { pendingWorkspaceFiles } from "../src/history.js";
+import { pendingWorkspaceFiles, withSnapshotWrites } from "../src/history.js";
 import {
   Workspace,
   addRecord,
@@ -328,8 +328,10 @@ it("新进程只提交这次写入的文件，别处的工作树和暂存区改�
   writeFileSync(ws.resolve(staged), "别处暂存\n");
   const repo = { fs, dir: ws.root, gitdir: historyDirectory(ws) };
   await git.add({ ...repo, filepath: staged });
-  ws.writeText(owned, "本次写入\n");
-  const oid = await snapshot(ws, "本次写入", undefined, { writtenFiles: [owned] });
+  const oid = await withSnapshotWrites(ws, async () => {
+    ws.writeText(owned, "本次写入\n");
+    return snapshot(ws, "本次写入");
+  });
   const files = await git.listFiles({ ...repo, ref: oid as string });
   expect(files).toContain(owned);
   expect(files).not.toContain(staged);
