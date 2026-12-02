@@ -58,7 +58,8 @@ export function StorageChoice({
     const folder = key ? storage.suggested?.[key] : null;
     return folder ? `${folder}/kaitu-ai-memory` : "";
   };
-  const otherFolders = (storage.existing ?? []).filter(
+  const existingFolders = storage.existing ?? [];
+  const otherFolders = existingFolders.filter(
     (existing) => !PROVIDERS.some((item) => item.key && samePath(cloud(item.id), existing)),
   );
   const suggestion = (id: Choice) => {
@@ -156,19 +157,26 @@ export function StorageChoice({
           );
         })}
       </fieldset>
-      {provider === "folder" && workspaceBackup && otherFolders.length > 1 && (
+      {provider !== "local" && provider !== "github" && workspaceBackup && existingFolders.length > 1 && (
         <label>
           {t(
             "多个同步文件夹里已有开图资料。选择要打开的文件夹。",
             "Several synced folders contain notes. Choose one to open.",
           )}
           <select
-            value={otherFolders.includes(path) ? path : ""}
+            value={existingFolders.includes(path) ? path : ""}
             disabled={busy}
-            onChange={(event) => setPath(event.target.value)}
+            onChange={(event) => {
+              const selected = event.target.value;
+              setPath(selected);
+              if (selected) {
+                const choice = PROVIDERS.find((item) => item.key && samePath(cloud(item.id), selected));
+                setProvider(choice?.id ?? "folder");
+              }
+            }}
           >
             <option value="">{t("选择文件夹…", "Choose folder…")}</option>
-            {otherFolders.map((folder) => (
+            {existingFolders.map((folder) => (
               <option key={folder} value={folder}>
                 {folder}
               </option>
