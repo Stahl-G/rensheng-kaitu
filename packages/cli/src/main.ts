@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { enableCompileCache } from "node:module";
 import { parseArgs } from "node:util";
 
 const options = {
@@ -80,6 +81,7 @@ async function start(argv: string[]): Promise<number> {
     if (cmd === "init") console.error("正在准备开图工作区…");
     if (cmd === "ui") console.error("正在启动开图工作台…");
   }
+  enableCompileCache();
   const { run } = await import("./commands.js");
   return run(cmd, args, values);
 }
