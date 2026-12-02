@@ -25,12 +25,7 @@ export function conflictOriginal(root: string, file: string): string | undefined
 }
 
 function fileStat(path: string) {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return;
-  }
+  return lstatSync(path, { throwIfNoEntry: false });
 }
 
 export function cloudPlaceholder(root: string, file: string): boolean {
@@ -62,7 +57,10 @@ export function requestICloudDownload(inputPath: string): void {
 }
 
 export function isEvictedICloudFile(path: string): boolean {
-  const stat = fileStat(path);
+  return checkEvicted(path, fileStat(path));
+}
+
+function checkEvicted(path: string, stat: ReturnType<typeof fileStat>): boolean {
   const evicted =
     !!(stat?.isFile() && stat.size > 0 && !isWindows && stat.blocks === 0) ||
     cloudPlaceholder(dirname(path), basename(path));
@@ -96,11 +94,12 @@ export function syncInventory(root: string, prefix = "", icloud = false) {
       conflicts.push(file);
       return;
     }
-    if (icloud && isEvictedICloudFile(join(root, file))) {
+    const path = join(root, file);
+    const stat = fileStat(path);
+    if (icloud && checkEvicted(path, stat)) {
       unavailable.push(file);
       return;
     }
-    const stat = fileStat(join(root, file));
     if (!stat || stat.isSymbolicLink()) return;
     if (!stat.isDirectory()) {
       if (stat.isFile()) files.push(file);
