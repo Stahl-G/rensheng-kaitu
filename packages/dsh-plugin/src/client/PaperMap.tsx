@@ -160,18 +160,10 @@ export function PaperMap({
       m: LibreMap,
       snapshot: Pick<
         typeof latest.current,
-        | "mode"
-        | "data"
-        | "cities"
-        | "cityNames"
-        | "previous"
-        | "t"
-        | "showRoutes"
-        | "selected"
-        | "showAllPlaces"
+        "mode" | "data" | "cities" | "cityNames" | "previous" | "t" | "showRoutes" | "showAllPlaces"
       > = latest.current,
     ) => {
-      const { mode, data, cities, cityNames, previous, t, showRoutes, selected, showAllPlaces } = snapshot;
+      const { mode, data, cities, cityNames, previous, t, showRoutes, showAllPlaces } = snapshot;
       const nameOf = (place: Place) => t(cityNames[String(place.geonameid)] ?? place.name, place.name);
       if (!m.getSource("footprint-cities")) return;
       const places = showAllPlaces
@@ -190,6 +182,7 @@ export function PaperMap({
           for (const date of [e.start, e.end]) if (date && /^\d{4}/.test(date)) years.add(date.slice(0, 4));
           yearsByCity.set(key, years);
         }
+      const lived = new Set(data.lived.map(cityKey));
       (m.getSource("footprint-cities") as GeoJSONSource).setData({
         type: "FeatureCollection",
         features: places.filter(coordinate).map((p) => ({
@@ -198,7 +191,7 @@ export function PaperMap({
             id: cityKey(p),
             name: nameOf(p),
             years: [...(yearsByCity.get(cityKey(p)) ?? [])].sort().join(" · "),
-            lived: data.lived.some((l) => cityKey(l) === cityKey(p)),
+            lived: lived.has(cityKey(p)),
           },
           geometry: { type: "Point", coordinates: [p.lng, p.lat] },
         })),
@@ -215,7 +208,6 @@ export function PaperMap({
             )
           : [],
       });
-      m.setFilter("footprint-selected", ["==", ["get", "id"], selected ?? ""]);
       if (coordinate(data.me)) meMarker.current?.setLngLat([data.me.lng, data.me.lat]).addTo(m);
       else meMarker.current?.remove();
       const meLabel = meMarker.current?.getElement().querySelector("span");
@@ -655,7 +647,7 @@ export function PaperMap({
     if (map.current && ready && cameraKey) camera();
   }, [cameraKey, ready, camera]);
   useEffect(() => {
-    if (map.current && ready)
+    if (map.current)
       update(map.current, {
         mode,
         data,
@@ -663,11 +655,15 @@ export function PaperMap({
         cityNames,
         previous,
         t,
-        selected,
         showRoutes,
         showAllPlaces,
       });
-  }, [mode, data, cities, cityNames, previous, t, selected, showRoutes, showAllPlaces, ready, update]);
+  }, [mode, data, cities, cityNames, previous, t, showRoutes, showAllPlaces, update]);
+  useEffect(() => {
+    const m = map.current;
+    if (m?.getLayer("footprint-selected"))
+      m.setFilter("footprint-selected", ["==", ["get", "id"], selected ?? ""]);
+  }, [selected]);
   const empty =
     mode === "now" ? !data.me : mode === "history" ? !data.history.length : !data.possible.length || !data.me;
   return (
