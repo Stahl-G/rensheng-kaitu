@@ -17,7 +17,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @kaitu/core build
+      - run: pnpm --filter '@kaitu/core...' build
       - name: Measure baseline on synthetic books and repository
         shell: bash
         run: |
