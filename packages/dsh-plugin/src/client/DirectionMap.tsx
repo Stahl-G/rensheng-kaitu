@@ -1,6 +1,7 @@
-import type { DirectionMapState, DirectionQuote } from "@kaitu/core";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { DirectionMapState, DirectionQuote, PlanGoal } from "@kaitu/core";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import css from "./DirectionMap.module.css";
+import { type GoalPlanActions, useGoalPlanning } from "./Plans.js";
 import { ReadWarnings } from "./ReadWarnings.js";
 import { type Locale, useLocale, useT } from "./i18n.js";
 import { plainStamp } from "./next-presentation.js";
@@ -21,7 +22,11 @@ export function DirectionMap({
   openProject,
   openGoal,
   openDirection,
+  planGoals,
+  planActions,
 }: {
+  planGoals?: PlanGoal[];
+  planActions: GoalPlanActions;
   load: (locale: Locale) => Promise<DirectionMapState>;
   generate: (locale: Locale) => Promise<DirectionMapState>;
   dismiss: (goal: string, project: string) => Promise<DirectionMapState>;
@@ -32,14 +37,19 @@ export function DirectionMap({
 }) {
   const t = useT();
   const locale = useLocale();
+  const { feedback, renderGoal } = useGoalPlanning(planActions, "map");
   const [state, setState] = useState<DirectionMapState | null>(null);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const board = useRef<HTMLDivElement>(null);
   const [paths, setPaths] = useState<{ d: string; tone: string; dashed: boolean }[]>([]);
   const refresh = useCallback(() => {
     void load(locale)
-      .then(setState)
-      .catch(() => {});
+      .then((next) => {
+        setState(next);
+        setLoadError("");
+      })
+      .catch((error) => setLoadError(error instanceof Error ? error.message : String(error)));
   }, [load, locale]);
   useEffect(() => refresh(), [refresh]);
   // 正在看时读本机缓存，看完就停。
@@ -59,7 +69,13 @@ export function DirectionMap({
   const map = state?.map;
   const input = state?.input;
   const links = map?.links ?? [];
-  const goals = input?.goals ?? [];
+  // The overview supplies live results and next steps, including older goals without a status.
+  const goals = useMemo(() => {
+    const facts = new Map(input?.goals.map((goal) => [goal.id, goal]));
+    return planGoals
+      ? planGoals.map((plan) => ({ id: plan.id, title: plan.title, why: facts.get(plan.id)?.why, plan }))
+      : (input?.goals.map((goal) => ({ ...goal, plan: undefined })) ?? []);
+  }, [input, planGoals]);
   const toneOf = (goal: string): string =>
     tones[
       Math.max(
@@ -105,13 +121,14 @@ export function DirectionMap({
     draw();
     const observer = new ResizeObserver(draw);
     observer.observe(root);
+    for (const card of Array.from(root.querySelectorAll("[data-node]"))) observer.observe(card);
     return () => observer.disconnect();
-  }, [map, input, state?.next]);
+  }, [map, input, state?.next, goals]);
 
   const projects = input?.projects ?? [];
   // 还没有目标和项目时没有可看的，不放「让开图看一看」。
-  if (!state || (!goals.length && !projects.length)) return null;
-  const header = (
+  if (!goals.length && !projects.length && !loadError) return null;
+  const header = state && (
     <div className={css.lens}>
       <span>
         <b>{t("开图的看法", "Kaitu's view")}</b>
@@ -130,7 +147,7 @@ export function DirectionMap({
       </button>
     </div>
   );
-  const failure = error || state.error;
+  const failure = error || state?.error;
   const title = (slug: string) => projects.find((p) => p.slug === slug)?.title ?? slug;
   const last = (slug: string) => projects.find((p) => p.slug === slug)?.logs[0];
   // 依据写明出自哪里：哪个目标、哪个项目的哪天日志或下一步。
@@ -158,9 +175,18 @@ export function DirectionMap({
   };
   return (
     <section className={css.map} aria-label={t("我在推进什么", "What I'm moving forward")}>
+      {feedback}
       {header}
+      {loadError && (
+        <p className={css.error} role="alert">
+          {loadError}{" "}
+          <button type="button" className={css.link} onClick={refresh}>
+            {t("重试", "Retry")}
+          </button>
+        </p>
+      )}
       <ReadWarnings warnings={input?.warnings} />
-      {state.stale && (
+      {state?.stale && (
         <output className={css.stale}>
           {t(
             "这之后你的目标或项目有变化：卡片已按现在的资料画，对不上的看法已撤下。想更新就点「重新看一遍」。",
@@ -210,6 +236,7 @@ export function DirectionMap({
                   <strong>{goal.title}</strong>
                 )}
                 {goal.why && <p>{goal.why}</p>}
+                {goal.plan && renderGoal(goal.plan)}
               </div>
             ))}
             {!!input?.directions.length && (
@@ -234,6 +261,7 @@ export function DirectionMap({
           </div>
           <div className={css.col}>
             <h3>{t("正在做", "Working on")}</h3>
+            {!state && !loadError && <output>{t("正在读取项目…", "Loading projects…")}</output>}
             {projects.map((project) => {
               const recent = last(project.slug);
               const own = links.filter((link) => link.project === project.slug);
@@ -274,7 +302,7 @@ export function DirectionMap({
           </div>
           <div className={css.col}>
             <h3>{t("下一步", "Next")}</h3>
-            {state.next.map((step) => (
+            {state?.next.map((step) => (
               <div
                 key={step.project}
                 data-node={`next:${step.project}`}

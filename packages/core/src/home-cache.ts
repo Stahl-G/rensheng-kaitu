@@ -2,7 +2,10 @@ import { type FSWatcher, existsSync, watch } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { KaituError } from "./errors.js";
+import { historyNeedsRetry } from "./history.js";
 import type { HomeData, HomeSources } from "./home.js";
+import { readOverviewPage } from "./overview-page.js";
 import { publishOverview } from "./overview.js";
 import { ProjectionChecks, projectionDay, projectionUnchanged, readProjection } from "./projection-cache.js";
 import type { Workspace, WorkspaceWrite } from "./workspace.js";
@@ -75,7 +78,7 @@ export function createHomeCache(
         const watcher = watch(directory, { recursive: true }, (_event, file) => {
           if (
             file &&
-            /^(?:phone(?:[/\\]|$)|OVERVIEW\.md$|USER\.md$)|(?:^|[/\\])(?:index\.sqlite[^/\\]*|cache|secrets\.json|result-draft\.json|\.git)(?:[/\\]|$)|\.tmp$/.test(
+            /^(?:phone(?:[/\\]|$)|OVERVIEW\.md$)|(?:^|[/\\])(?:index\.sqlite[^/\\]*|cache|secrets\.json|result-draft\.json|\.git)(?:[/\\]|$)|\.tmp$/.test(
               String(file),
             )
           )
@@ -91,7 +94,19 @@ export function createHomeCache(
     }
   }
   observe();
+  let queryId = 0;
+  const overviewQueries = new Map<
+    number,
+    {
+      root: string;
+      done: (text: string) => void;
+      fail: (error: Error) => void;
+    }
+  >();
   function retire(active: Worker) {
+    for (const query of overviewQueries.values())
+      query.fail(new KaituError("工作区已切换，重新读取总览", "CONFLICT"));
+    overviewQueries.clear();
     retiring = Promise.all([retiring, active.terminate()]);
   }
   function failed(active: Worker, error: string) {
@@ -143,6 +158,17 @@ export function createHomeCache(
       const active = worker;
       active.on("message", (message) => {
         if (worker !== active || closed || paused) return;
+        if (message.kind === "full-overview") {
+          const query = overviewQueries.get(message.id);
+          if (!query) return;
+          overviewQueries.delete(message.id);
+          if (ws.root !== query.root || message.root !== query.root)
+            query.fail(new KaituError("工作区已切换，重新读取总览", "CONFLICT"));
+          else if (message.error)
+            query.fail(message.code ? new KaituError(message.error, message.code) : new Error(message.error));
+          else query.done(message.text);
+          return;
+        }
         if (message.summary || message.summaryError) {
           if (message.summaryOnly && summaryOnly && pending === message.generation) {
             clearTimeout(deadline);
@@ -214,7 +240,7 @@ export function createHomeCache(
     clearTimeout(timer);
     timer = setTimeout(rebuild, 100);
   }
-  if (!cached) timer = setTimeout(rebuild, 0);
+  if (cached?.value.data?.portrait?.root !== ws.root) timer = setTimeout(rebuild, 0);
   const check = setInterval(() => {
     if (paused || closed || pending !== null) return;
     try {
@@ -245,6 +271,29 @@ export function createHomeCache(
   }
   return {
     startupChecks: cached ? startupChecks : undefined,
+    // A full overview reads every note. Use the existing worker when available so a
+    // Footprints request isn't queued behind that unrelated scan. Never persist the result.
+    async readFullOverview(): Promise<string> {
+      if (closed || paused) throw new KaituError("工作区正在切换", "CONFLICT");
+      if (!worker || root !== ws.root || ws.isICloud || historyNeedsRetry(ws)) {
+        const at = ws.root;
+        const body = JSON.stringify(await readOverviewPage(ws));
+        if (at !== ws.root || paused || closed)
+          throw new KaituError("工作区已切换，重新读取总览", "CONFLICT");
+        return body;
+      }
+      const id = ++queryId;
+      const active = worker;
+      return new Promise((done, fail) => {
+        overviewQueries.set(id, { root: ws.root, done, fail });
+        try {
+          active.postMessage({ kind: "full-overview", root: ws.root, id });
+        } catch (error) {
+          overviewQueries.delete(id);
+          fail(error);
+        }
+      });
+    },
     read,
     readSerialized: () => {
       read();

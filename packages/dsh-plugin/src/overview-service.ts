@@ -103,6 +103,7 @@ import {
   organizerStatus,
   pasteDirections,
   pasteOnboardingMatter,
+  prepareNoteIndex,
   previewExperienceBatch,
   previewOnboardingImport,
   previewOnboardingMemory,
@@ -129,6 +130,7 @@ import {
   readOnboardingMatter,
   readOverviewPage,
   readPhoto,
+  readPlanningGoals,
   readProjectArchitecture,
   readProjectPage,
   readProjectsPage,
@@ -371,6 +373,13 @@ export class KaituOverviewService extends TypertRemoteService {
     return this.files.find(query);
   }
 
+  @Remote("openLifePortrait")
+  async openLifePortrait(root: string, file: string): Promise<{ opened: boolean }> {
+    const result = await this.files.openPortrait(root, file);
+    if (!result.opened) this.homeCache?.invalidate();
+    return result;
+  }
+
   @Remote("openWorkspacePath")
   async openWorkspacePath(path: string, action: "open" | "reveal"): Promise<{ opened: boolean }> {
     return this.files.open(path, action);
@@ -536,7 +545,13 @@ export class KaituOverviewService extends TypertRemoteService {
 
   @Remote("library")
   async library(query?: LibraryQuery): Promise<LibraryData> {
-    return readLibrary(this.workspace, query);
+    const result = readLibrary(this.workspace, query);
+    if (!query?.section && !this.disposed) {
+      // No indexing on app launch or unrelated sections. A real search joins the same
+      // operation; if the optional warm-up fails it retries/reports through the normal path.
+      void prepareNoteIndex(this.workspace).catch(() => {});
+    }
+    return result;
   }
 
   @Remote("libraryDocument")
@@ -1029,6 +1044,11 @@ export class KaituOverviewService extends TypertRemoteService {
   @Remote("doing")
   async doing(): Promise<DoingData> {
     return readDoing(this.workspace);
+  }
+
+  @Remote("planningGoals")
+  async planningGoals(): Promise<{ root: string; goals: import("@kaitu/core").PlanGoal[] }> {
+    return readPlanningGoals(this.workspace);
   }
 
   /** 返回当前工作区的计划、历史、项目与带记录覆盖信息的指标。 */

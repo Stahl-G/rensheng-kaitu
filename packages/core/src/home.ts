@@ -1,7 +1,10 @@
+import { latestPortrait } from "./life-portrait.js";
 import { readOverviewPage } from "./overview-page.js";
+import { type PlanContext, planContext } from "./plans.js";
 import { readProjectsPage } from "./project-page.js";
 
 import type { ResultRow } from "./results.js";
+import type { Task } from "./tasks.js";
 import { localDate } from "./time.js";
 import { type NextItem, type WorkbenchData, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
@@ -23,6 +26,7 @@ type Projects = ReturnType<typeof readProjectsPage>;
 type LearningStatus = WorkbenchData["statuses"][number];
 
 export interface HomeSources {
+  portrait?: ReturnType<typeof latestPortrait>;
   overview: Overview;
   projects: Projects;
   statuses: readonly LearningStatus[];
@@ -38,6 +42,7 @@ export async function readHomeSources(ws: Workspace, now = new Date()): Promise<
   const overview = await readOverviewPage(ws, now, data, false);
   return {
     overview,
+    portrait: latestPortrait(ws.root),
     projects: readProjectsPage(ws, { now, loaded: data, partial: true }),
     statuses: data.statuses,
     records: data.records,
@@ -75,6 +80,7 @@ export interface HomeTrace {
   sourceFiles: string[];
 }
 export interface HomeData {
+  portrait?: HomeSources["portrait"];
   today: string;
   /** Unknown until provenance identifies an actual user action, not merely the writer. */
   lastAuthored: string | null;
@@ -82,7 +88,7 @@ export interface HomeData {
   traces: HomeTrace[];
   results?: (ResultRow & { at: string; date: string })[];
   resultActivityDays?: number;
-  steps?: (NonNullable<HomeThread["next"]> & { key: string; parent: string })[];
+  steps?: (NonNullable<HomeThread["next"]> & { key: string; parent: string; context?: PlanContext })[];
   pending: { id: string; title: string; rev: number }[];
   /** No inferred mappings: a later atlas projection must prove matching source and permissions. */
   atlas: null;
@@ -305,6 +311,7 @@ export function readHome(input: HomeSources): HomeData {
           due: typeof item.due === "string" ? item.due : null,
           priority: "normal",
           parent: threads.find((thread) => thread.next?.id === item.id)?.title ?? "",
+          context: planContext(item as Task),
           precondition: { kind: "task" as const, expectedRev: item.rev ?? 1 },
         })),
     ]
@@ -329,6 +336,7 @@ export function readHome(input: HomeSources): HomeData {
     threads,
     traces: recentTraces.slice(0, 3),
     pending: overview.proposedTasks.slice(0, 2).map(({ id, title, rev }) => ({ id, title, rev })),
+    portrait: input.portrait,
     atlas: null,
   };
 }

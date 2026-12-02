@@ -18,7 +18,7 @@ const route = new URLSearchParams(window.location.hash.slice(1));
 const initialChatDraft = route.get("kaitu-chat-draft") ?? "";
 if (initialChatDraft)
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
-let workspace = "";
+
 const props: OverviewPageProps = {
   speech: (action, locale) => call("speech", action, locale),
   initialChatDraft,
@@ -76,9 +76,12 @@ const props: OverviewPageProps = {
     newConversation,
     autoSubmit,
     onOrganize,
+    context,
   ) => (
     <AskPage
-      workspace={workspace}
+      key={context?.workspace}
+      workspace={context?.workspace ?? ""}
+      portraitDraft={context?.portrait}
       active={active}
       autoSubmit={autoSubmit}
       onOrganize={onOrganize}
@@ -93,18 +96,16 @@ const props: OverviewPageProps = {
     />
   ),
   subscribe: createEventSubscription("/api/events"),
-  load: async () => {
-    const data = await call<Awaited<ReturnType<OverviewPageProps["load"]>>>("overview");
-    workspace = data.root;
-    return data;
-  },
+  load: () => call("overview"),
   loadSettings: () => call("settings"),
   selectPhoneConsumer: (deviceId) => call("selectPhoneConsumer", deviceId),
   organizerSeen: () => call("organizerSeen"),
   workspaceBackup: (operation, input = {}) => call("workspaceBackup", operation, input),
   desktopUpdate: (action) => call("desktopUpdate", action),
   privacyNotice: () => call("privacyNotice"),
-  plugins: (action, input) => call("plugins", action, input),
+  plugins: document.documentElement.hasAttribute("data-plugins")
+    ? (action, input) => call("plugins", action, input)
+    : undefined,
   configureAutomation: (tasks, times) => call("configureAutomation", tasks, times),
   exportWorkspace: () => call("exportWorkspace"),
   restoreVersion: (oid) => call("restoreVersion", oid),
@@ -160,10 +161,12 @@ const props: OverviewPageProps = {
   loadLifeAtlasProgress: () => call("lifeAtlasProgress"),
   generateLifeAtlas: (input) => call("lifeAtlasGenerate", input),
   changeLifeAtlas: (id, action) => call("lifeAtlasChange", id, action),
+  loadPlanningGoals: () => call("planningGoals"),
   loadDirectionMap: (locale) => call("directionMap", locale),
   generateDirectionMap: (locale) => call("directionMapGenerate", locale),
   dismissDirectionLink: (goal, project) => call("directionMapDismiss", goal, project),
   loadHome: () => call("home"),
+  openLifePortrait: (root, file) => call("openLifePortrait", root, file),
   // 服务端签名和插件一样收发 JSON 字符串。
   resultDraft: async (root, value, expected) =>
     JSON.parse(await call<string>("resultDraft", root, JSON.stringify(value), JSON.stringify(expected))),

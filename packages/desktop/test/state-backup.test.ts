@@ -17,6 +17,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import {
+  assertHostsStopped,
   assertScheduleCompatible,
   backupStateRoot,
   prepareDshState,
@@ -28,6 +29,15 @@ const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+const source = fileURLToPath(new URL("..", import.meta.url));
+function copyGuard(resources: string) {
+  cpSync(join(source, "state-backup.mjs"), join(resources, "kaitu-state-backup.mjs"));
+  if (process.platform === "win32") {
+    mkdirSync(join(resources, "native"), { recursive: true });
+    cpSync(join(source, "native/process-snapshot.exe"), join(resources, "native/process-snapshot.exe"));
+  }
+}
+
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "kaitu-dsh-backup-"));
   roots.push(root);
@@ -51,6 +61,32 @@ function fixture() {
     writeFileSync(join(state, path), contents);
   }
   return { root, state };
+}
+
+if (process.platform === "win32") {
+  it("blocks an independent Windows host, exempts the progress process, and notices when it exits", async () => {
+    const { root } = fixture();
+    const exe = join(root, "DeepSeek Harness.exe");
+    cpSync(join(process.env.SystemRoot as string, "System32/cmd.exe"), exe);
+    // Holding stdin open keeps this synthetic host alive; never touch a user's application.
+    const child = spawn(exe, ["/d", "/q"], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+    const exit = new Promise<void>((res, rej) => {
+      child.once("error", rej);
+      child.once("exit", () => res());
+    });
+    try {
+      await new Promise<void>((res, rej) => {
+        child.once("spawn", res);
+        child.once("error", rej);
+      });
+      expect(() => assertHostsStopped()).toThrow(/Quit other Kaitu/);
+      expect(() => assertHostsStopped(child.pid)).not.toThrow();
+    } finally {
+      child.stdin.end("exit\r\n");
+      await exit;
+    }
+    expect(() => assertHostsStopped()).not.toThrow();
+  });
 }
 
 it("backs up the complete old state once, before writes, and restores into a verified fresh directory", () => {
@@ -109,10 +145,9 @@ it("a backup write failure prevents native initialization and direct Electron ho
   const resources = join(root, "Resources");
   mkdirSync(join(resources, "kaitu/dist"), { recursive: true });
   mkdirSync(join(resources, "app/lib"), { recursive: true });
-  const source = fileURLToPath(new URL("..", import.meta.url));
+  copyGuard(resources);
   for (const [from, to] of [
     ["payload-loader.mjs", "kaitu-loader.mjs"],
-    ["state-backup.mjs", "kaitu-state-backup.mjs"],
     ["backup-progress.mjs", "kaitu-backup-progress.mjs"],
     ["bootstrap.mjs", "app/bootstrap.mjs"],
     ["environment.mjs", "app/kaitu-environment.mjs"],
@@ -244,8 +279,7 @@ it("a failed progress observer stops preflight and releases its lock for a safe 
 
 it("requires a ready progress window before backup and cleans up on no-progress or failed startup", async () => {
   const { root, state } = fixture();
-  const source = fileURLToPath(new URL("..", import.meta.url));
-  cpSync(join(source, "state-backup.mjs"), join(root, "kaitu-state-backup.mjs"));
+  copyGuard(root);
   cpSync(join(source, "backup-progress.mjs"), join(root, "backup-progress.mjs"));
   const { prepareWithProgress } = await import(join(root, "backup-progress.mjs"));
   type Progress = { phase?: string; done?: boolean };
@@ -283,8 +317,7 @@ it("requires a ready progress window before backup and cleans up on no-progress 
 
 it("bounds cleanup even when the progress process ignores both termination signals", async () => {
   const { root, state } = fixture();
-  const source = fileURLToPath(new URL("..", import.meta.url));
-  cpSync(join(source, "state-backup.mjs"), join(root, "kaitu-state-backup.mjs"));
+  copyGuard(root);
   cpSync(join(source, "backup-progress.mjs"), join(root, "backup-progress.mjs"));
   const { prepareWithProgress } = await import(join(root, "backup-progress.mjs"));
   const signals: string[] = [];
@@ -321,8 +354,7 @@ it("bounds cleanup even when the progress process ignores both termination signa
 
 it("observes parent disconnection while the progress page is still loading", async () => {
   const { root } = fixture();
-  const source = fileURLToPath(new URL("..", import.meta.url));
-  cpSync(join(source, "state-backup.mjs"), join(root, "kaitu-state-backup.mjs"));
+  copyGuard(root);
   cpSync(join(source, "backup-progress.mjs"), join(root, "backup-progress.mjs"));
   const { showBackupProgress } = await import(join(root, "backup-progress.mjs"));
   const exits: number[] = [];
@@ -367,8 +399,7 @@ it("observes parent disconnection while the progress page is still loading", asy
 
 it("does not treat kill errors as exit after a successful backup", async () => {
   const { root, state } = fixture();
-  const source = fileURLToPath(new URL("..", import.meta.url));
-  cpSync(join(source, "state-backup.mjs"), join(root, "kaitu-state-backup.mjs"));
+  copyGuard(root);
   cpSync(join(source, "backup-progress.mjs"), join(root, "backup-progress.mjs"));
   const { prepareWithProgress } = await import(join(root, "backup-progress.mjs"));
   const signals: string[] = [];
@@ -405,8 +436,7 @@ it("does not treat kill errors as exit after a successful backup", async () => {
 
 it("cleans a failed spawn without waiting for an exit event that cannot occur", async () => {
   const { root, state } = fixture();
-  const source = fileURLToPath(new URL("..", import.meta.url));
-  cpSync(join(source, "state-backup.mjs"), join(root, "kaitu-state-backup.mjs"));
+  copyGuard(root);
   cpSync(join(source, "backup-progress.mjs"), join(root, "backup-progress.mjs"));
   const { prepareWithProgress } = await import(join(root, "backup-progress.mjs"));
   let profile = "";
