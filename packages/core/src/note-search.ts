@@ -56,10 +56,11 @@ async function stopObserving(state?: IndexState): Promise<void> {
 }
 
 async function drainIndex(state?: IndexState, pending = state?.pending): Promise<void> {
-  const results = await Promise.allSettled([pending, stopObserving(state)]);
-  const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-  if (errors.length > 1) throw new AggregateError(errors, "Note index shutdown failed");
-  if (errors.length) throw errors[0];
+  try {
+    await pending;
+  } finally {
+    await stopObserving(state);
+  }
 }
 
 /** Stop the listener and drain an in-flight SQLite build before moving its directories. */
@@ -92,18 +93,26 @@ export function resumeNoteIndex(ws: Workspace): void {
 }
 
 function observe(ws: Workspace, state: IndexState) {
+  const nativeTreeWatch = process.platform === "win32";
   const listen = (dir?: string) => {
-    const watcher = watch(dir ? ws.resolve(dir) : ws.root, { recursive: !!dir }, (_event, name) => {
-      const file = name && String(name).replaceAll("\\", "/");
-      if (dir) {
-        if (file) invalidateNoteIndex(ws, `${dir}/${file}`);
-        else state.dirty = null;
-      } else if (!file || file === "learning" || file === "decisions") {
-        // A source directory may have been created or replaced. Rebind before scanning it.
-        state.renew = true;
-        state.dirty = null;
-      }
-    });
+    const watcher = watch(
+      dir ? ws.resolve(dir) : ws.root,
+      { recursive: nativeTreeWatch || !!dir },
+      (_event, name) => {
+        const file = name && String(name).replaceAll("\\", "/");
+        if (nativeTreeWatch) {
+          if (file) invalidateNoteIndex(ws, file);
+          else state.dirty = null;
+        } else if (dir) {
+          if (file) invalidateNoteIndex(ws, `${dir}/${file}`);
+          else state.dirty = null;
+        } else if (!file || file === "learning" || file === "decisions") {
+          // A source directory may have been created or replaced. Rebind before scanning it.
+          state.renew = true;
+          state.dirty = null;
+        }
+      },
+    );
     state.watchers.push(watcher);
     const closed = new Promise<void>((resolve) => {
       const stopped = () => {
@@ -126,8 +135,12 @@ function observe(ws: Workspace, state: IndexState) {
   };
   try {
     listen();
-    for (const dir of ["learning", "decisions"]) {
-      if (ws.exists(dir) && !ws.conflictCopy(dir)) listen(dir);
+    // On Windows a live handle below the root prevents renaming the workspace.
+    // One native recursive watch delivers the same source-relative events.
+    if (!nativeTreeWatch) {
+      for (const dir of ["learning", "decisions"]) {
+        if (ws.exists(dir) && !ws.conflictCopy(dir)) listen(dir);
+      }
     }
     state.renew = false;
   } catch {
@@ -141,7 +154,8 @@ function observe(ws: Workspace, state: IndexState) {
 
 async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
   if (state.renew) {
-    for (const watcher of state.watchers.splice(0)) watcher.close();
+    await stopObserving(state);
+    if (pauses.has(ws) || disposed.has(ws)) return;
     observe(ws, state);
   }
   const dirty = state.dirty;
