@@ -1,0 +1,56 @@
+name: W5 full-suite timings
+on:
+  push:
+    branches: [codex/1202b16-w5-windows-timeouts]
+    paths: ['.github/workflows/w5-timings.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        round: [1, 2, 3, 4, 5]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm --filter @kaitu/dsh-plugin build:testsite
+      - name: Full pnpm test with Vitest JSON
+        shell: bash
+        run: |
+          export HOME="$(node -p "require('node:path').join(process.env.RUNNER_TEMP,'w5-home')")"
+          export USERPROFILE="$HOME"
+          mkdir -p "$HOME"
+          pnpm test --reporter=json --outputFile=w5-vitest.json
+      - name: Preserve compact case timings in the job log
+        if: always()
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import {relative} from 'node:path';
+          import {gzipSync} from 'node:zlib';
+          const report=JSON.parse(readFileSync('w5-vitest.json','utf8'));
+          const cases=report.testResults.flatMap(s=>s.assertionResults.map(t=>[relative(process.cwd(),s.name).replaceAll('\\','/'),t.fullName,t.duration??null,t.status,t.failureMessages||[]]));
+          const summary=JSON.stringify({total:report.numTotalTests,failed:report.numFailedTests,cases});
+          const data=gzipSync(summary).toString('base64');
+          for(let pos=0;pos<data.length;pos+=3500) console.log('W5JSON '+data.slice(pos,pos+3500));
+          console.log('W5_COUNTS',cases.length,report.numFailedTests);
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: w5-${{ matrix.os }}-${{ matrix.round }}
+          path: w5-vitest.json
+          if-no-files-found: error
+          retention-days: 7
