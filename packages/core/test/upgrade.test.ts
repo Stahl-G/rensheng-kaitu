@@ -16,14 +16,27 @@ import {
 } from "../src/index.js";
 import { freshWorkspace } from "./helpers.js";
 
+const oldMeInstructions =
+  "profile.md 由用户维护，Agent 只在晚间复盘时刷新末尾的「Agent 摘要」一节。修改 goals.json 与 rules.md 必须先提出建议、等用户确认。月度现状报告写入 reports/YYYY-MM.md。";
+const oldExploreInstructions =
+  "地点经历通过 experience_add 或 kaitu_add_experience 提交，只给城市名和国家代码，坐标由城市表解析。计划用 planned，歧义交给用户核对。 方向与实验通过 exploration_read / exploration_write（DSH 加 kaitu_ 前缀）读写，保留预期版本。AI 新方向只作 suggested，采纳、暂停和归档由用户决定。记录行动完成与假设结论两件事，负面证据和历史不删除。 来源排除与批次撤销由用户在足迹的来源与导入中操作，Agent 可用 experience_imports 查询状态。经历提交结果的 excluded 表示来源被排除，不改名来源或定位符重试绕过。";
+
 it("旧模板升级补类型和模块、覆盖内置技能，保留用户内容，预览及重复升级不写入", async () => {
   const original = await freshWorkspace();
   try {
     const me = original.readJson<ModuleDef>("me/module.json");
+    const currentMeAgent = me.agent;
+    me.agent = { instructions: oldMeInstructions };
     me.name = "我的生活";
     const { task: _task, ...oldMeRecords } = me.records ?? {};
     me.records = oldMeRecords;
     original.writeJson("me/module.json", me);
+    const explore = original.readJson<ModuleDef>("explore/module.json");
+    const currentExploreAgent = explore.agent;
+    explore.agent = {
+      instructions: `${oldExploreInstructions} 尝试可选 direction_id 或 investment，也可都不挂。打卡用 create_checkin，记录是否按计划做到。`,
+    };
+    original.writeJson("explore/module.json", explore);
     const health = original.readJson<ModuleDef>("health/module.json");
     const {
       photo: _photo,
@@ -63,7 +76,9 @@ it("旧模板升级补类型和模块、覆盖内置技能，保留用户内容�
     expect(readWorkbench(ws).warnings.length).toBeGreaterThan(0);
     expect((await doctor(ws)).some((check) => !check.ok)).toBe(true);
     const preview = await upgradeWorkspace(ws, { dryRun: true });
-    expect(preview.changes.length).toBeGreaterThan(0);
+    expect(preview.changes).toEqual(expect.arrayContaining(["me/module.json", "explore/module.json"]));
+    expect(ws.readJson<ModuleDef>("explore/module.json").agent).toEqual(explore.agent);
+    expect(ws.readJson<ModuleDef>("me/module.json").agent).toEqual(me.agent);
     expect(workspaceFileStamps(ws)).toEqual(beforeStamps);
     expect(await history(ws)).toEqual(beforeHistory);
     expect(statSync(ws.resolve(".kaitu/config.json", { internal: true })).mtimeMs).toBe(configStamp);
@@ -72,6 +87,8 @@ it("旧模板升级补类型和模块、覆盖内置技能，保留用户内容�
     expect(upgraded.validation).toEqual([]);
     expect(upgraded.checks?.filter((check) => !check.ok)).toEqual([]);
     expect(await history(ws)).toHaveLength(beforeHistory.length + 1);
+    expect(ws.readJson<ModuleDef>("me/module.json").agent).toEqual(currentMeAgent);
+    expect(ws.readJson<ModuleDef>("explore/module.json").agent).toEqual(currentExploreAgent);
     expect(ws.readJson<ModuleDef>("me/module.json").name).toBe(me.name);
     // 资讯采集规则补进资讯文件夹，不只在隐藏的技能目录里。
     expect(ws.readText("feed/COLLECT.md")).toContain("# 资讯采集规则");
@@ -116,5 +133,25 @@ it("旧模板升级补类型和模块、覆盖内置技能，保留用户内容�
     expect(validateWorkspace(ws)).toEqual([]);
   } finally {
     rmSync(original.root, { recursive: true, force: true });
+  }
+});
+
+it("修复最早的足迹指令，保留用户改写的旧版我的模块指令", async () => {
+  const ws = await freshWorkspace();
+  try {
+    const explore = ws.readJson<ModuleDef>("explore/module.json");
+    const me = ws.readJson<ModuleDef>("me/module.json");
+    const customAgent = { instructions: `${oldMeInstructions} 我想在周末回顾。` };
+    ws.writeJson("explore/module.json", { ...explore, agent: { instructions: oldExploreInstructions } });
+    ws.writeJson("me/module.json", { ...me, agent: customAgent });
+    const config = ws.readJson<Record<string, unknown>>(".kaitu/config.json");
+    // main acf587a，修复前的生成器已把工作区标为此模板版本。
+    ws.writeJson(".kaitu/config.json", { ...config, template_version: "1eb24f8a7a05" }, { internal: true });
+    await upgradeWorkspace(ws);
+    expect(ws.readJson<ModuleDef>("explore/module.json").agent).toEqual(explore.agent);
+    expect(ws.readJson<ModuleDef>("me/module.json").agent).toEqual(customAgent);
+    expect((await upgradeWorkspace(ws)).changes).toEqual([]);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
   }
 });
