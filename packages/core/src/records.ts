@@ -304,6 +304,13 @@ export function readRecordRevisions(ws: Workspace, type: string, opts: ReadOptio
   return revisionFiles(ws, findRecordType(ws, type), opts.onError).flat();
 }
 
+// 记录月份由写入时的工作区时区决定；保留实际来源，供换时区后的页面引用。
+const sourceFiles = new WeakMap<StoredRecord, string>();
+
+export function storedRecordFile(record: StoredRecord): string | undefined {
+  return sourceFiles.get(record);
+}
+
 /** 一个数据文件里的全部行：文件没变时不再读取、解析和校验。行对象已冻结，可以共用。 */
 function fileRevisions(
   ws: Workspace,
@@ -319,6 +326,7 @@ function fileRevisions(
       try {
         const row = JSON.parse(raw) as StoredRecord;
         if (!schemas().builtin("record-base.schema.json")(row)) throw new Error("Invalid record");
+        sourceFiles.set(row, file);
         rows.push(row);
       } catch {
         errors.push(`${file}:${i + 1}`);

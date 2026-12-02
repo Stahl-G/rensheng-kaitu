@@ -9,7 +9,7 @@ import { findRecordType, recordFileFor } from "./modules.js";
 import { organizerStatus } from "./organizer.js";
 import { latestDaily } from "./overview.js";
 import { readPlans } from "./plans.js";
-import type { StoredRecord } from "./records.js";
+import { type StoredRecord, storedRecordFile } from "./records.js";
 import { collectResults, resultActivityDays } from "./results.js";
 import { dailyRecordTotals, summarizeStatus, workoutSessions } from "./status.js";
 import { syncMode } from "./sync-location.js";
@@ -91,9 +91,10 @@ export async function readOverviewPage(
       return at >= earliest && at <= now.getTime() && day(row[field]) >= status.recent7.from;
     });
   const sources = (type: string, records: StoredRecord[]) => {
-    const ref = records.length ? findRecordType(ws, type) : null;
+    if (!records.length) return [];
+    const ref = findRecordType(ws, type);
     return records.map((row) => ({
-      file: recordFileFor(ref as NonNullable<typeof ref>, localMonth(parseTs(row.ts), data.timeZone)),
+      file: storedRecordFile(row) ?? recordFileFor(ref, localMonth(parseTs(row.ts), data.timeZone)),
       text: JSON.stringify(row, null, 2),
     }));
   };
