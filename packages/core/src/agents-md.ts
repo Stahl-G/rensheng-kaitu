@@ -114,10 +114,10 @@ export function workspaceAgentGuide(): string {
 
 ## 按问题取资料
 
-问今天的安排只读 NOW.md，核对日期与确认状态；记一笔直接到对应技能。只有需要个人近况时才读 USER.md（核对 date）。
+问今天读 NOW.md，核对日期和确认状态；记一笔读对应技能；问近况才读 USER.md。
 USER.md 缺失、没有 organizer 与 date 或 date 早于昨天时，先看 handoffs/daily/ 最新一份开头的「用户近况」；若有 AGENT-README.md 且写着未通过核对，或仍没有近况，读 me/goals.json、me/profile.md 与 memory/MEMORY.md，再取必要的非敏感、未归档记忆；不把缺失当作没有资料。
 有 reading_pack 工具或支持的 kaitu reading-pack 命令时，按当前连接权限现取近况；没有时直接读正本。USER.md 里健康和财务只有一句不带数字的概括，财务明细只经有权限的工具取得。
-没有工具时，只往 inbox/agents/ 新建唯一命名的文件。普通原文、画像/目标/规则改动建议用 <agent>-<唯一时间>.note.md；替换记忆用 .memory.json 的 replaces 提议，等用户处理。
+无工具时只在 inbox/agents/ 新建唯一命名的投递。原文、画像/目标/规则建议用 <agent>-<唯一时间>.note.md；记忆替换用 .memory.json 的 replaces 待确认。
 三条边界：① 不改 USER.md（整理员按 ORGANIZER.md 写）、生成指南或数据 JSONL；② 不把 AI 建议标成用户确认，纠正记忆用自动记录入口关联原条；③ 不写工作区之外、程序状态、版本库或密钥。
 
 目录地图（只读本次需要的）：
@@ -135,8 +135,8 @@ USER.md 缺失、没有 organizer 与 date 或 date 早于昨天时，先看 han
 |---|---|---|---|
 ${routes.map((route) => `| ${route.request} | ${route.use} | ${route.read} | ${route.done} |`).join("\n")}
 
-只加载这次任务的一个相关 Skill：正本在 .agents/skills/<技能>/SKILL.md，.claude/skills/ 是副本。缺口只问一个会改变下一步的问题，已知信息直接用。需要更多现状才读 OVERVIEW.md 的相关摘要；整理员按 ORGANIZER.md 执行。
-字段不确定时用 kaitu record schema <类型>（DSH 用 kaitu_status 带 type；MCP 用 record_types）。类型从相关 module.json.records 或 kaitu record types 查。只有文件夹时，餐食、训练直接照对应技能的云盘示例；待办、记忆、日程建议和原文读 folder-inbox 技能，资讯读 feed/COLLECT.md。示例已覆盖的字段无需再查 RECORDS.md；其他类型缺字段才查完整参考。AGENT-README.md 供核对云盘边界和交接，其中近况回退仅用于需要近况的任务。
+只读当前技能 .agents/skills/<技能>/SKILL.md，.claude/skills/ 是副本。缺口只问会改变下一步的问题。需要现状才查 OVERVIEW.md；整理员按 ORGANIZER.md 执行。
+字段不确定时用 kaitu record schema <类型>（DSH 用 kaitu_status 带 type；MCP 用 record_types）。类型从相关 module.json.records 或 kaitu record types 查。只有文件夹时：餐食、训练照技能的云盘示例；待办、记忆、日程、原文读 folder-inbox；资讯读 feed/COLLECT.md。缺字段才查 RECORDS.md。AGENT-README.md 的近况回退只用于近况任务。
 
 媒体引用写成 media:年/月/原始文件名，根目录由每台设备按工作区单独选择（默认工作区旁的 kaitu-media）；按本机绑定或默认目录解析，找不到文件时保留文字和引用，不把媒体放进工作区、版本库或资料包，不凭原片保留的位置字段推定允许外发。由媒体采集端把人工说明和标人写入同名 XMP 的 dc:description／Iptc4xmpExt:PersonInImage；无说明和标人时不新建 XMP。
 
