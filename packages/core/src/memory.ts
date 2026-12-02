@@ -77,7 +77,11 @@ export function memoryExpectation(memory: MemoryInput): MemoryExpectation {
 }
 
 function assertExpected(memory: Memory, expected: MemoryExpectation): void {
-  if (!isDeepStrictEqual(memoryExpectation(memory), expected))
+  const current = memoryExpectation(memory);
+  if (
+    !isDeepStrictEqual(current, expected) &&
+    !isDeepStrictEqual({ ...current, text: memoryStatement(memory) }, expected)
+  )
     throw new KaituError("这条记忆已更新，请核对后再确认", "CONFLICT");
 }
 
@@ -221,6 +225,7 @@ function availableFile(ws: Workspace, type: MemoryType, name: string): string {
 }
 
 type SavedMemory = [file: string, stamp: string, memory: Memory];
+const recentMemory = new WeakMap<Workspace, { root: string; rows: Map<string, SavedMemory> }>();
 
 // A local workspace may be opened by a new process on every CLI invocation.
 // Reuse only stable regular files. A rename, chmod or in-place edit changes the stamp.
@@ -237,8 +242,13 @@ function largeMemoryCache(ws: Workspace, count: number) {
     if (mode !== "local") return;
     const input = { root: ws.root, state };
     const zone = ws.timeZone();
-    const saved = readProjection<SavedMemory[]>(input, "memories");
-    const previous = new Map((saved?.timeZone === zone ? saved.value : []).map((row) => [row[0], row]));
+    const recent = recentMemory.get(ws);
+    const previous =
+      recent?.root === ws.root
+        ? recent.rows
+        : new Map(
+            (readProjection<SavedMemory[]>(input, "memory-fields")?.value ?? []).map((row) => [row[0], row]),
+          );
     const next: SavedMemory[] = [];
     let changed = false;
     return {
@@ -250,7 +260,7 @@ function largeMemoryCache(ws: Workspace, count: number) {
           next.push(row);
           return row[2];
         }
-        const memory = scannedMemory(ws, file, path);
+        const memory = scannedFields(ws, file, path);
         // Loose Markdown may contain arbitrary YAML values. Keep those in the
         // original reader, along with private entries and files changing under us.
         if (
@@ -266,10 +276,15 @@ function largeMemoryCache(ws: Workspace, count: number) {
         return memory;
       },
       save() {
-        if (!changed && previous.size === next.length) return;
+        const reused = !changed && previous.size === next.length;
+        recentMemory.set(ws, {
+          root: ws.root,
+          rows: reused ? previous : new Map(next.map((row) => [row[0], row])),
+        });
+        if (reused) return;
         const directory = ws.resolve("memory");
         try {
-          writeProjection(input, "memories", {
+          writeProjection(input, "memory-fields", {
             value: next,
             timeZone: zone,
             day: projectionDay(new Date(), zone),
@@ -286,8 +301,11 @@ function largeMemoryCache(ws: Workspace, count: number) {
   }
 }
 
-function scannedMemory(ws: Workspace, file: string, path: string): Memory | undefined {
-  const memory = ws.scanParsed(path, "memory", (text) => looseMemory(file, text, ""));
+function scannedFields(ws: Workspace, file: string, path: string): Memory | undefined {
+  return ws.scanParsed(path, "memory", (text) => looseMemory(file, text, ""));
+}
+
+function datedMemory(ws: Workspace, path: string, memory?: Memory): Memory | undefined {
   if (!memory || (memory.created && memory.updated)) return memory;
   const date = localDate(statSync(ws.resolve(path)).mtime, ws.timeZone());
   return { ...memory, created: memory.created || date, updated: memory.updated || date };
@@ -296,8 +314,19 @@ function scannedMemory(ws: Workspace, file: string, path: string): Memory | unde
 /** 校验、读取和逐条隐私过滤共用解析结果。 */
 export function normalizedMemory(ws: Workspace, file: string): Memory | undefined {
   const path = memoryPath(file);
-  if (!ws.exists(path) || ws.isUnavailable(path)) return undefined;
-  const memory = scannedMemory(ws, file, path);
+  if (ws.isUnavailable(path)) return undefined;
+  const recent = recentMemory.get(ws);
+  const row = recent?.root === ws.root ? recent.rows.get(file) : undefined;
+  // A caller can edit a file between listing it and checking access, even in one JS turn.
+  let fields: Memory | undefined;
+  if (row && memoryStamp(ws.resolve(path)) === row[1]) {
+    if (ws.conflictCopy(path)) return undefined;
+    fields = row[2];
+  } else {
+    if (!ws.exists(path)) return undefined;
+    fields = scannedFields(ws, file, path);
+  }
+  const memory = datedMemory(ws, path, fields);
   return memory && { ...memory };
 }
 
@@ -326,7 +355,7 @@ export function listMemories(ws: Workspace, options: { includeArchived?: boolean
       if (ws.conflictCopy(`memory/${file}`)) return [];
       // 文件没变时直接用上次解析的结果；字段不全的照样读，补不出正文的才跳过。
       const path = memoryPath(file);
-      const data = cache ? cache.read(file, path) : scannedMemory(ws, file, path);
+      const data = datedMemory(ws, path, cache ? cache.read(file, path) : scannedFields(ws, file, path));
       return data ? [{ ...data, file }] : [];
     })
     .sort(
@@ -488,6 +517,7 @@ export async function replaceMemory(
 
   const data: Memory = {
     ...candidate,
+    replaces: file,
     // A replacement cannot silently make an existing private memory readable to agents.
     sensitive: !!current.data.sensitive || !!candidate.sensitive,
     created: date,
@@ -505,6 +535,7 @@ export async function replaceMemory(
       existing.name !== data.name ||
       existing.text !== data.text ||
       existing.source !== data.source ||
+      (existing.replaces !== undefined && existing.replaces !== file) ||
       !!existing.sensitive !== data.sensitive ||
       existing.ended
     )

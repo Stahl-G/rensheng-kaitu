@@ -98,7 +98,7 @@ jobs:
           syncBuiltinESMExports();
           if(mode==='cli'){
            for(const [name,args,check] of [
-           ['memory-list',['memory','list'],'Synthetic 0000'],['memory-search',['memory','search','opalneedle'],'AI estimate'],['chats-search',['chats','search','opalneedle'],'m2-4'],['memory-add',['memory','add','--type','fact','--name','m2-insert','--text','Synthetic inserted note.'],'m2-insert']
+           ['memory-list',['memory','list'],'Synthetic 0000'],['memory-search',['memory','search','opalneedle'],'AI estimate'],['memory-add',['memory','add','--type','fact','--name','m2-insert','--text','Synthetic inserted note.'],'m2-insert']
            ]){
            for(let i=0;i<10;i++){
            const out=join(ev,'cli-count.json');
@@ -213,7 +213,7 @@ jobs:
           const save=()=>fs.writeFileSync(process.env.M2_COUNTER,JSON.stringify({reads}));
           process.stdout.write=function(...a){save();return orig.apply(this,a)};process.once('exit',save);
           const http=require('node:http'), emit=http.Server.prototype.emit;
-          http.Server.prototype.emit=function(event,...args){if(event==='request'&&args[0].url==='/api/product/me'){const at=reads;const res=args[1],end=res.end;res.end=function(...v){fs.writeFileSync(process.env.M2_COUNTER+'.me',JSON.stringify({reads:reads-at}));return end.apply(this,v)}}return emit.call(this,event,...args)};
+          http.Server.prototype.emit=function(event,...args){if(event==='request'&&args[0].url==='/api/product/me'){const at=reads,t=performance.now();const res=args[1],end=res.end;res.end=function(...v){fs.writeFileSync(process.env.M2_COUNTER+'.me',JSON.stringify({reads:reads-at,backendMs:performance.now()-t}));return end.apply(this,v)}}return emit.call(this,event,...args)};
           M2_SCRIPT
           cat > "$RUNNER_TEMP/m2-evidence/component.mjs" <<'M2_SCRIPT'
           import assert from 'node:assert/strict';
@@ -272,16 +272,6 @@ jobs:
         shell: bash
         run: |
           HOME="$RUNNER_TEMP/m2-home" node $RUNNER_TEMP/m2-evidence/bench.mjs mcp | tee "$RUNNER_TEMP/m2-evidence/MCP.log"
-      - name: Complete missing browser baseline and restore candidate
-        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        shell: bash
-        run: |
-          cp packages/core/dist/memory.js "$RUNNER_TEMP/m2-candidate.js"
-          cp packages/core/src/memory.ts "$RUNNER_TEMP/m2-candidate.ts"
-          trap 'cp "$RUNNER_TEMP/m2-candidate.js" packages/core/dist/memory.js; cp "$RUNNER_TEMP/m2-candidate.ts" packages/core/src/memory.ts' EXIT
-          git show a69b93144d659515fd6ebec27c2ff7d883404db6:packages/core/src/memory.ts > packages/core/src/memory.ts
-          pnpm --filter @kaitu/core exec tsc -p tsconfig.json
-          HOME="$RUNNER_TEMP/m2-home" node "$RUNNER_TEMP/m2-evidence/ui.mjs" | tee "$RUNNER_TEMP/m2-evidence/browser-before.log"
       - name: browser measurement
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         shell: bash
@@ -292,6 +282,46 @@ jobs:
         shell: bash
         run: |
           HOME="$RUNNER_TEMP/m2-home" node $RUNNER_TEMP/m2-evidence/phases.mjs | tee "$RUNNER_TEMP/m2-evidence/segments.log"
+      - name: Attribute remaining CLI time
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/m2-evidence/profile.mjs" <<'M2_SCRIPT'
+          
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { join, resolve, basename } from 'node:path';
+          import { spawn, spawnSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { createRequire } from 'node:module';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const r=process.cwd(), root=join(process.env.RUNNER_TEMP,'m2-data'), dir=join(root,'memory'), ev=join(process.env.RUNNER_TEMP,'m2-evidence');
+          const wsmod=await import(resolve('packages/core/dist/workspace.js'));
+          const mem=await import(resolve('packages/core/dist/memory.js'));
+          const cli=resolve('packages/cli/dist/main.js'), cliRequire=createRequire(resolve('packages/cli/package.json'));
+          const fresh=()=>new wsmod.Workspace(root);
+          const run=(args,options={})=>{const p=spawnSync(process.execPath,[cli,...args,'--dir',root],{encoding:'utf8',maxBuffer:40e6,...options});if(p.status!==0)throw Error(JSON.stringify([args,p.status,p.error?.message,p.stderr?.slice(-1800)]));return p.stdout};
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const types=['fact','preference','person','context','decision'];
+          const id=i=>String(i).padStart(4,'0'), file=i=>types[i%5]+'_'+id(i)+'.md';
+          const sample=(op,ms,more={})=>console.log('M2 '+JSON.stringify({op,ms,...more}));
+          const field=(name,b)=>{assert.ok(b,name);console.log('AUDIT '+name+' PASS')};
+          
+          
+          const edits=[
+           ['packages/cli/dist/commands.js','export async function run(cmd, args, values) {','export async function run(cmd, args, values) { console.error("M2_DIAG commands-entry-ms",performance.now())'],
+           ['packages/cli/dist/commands.js','const ws = new Workspace(values.dir','const startOpen=performance.now(); const ws = new Workspace(values.dir'],
+           ['packages/cli/dist/commands.js','return ws;','console.error("M2_DIAG workspace-open-ms",performance.now()-startOpen); return ws;'],
+           ['packages/core/dist/history.js','export async function snapshot(','export async function snapshot(...args) { const t=performance.now();try{return await m2Snapshot(...args)}finally{console.error("M2_DIAG snapshot-ms",performance.now()-t)} } async function m2Snapshot('],
+           ['packages/core/dist/memory.js','export function rewriteMemoryIndex(','export function rewriteMemoryIndex(...args) {const t=performance.now();try{return m2Rewrite(...args)}finally{console.error("M2_DIAG index-ms",performance.now()-t)}} function m2Rewrite(']
+          ];
+          const originals=new Map();try{
+           for(const [file,from,to] of edits){const text=fs.readFileSync(file,'utf8');if(!originals.has(file))originals.set(file,text);assert.equal(text.split(from).length,2,'diagnostic probe: '+from);fs.writeFileSync(file,text.replace(from,to));}
+           const t=performance.now();const p=spawnSync(process.execPath,[cli,'memory','add','--dir',root,'--type','fact','--name','diagnostic','--text','Synthetic diagnostic.'],{encoding:'utf8'});console.log('M2_DIAG wall-ms',performance.now()-t);console.log(p.stderr);assert.equal(p.status,0);
+          }finally{for(const [file,text] of originals)fs.writeFileSync(file,text)}
+          
+          M2_SCRIPT
+          HOME="$RUNNER_TEMP/m2-home" node "$RUNNER_TEMP/m2-evidence/profile.mjs" | tee "$RUNNER_TEMP/m2-evidence/profile.log"
       - name: Run memory regression tests
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         run: |

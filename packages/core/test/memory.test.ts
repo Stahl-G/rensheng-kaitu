@@ -60,6 +60,8 @@ describe("记忆", () => {
         origin === "ai-estimate" ? "AI estimate · 未核实" : "AI suggestion · 尚未采纳",
       );
       expect(ws.readText("memory/context_synthetic.md")).toBe(text);
+      if (!result) throw new Error("Missing synthetic memory");
+      await archiveMemory(ws, result.file, { by: "user", expected: memoryExpectation(result) });
     },
   );
 
@@ -82,6 +84,7 @@ describe("记忆", () => {
       },
       { by: "user", expected: memoryExpectation(old) },
     );
+    expect(next.replaces).toBe(old.file);
     expect(next.sensitive).toBe(true);
     expect(normalizedMemory(ws, next.file)?.sensitive).toBe(true);
     expect(handoverPack(ws, "zh-CN").text).not.toContain("合成敏感新说法");
