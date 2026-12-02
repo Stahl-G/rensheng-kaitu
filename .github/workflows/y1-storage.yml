@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [953c581492efb4e14abfc82563806ca58553c648, bf397f51d2b10119c4e58253dd4d148af4af4bea]
+        revision: [1024aff29eeb8d9674577ff10c11fbd5a1f5c9eb]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -272,7 +272,7 @@ jobs:
               cfg=json.loads((root/'.kaitu/config.json').read_text())
               state=Path(cfg.get('state_dir',root/'.kaitu'))
               secret=state/'secrets.json'
-              return dict(present=True,files=len(h),sha=digest(h),diff=delta,configHash=hashlib.sha256((root/'.kaitu/config.json').read_bytes()).hexdigest(),private=private(root),external=state.is_relative_to(Path(env['KAITU_LOCAL_STATE_DIR'])),git=(state/'history.git/HEAD').is_file(),secret=secret.is_file() and json.loads(secret.read_text())=={"fixture":"Y1"},active=path_of(env)==root)
+              return dict(present=True,files=len(h),sha=digest(h),diff=delta,configHash=hashlib.sha256((root/'.kaitu/config.json').read_bytes()).hexdigest(),configKeys=[k for k in sorted(set(cfg)|set(json.loads((seed/'.kaitu/config.json').read_text()))) if cfg.get(k)!=json.loads((seed/'.kaitu/config.json').read_text()).get(k)],private=private(root),external=state.is_relative_to(Path(env['KAITU_LOCAL_STATE_DIR'])),git=(state/'history.git/HEAD').is_file(),secret=secret.is_file() and json.loads(secret.read_text())=={"fixture":"Y1"},active=path_of(env)==root)
           def restore(env,root,roundno,kind):
               rel='memory/item-0000.md'
               ret,out,err,*_=run(env,root,['history','--limit','500','--json-out'])
@@ -291,12 +291,63 @@ jobs:
               raise RuntimeError('UI exited '+str(proc.wait()))
           def prepare_ui(page,url):
               page.goto(url,wait_until='domcontentloaded')
-              page.get_by_role('button',name=re.compile('^(设置|Settings)$')).first.click()
-              page.get_by_role('navigation',name=re.compile('^(设置分类|Settings sections)$')).get_by_role('button',name=re.compile('^(存放位置|Location)$')).click()
+              page.get_by_role('button',name=re.compile('^(设置|Settings)
+          Y1BENCH
+          HOME="$YBASE/home" Y_LO=0 Y_HI=1 "$YBASE/venv/bin/python" "$YBASE/measure.py" | tee "$YBASE/probe.log"
+          echo 'First round collected'
+      - name: Remaining nine rounds
+        run: HOME="$YBASE/home" Y_LO=1 Y_HI=10 "$YBASE/venv/bin/python" "$YBASE/measure.py" | tee "$YBASE/rounds.log"
+      - name: Check changed files and tests
+        if: ${{ always() && env.YBASE != '' }}
+        run: |
+          export HOME="$YBASE/home"
+          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
+          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
+      - name: Clean isolated data
+        if: ${{ always() && env.YBASE != '' }}
+        run: rm -rf -- "$YBASE"
+)).first.click()
+              page.get_by_role('navigation',name=re.compile('^(设置分类|Settings sections)
+          Y1BENCH
+          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
+      - name: Check changed files and tests
+        if: ${{ always() && env.YBASE != '' }}
+        run: |
+          export HOME="$YBASE/home"
+          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
+          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
+      - name: Clean isolated data
+        if: ${{ always() && env.YBASE != '' }}
+        run: rm -rf -- "$YBASE"
+)).get_by_role('button',name=re.compile('^(存放位置|Location)
+          Y1BENCH
+          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
+      - name: Check changed files and tests
+        if: ${{ always() && env.YBASE != '' }}
+        run: |
+          export HOME="$YBASE/home"
+          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
+          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
+      - name: Clean isolated data
+        if: ${{ always() && env.YBASE != '' }}
+        run: rm -rf -- "$YBASE"
+)).click()
           def ui_move(page,index,target):
               form=page.locator('form').filter(has=page.locator('input[name="storage-provider"]'))
               if not form.is_visible():
-                  page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)$')).click()
+                  page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)
+          Y1BENCH
+          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
+      - name: Check changed files and tests
+        if: ${{ always() && env.YBASE != '' }}
+        run: |
+          export HOME="$YBASE/home"
+          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
+          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
+      - name: Clean isolated data
+        if: ${{ always() && env.YBASE != '' }}
+        run: rm -rf -- "$YBASE"
+)).click()
               form.locator('input[type="radio"]').nth(index).check()
               form.locator('input[required]').fill(str(target))
               form.evaluate("""f=>{
@@ -337,7 +388,19 @@ jobs:
                           page.route('**/*',lambda route:route.continue_() if urlparse(route.request.url).hostname in ('127.0.0.1','localhost') else route.abort())
                           prepare_ui(page,url)
                           if n==0:
-                              page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)$')).click()
+                              page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)
+          Y1BENCH
+          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
+      - name: Check changed files and tests
+        if: ${{ always() && env.YBASE != '' }}
+        run: |
+          export HOME="$YBASE/home"
+          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
+          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
+      - name: Clean isolated data
+        if: ${{ always() && env.YBASE != '' }}
+        run: rm -rf -- "$YBASE"
+)).click()
                               f=page.locator('form').filter(has=page.locator('input[name="storage-provider"]'))
                               f.locator('input[type=radio]').nth(5).check()
                               emit('CHOICE',folder=f.locator('input[required]').input_value(),message=f.inner_text(),disabled=f.locator('[type=submit]').is_disabled())
@@ -352,7 +415,9 @@ jobs:
                           v=verified(env,target,manifest)
                           for k in ['private']:
                               if v.get('external')==False: v[k]=[s for s in v[k] if s in ['history.git','secrets.json']]
-                          emit('SAMPLE',group=kind,i=n,path=label,ok=ok,ms=round(total,2),first=first,text=labeltext,error=err.strip()[:240],
+                          note=source/'WORKSPACE-MOVED.md'
+                          marker=note.is_file() and str(target) in note.read_text()
+                          emit('SAMPLE',sourceMarker=marker,group=kind,i=n,path=label,ok=ok,ms=round(total,2),first=first,text=labeltext,error=err.strip()[:240],
                               phases={k:round(d[k],2) for k in ['inventory','copy','move','binding','pointer','verify','history']},check=v)
                           return v.get('present') and v.get('active')
                       a=take('icloud',local,cloud1,['sync','enable','icloud','--dir',ic],2)
@@ -392,9 +457,9 @@ jobs:
                   retry,_,retryerr,*_=run(e,None,['sync','enable','drive','--dir',cloud,'--json-out'])
                   state=Path(marker['state'])
                   emit('INTERRUPT',phase='after private state rename before binding',exit=proc.returncode,reopen=rc,error=err.strip()[:200],manual=retry,manualError=retryerr.strip()[:220],atTarget=(target/'.kaitu/config.json').exists(),sourceConfig=(local/'.kaitu/config.json').exists(),savedHistory=(state/'history.git/HEAD').exists(),savedSecret=(state/'secrets.json').exists(),pointer=str(path_of(e)))
-          interrupt()
+          if os.environ.get('Y_LO','0')=='0':interrupt()
           with sync_playwright() as pw:
-              for n in range(10):
+              for n in range(int(os.environ.get('Y_LO','0')),int(os.environ.get('Y_HI','10'))):
                   for kind in ['cli','ui']:
                       try:sample(kind,n,pw)
                       except Exception as err:emit('HARNESS_ERROR',group=kind,i=n,error=str(err)[:700])
