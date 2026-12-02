@@ -1,4 +1,4 @@
-name: P2 synthetic manuscript baseline
+name: P2 paired project sync and browser measurements
 on:
   push:
     branches: [codex/1202b23-p2-manuscript-sync-measure]
@@ -10,20 +10,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: bbc536025f67ce4deb18f566592d7d9becce9a61
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cc32bef87308f5ed497666e611c0f6b3cfe3a56e
+          path: after
           persist-credentials: false
       - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter '@kaitu/core...' build
-      - name: Measure baseline on synthetic books and repository
-        shell: bash
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk
+          python3 -m venv "$RUNNER_TEMP/p2-python"
+          "$RUNNER_TEMP/p2-python/bin/pip" install playwright
+          echo "$RUNNER_TEMP/p2-python/bin" >> "$GITHUB_PATH"
+      - run: |
+          for v in before after; do
+            (cd "$v" && pnpm install --frozen-lockfile && pnpm build)
+          done
+      - name: Compare paired synthetic workspaces
         run: |
           set -eu
           export HOME="$(mktemp -d)"
           trap 'rm -rf "$HOME"' EXIT
+          export P2_SHOTS="$RUNNER_TEMP/p2-shots"
+          mkdir -p "$P2_SHOTS"
           cd "$HOME"
           python3 - <<'PY'
           import subprocess, pathlib, zipfile
@@ -45,25 +62,110 @@ jobs:
               proc.stdin.close()
               assert proc.wait()==0
           PY
-          cd "$GITHUB_WORKSPACE"
-          node --input-type=module <<'JS'
-          import {initWorkspace,createProject,syncProject} from './packages/core/dist/index.js';
+          
+          cat > "$HOME/count.py" <<'PY'
+          import pathlib,re,zipfile,xml.etree.ElementTree as ET,sys,hashlib
+          root=pathlib.Path(sys.argv[1])
+          totals=[]
+          digest=hashlib.sha256()
+          for book in sorted(root.glob('book*')):
+              total=0
+              for p in sorted(book.rglob('*')):
+                  if not p.is_file():continue
+                  data=p.read_bytes()
+                  digest.update(str(p.relative_to(root)).encode()+data)
+                  if p.name=='README.md':continue
+                  if p.suffix=='.docx':
+                      with zipfile.ZipFile(p) as z:
+                          xml=ET.fromstring(z.read('word/document.xml'))
+                          text=' '.join(n.text or '' for n in xml.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t'))
+                  else:text=re.sub(r'<!--[\s\S]*?-->','',''.join(data.decode()))
+                  total+=len(re.findall(r'[\u3400-\u9fff]|[A-Za-z0-9]+',text))
+              totals.append(total)
+          print(*totals,digest.hexdigest())
+          PY
+          cat > "$HOME/ui.py" <<'PY'
+          import os,re,sys,json
+          from playwright.sync_api import sync_playwright
+          url,variant,round_no=sys.argv[1:]
+          with sync_playwright() as p:
+              browser=p.chromium.launch(executable_path='/usr/bin/google-chrome',args=['--no-sandbox'])
+              sizes=[('en-US',1280)]
+              if round_no=='0': sizes += [('en-US',390),('zh-CN',1280),('zh-CN',390)]
+              for locale,width in sizes:
+                  en=locale=='en-US'
+                  ctx=browser.new_context(locale=locale,viewport={'width':width,'height':900})
+                  page=ctx.new_page()
+                  page.set_default_timeout(6000)
+                  page.goto(url)
+                  library=page.get_by_role('navigation').get_by_role('button',name=re.compile('Library|资料'))
+                  library.click()
+                  cat=page.locator('article button').filter(has=page.locator('strong',has_text=re.compile('Projects|项目')))
+                  # Match the rendered product target on animation frames, including very fast requests.
+                  def click_measure(button,target,label):
+                      button.evaluate("""(b,arg)=>{b.addEventListener('click',()=>{let start=performance.now();let initial=document.body.innerText;window.p2={};function sample(){const elapsed=performance.now()-start;if(document.body.innerText!==initial && window.p2.feedback==null)window.p2.feedback=elapsed;if([...document.querySelectorAll(arg.selector)].some(e=>e.innerText.trim()===arg.text)){window.p2.result=elapsed;return}requestAnimationFrame(sample)}requestAnimationFrame(sample)},{once:true})}""",target)
+                      button.click()
+                      page.wait_for_function('window.p2?.result!=null')
+                      if en and width==1280: print('P2UI',json.dumps(dict(page.evaluate('window.p2'),variant=variant,i=int(round_no),kind=label)),flush=True)
+                  click_measure(cat,{'selector':'article button','text':'Synthetic books →'},'open')
+                  book=page.get_by_role('button',name='Synthetic books →',exact=True)
+                  book.click()
+                  page.get_by_role('heading',name='Synthetic books',exact=True).wait_for()
+                  if round_no=='0':
+                      page.get_by_role('heading',name='Synthetic books',exact=True).scroll_into_view_if_needed()
+                      page.screenshot(path=os.path.join(os.environ['P2_SHOTS'],f'{variant}-{locale}-{width}.png'))
+                  page.get_by_role('button',name=re.compile('All projects|全部项目')).click()
+                  code=page.get_by_role('button',name='Synthetic code →',exact=True)
+                  click_measure(code,{'selector':'h2','text':'Synthetic code'},'switch')
+                  ctx.close()
+              browser.close()
+          PY
+          cat > "$HOME/bench.mjs" <<'JS'
           import fs from 'node:fs';
           import path from 'node:path';
-          const home=process.env.HOME;
-          for(let i=0;i<10;i++){
-            const ws=await initWorkspace(path.join(home,'ws'+i),{timeZone:'UTC'});
-            const books=await createProject(ws,{title:'Synthetic books',kind:'personal',links:[0,1].map(n=>({role:'manuscript',path:path.join(home,'book'+n)}))});
-            const code=await createProject(ws,{title:'Synthetic code',kind:'personal',links:[{role:'repo',path:path.join(home,'code')}]});
-            for(const [label,slug] of [['first',books.slug],['unchanged',books.slug],['edited',books.slug],['code',code.slug]]){
-              if(label==='edited') fs.appendFileSync(path.join(home,'book0/volume0/part0/0.md'),'新');
-              const start=performance.now();
-              const r=await syncProject(ws,slug);
-              const ms=performance.now()-start;
-              if(r.issues.length) throw Error(JSON.stringify(r.issues));
-              const words=r.metrics.find(m=>m.kind==='words')?.value;
-              if(label!=='code' && words!==600000+i+Number(label==='edited')) throw Error('wrong count '+words);
-              console.log('P2',JSON.stringify({i,label,ms,words}));
-            }
+          import {execFileSync,spawn} from 'node:child_process';
+          import {pathToFileURL} from 'node:url';
+          const [v,ii]=process.argv.slice(2), i=Number(ii),home=process.env.HOME;
+          const from=rel=>import(pathToFileURL(path.resolve(rel)).href);
+          const {initWorkspace,createProject,syncProject}=await from('packages/core/dist/index.js');
+          const root=path.join(home,v+ii);
+          fs.mkdirSync(root);
+          for(const book of ['book0','book1']) fs.cpSync(path.join(home,book),path.join(root,book),{recursive:true});
+          const ws=await initWorkspace(path.join(root,'ws'),{timeZone:'UTC'});
+          const books=await createProject(ws,{title:'Synthetic books',kind:'personal',links:[0,1].map(n=>({role:'manuscript',path:path.join(root,'book'+n)}))});
+          const code=await createProject(ws,{title:'Synthetic code',kind:'personal',links:[{role:'repo',path:path.join(home,'code')}]});
+          const count=()=>execFileSync('python3',[path.join(home,'count.py'),root],{encoding:'utf8'}).trim();
+          for(const [label,slug] of [['first',books.slug],['unchanged',books.slug],['edited',books.slug],['code',code.slug]]){
+           if(label==='edited') fs.appendFileSync(path.join(root,'book0/volume0/part0/0.md'),'新');
+           const reference=count(),[a,b]=reference.split(' ').map(Number);
+           const start=performance.now();
+           const r=await syncProject(ws,slug);
+           const ms=performance.now()-start;
+           if(r.issues.length || count()!==reference) throw Error('source changed or sync issue '+JSON.stringify(r.issues));
+           const words=r.metrics.find(m=>m.kind==='words')?.value;
+           if(label!=='code' && words!==a+b) throw Error('word mismatch '+words);
+           console.log('P2',JSON.stringify({i,v,label,ms,words,a,b}));
           }
+          if(!fs.existsSync(path.join(home,'ui-failed-'+v))){
+           const {startUi}=await from('packages/cli/dist/ui/server.js');
+           const server=await startUi(ws,{port:0,open:false,ask:{},calendarExecutor:async()=>[]});
+           try {
+           const proc=spawn('python3',[path.join(home,'ui.py'),server.url,v,ii],{stdio:'inherit'});
+           if(await new Promise(res=>proc.on('exit',res))!==0)fs.writeFileSync(path.join(home,'ui-failed-'+v),'failed');
+           }finally{await server.close()}
+          }
+          process.exit(0);
           JS
+          for i in {0..9}; do
+            order="before after"
+            if ((i % 2)); then order="after before"; fi
+            for version in $order; do
+              (cd "$GITHUB_WORKSPACE/$version" && node "$HOME/bench.mjs" "$version" "$i")
+            done
+          done
+          test ! -e "$HOME/ui-failed-before" && test ! -e "$HOME/ui-failed-after"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: P2-project-screenshots
+          path: ${{ runner.temp }}/p2-shots/*.png
