@@ -155,3 +155,36 @@ it("修复最早的足迹指令，保留用户改写的旧版我的模块指令"
     rmSync(ws.root, { recursive: true, force: true });
   }
 });
+
+it("改版前的足迹、财务、学习官方指令升级为新版，用户补写过的保留", async () => {
+  const ws = await freshWorkspace();
+  try {
+    const old = {
+      explore: `${oldExploreInstructions} 尝试可选 direction_id 或 investment，也可都不挂。打卡用 exploration_write（DSH：kaitu_exploration_write），command.operation 填 create_checkin，记录是否按计划做到。`,
+      finance:
+        "财务原币金额用十进制字符串，未知值为 null。批量导入先预览再确认。转账、本金与收益分开，使用 core finance 数据函数查询。",
+      learning:
+        "每个主题一个子目录 <topic>/，含 STATUS.md、sources/、notes.md、beliefs.md、actions.md。需要用户做的事放进 STATUS.md 的 next，会出现在「今天」。",
+    };
+    const current = new Map<string, ModuleDef["agent"]>();
+    for (const [id, instructions] of Object.entries(old)) {
+      const module = ws.readJson<ModuleDef>(`${id}/module.json`);
+      current.set(id, module.agent);
+      ws.writeJson(`${id}/module.json`, { ...module, agent: { instructions } });
+    }
+    const customLearning = { instructions: `${old.learning} 每周日整理一次。` };
+    ws.writeJson("learning/module.json", {
+      ...ws.readJson<ModuleDef>("learning/module.json"),
+      agent: customLearning,
+    });
+    const config = ws.readJson<Record<string, unknown>>(".kaitu/config.json");
+    ws.writeJson(".kaitu/config.json", { ...config, template_version: "1eb24f8a7a05" }, { internal: true });
+    await upgradeWorkspace(ws);
+    expect(ws.readJson<ModuleDef>("explore/module.json").agent).toEqual(current.get("explore"));
+    expect(ws.readJson<ModuleDef>("finance/module.json").agent).toEqual(current.get("finance"));
+    expect(ws.readJson<ModuleDef>("learning/module.json").agent).toEqual(customLearning);
+    expect((await upgradeWorkspace(ws)).changes).toEqual([]);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});

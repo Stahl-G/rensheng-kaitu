@@ -18,7 +18,10 @@ const previousInstructions: Record<string, readonly string[]> = {
   explore: [
     "b2590caa1e9067302d014c4a13528cc770e65b43d0fc2c023294b1642cd56c5b", // v0.1.0-rc.3
     "d56bbe5e157ccf0bde847e60392dccbba94da40e10c0e2f7995fa8568491a4ff", // v0.1.4-rc.2
+    "df163fa3703708cfba4e3f632a5b9b8ee324048fbf664ba95861931074b72aa7", // main 07863c69
   ],
+  finance: ["519ef9ac2358631e68a685ff3a740ab186e88ca7e24066e99e69b42b1919831a"], // v0.1.0-rc.3 至 v0.1.4-rc.2
+  learning: ["7699997695b1dd5342e1a3f4bfc9144b60fb6e7a590d1f19802acfd134d3b105"], // v0.1.0-rc.3 至 v0.1.4-rc.2
   me: ["782a080506f685caa497a52417adae5f5bfd3402ebb581ccd91e175eaca7b783"], // v0.1.0-rc.3
 };
 

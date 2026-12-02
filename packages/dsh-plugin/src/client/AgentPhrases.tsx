@@ -47,14 +47,7 @@ export function AgentPhrases() {
               >
                 {t("复制这句", "Copy")}
               </button>
-              {copied === index && (
-                <output className={css.done}>
-                  {t(
-                    "已复制，发送前请替换尖括号里的内容。",
-                    "Copied. Replace the text in angle brackets before sending.",
-                  )}
-                </output>
-              )}
+              {copied === index && <output className={css.done}>{t("已复制", "Copied")}</output>}
             </div>
           </li>
         ))}
