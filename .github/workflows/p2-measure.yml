@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: cc32bef87308f5ed497666e611c0f6b3cfe3a56e
+          ref: c7212383046dfbc9ebd02baca469515b82ef992a
           path: after
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -103,18 +103,18 @@ jobs:
                   cat=page.locator('article button').filter(has=page.locator('strong',has_text=re.compile('Projects|在做的事|项目')))
                   # Match the rendered product target on animation frames, including very fast requests.
                   def click_measure(button,target,label):
-                      button.evaluate("""(b,arg)=>{b.addEventListener('click',()=>{let start=performance.now();let initial=document.body.innerText;window.p2={};function sample(){const elapsed=performance.now()-start;if(document.body.innerText!==initial && window.p2.feedback==null)window.p2.feedback=elapsed;if([...document.querySelectorAll(arg.selector)].some(e=>e.innerText.trim()===arg.text)){window.p2.result=elapsed;return}requestAnimationFrame(sample)}requestAnimationFrame(sample)},{once:true})}""",target)
+                      button.evaluate("""(b,arg)=>{b.addEventListener('click',()=>{let start=performance.now();let initial=document.body.innerText;window.p2={};delete document.documentElement.dataset.p2ready;function sample(){const elapsed=performance.now()-start;if(document.body.innerText!==initial && window.p2.feedback==null)window.p2.feedback=elapsed;if([...document.querySelectorAll(arg.selector)].some(e=>e.innerText.trim()===arg.text)){window.p2.result=elapsed;document.documentElement.dataset.p2ready='1';return}requestAnimationFrame(sample)}requestAnimationFrame(sample)},{once:true})}""",target)
                       button.click()
-                      page.wait_for_function('window.p2?.result!=null')
+                      page.locator('html[data-p2ready="1"]').wait_for()
                       if en and width==1280: print('P2UI',json.dumps(dict(page.evaluate('window.p2'),variant=variant,i=int(round_no),kind=label)),flush=True)
                   click_measure(cat,{'selector':'article button','text':'Synthetic books →'},'open')
                   book=page.get_by_role('button',name='Synthetic books →',exact=True)
                   book.click()
                   page.get_by_role('heading',name='Synthetic books',exact=True).wait_for()
                   sync=page.get_by_role('button',name=re.compile('^(Sync progress|同步进度)$'))
-                  sync.evaluate("""b=>b.addEventListener('click',()=>{const start=performance.now();window.p2sync=null;const observe=new MutationObserver(()=>{if(b.disabled && /Syncing|正在处理/.test(b.innerText)){window.p2sync=performance.now()-start;observe.disconnect()}});observe.observe(b,{childList:true,subtree:true,attributes:true})},{once:true})""")
+                  sync.evaluate("""b=>b.addEventListener('click',()=>{const start=performance.now();window.p2sync=null;delete document.documentElement.dataset.p2sync;const observe=new MutationObserver(()=>{if(b.disabled && /Syncing|正在处理/.test(b.innerText)){window.p2sync=performance.now()-start;document.documentElement.dataset.p2sync='1';observe.disconnect()}});observe.observe(b,{childList:true,subtree:true,attributes:true})},{once:true})""")
                   sync.click()
-                  page.wait_for_function('window.p2sync!=null')
+                  page.locator('html[data-p2sync="1"]').wait_for()
                   page.get_by_role('button',name=re.compile('^(Sync progress|同步进度)$')).wait_for()
                   if width==1280 and en: print('P2SYNC',json.dumps({'v':variant,'i':int(round_no),'ms':page.evaluate('window.p2sync')}),flush=True)
                   if round_no=='0':
@@ -155,7 +155,7 @@ jobs:
           }
           if(!fs.existsSync(path.join(home,'ui-failed-'+v))){
            const {startUi}=await from('packages/cli/dist/ui/server.js');
-           const server=await startUi(ws,{port:0,open:false,ask:{},calendarExecutor:async()=>[]});
+           const server=await startUi(ws,{port:0,open:false,ask:{close:async()=>{}},calendarExecutor:async()=>[]});
            try {
            const proc=spawn('python3',[path.join(home,'ui.py'),server.url,v,ii],{stdio:'inherit'});
            if(await new Promise(res=>proc.on('exit',res))!==0)fs.writeFileSync(path.join(home,'ui-failed-'+v),'failed');
