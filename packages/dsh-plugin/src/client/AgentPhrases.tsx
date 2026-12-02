@@ -29,13 +29,9 @@ export function AgentPhrases() {
   ];
   return (
     <section className={css.handoff} aria-labelledby="agent-phrases">
-      <h3 id="agent-phrases">{t("让你的 Agent 往这里记", "Let your Agent add here")}</h3>
-      <p className={css.lead}>
-        {t(
-          "在开图工作区里开 Claude Code、Codex 或别的 Agent，把下面一句贴过去，换掉尖括号里的内容。也可以直接在问问里说。",
-          "Open Claude Code, Codex or another Agent in your Kaitu workspace and paste one of these, replacing the part in angle brackets. You can also say it in Ask.",
-        )}
-      </p>
+      <h3 id="agent-phrases">
+        {t("给问问或工作区 Agent 的提示词", "Prompts for Ask or your workspace agent")}
+      </h3>
       <ol className={css.steps}>
         {phrases.map(([title, text], index) => (
           <li key={title}>
@@ -51,7 +47,14 @@ export function AgentPhrases() {
               >
                 {t("复制这句", "Copy")}
               </button>
-              {copied === index && <output className={css.done}>{t("已复制", "Copied")}</output>}
+              {copied === index && (
+                <output className={css.done}>
+                  {t(
+                    "已复制，发送前请替换尖括号里的内容。",
+                    "Copied. Replace the text in angle brackets before sending.",
+                  )}
+                </output>
+              )}
             </div>
           </li>
         ))}
