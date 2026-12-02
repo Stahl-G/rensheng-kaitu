@@ -131,7 +131,10 @@ export class Workspace {
     this.zone = null;
   }
 
-  constructor(root: string, options: { maintain?: boolean; deferOverview?: boolean } = {}) {
+  constructor(
+    root: string,
+    options: { maintain?: boolean; deferOverview?: boolean; skipInitialOverview?: boolean } = {},
+  ) {
     this.root = resolve(root);
     if (options.deferOverview) holdOverview(this);
     if (options.maintain === false) return;
@@ -152,7 +155,7 @@ export class Workspace {
         ensureTaskModule,
         quarantineBankNotes,
         maintainHistoryIgnore,
-        ...(options.deferOverview ? [] : [refreshOverview]),
+        ...(options.deferOverview || options.skipInitialOverview ? [] : [refreshOverview]),
       ]) {
         try {
           maintain(this);
