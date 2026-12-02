@@ -1,0 +1,40 @@
+name: S3 synthetic attachment checks
+on:
+  push:
+    branches: [validation/1202b13-s3-ubuntu]
+    paths: [.github/workflows/s3-ubuntu-validation.yml]
+permissions:
+  contents: read
+jobs:
+  attachments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8f6a1b0cb69bc0d10512450e7aa29432c1fcfae0
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Prepare isolated directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/s3-home" "$RUNNER_TEMP/s3-tmp"
+          echo "HOME=$RUNNER_TEMP/s3-home" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP/s3-tmp" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: Synthetic round trips on the base commit
+        run: |
+          git switch --detach 0a514ec531955d739d261398e945aa2990e0605f
+          pnpm --filter @kaitu/cartographer build
+          pnpm exec vitest run packages/core/test/photos.test.ts packages/core/test/resume.test.ts packages/core/test/finance-first-import.test.ts -t '添加照片复制原件|简历写进同一经历正本|首次导入支付宝' --reporter=verbose
+      - name: Build the candidate
+        run: |
+          git switch --detach 8f6a1b0cb69bc0d10512450e7aa29432c1fcfae0
+          pnpm build
+      - name: Check the candidate
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm exec vitest run packages/core/test/photos.test.ts packages/core/test/resume.test.ts packages/core/test/finance-first-import.test.ts packages/cli/test/ui.test.ts -t '添加照片复制原件|简历写进同一经历正本|首次导入支付宝|按当前语言显示搬移错误|日历附件预览与确认' --reporter=verbose
