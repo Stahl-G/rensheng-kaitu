@@ -275,6 +275,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
   calendarTimer.unref();
   let inboxTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let calendarRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let derivedDirty = false;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let saveAt = Number.POSITIVE_INFINITY;
   let saveQueued = false;
@@ -456,11 +458,23 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     if (invalidateHome) home.invalidate();
     if (file === "inbox" || file.startsWith("inbox/agents") || file.startsWith("inbox/health"))
       scheduleInbox();
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => {
-      home.refreshDerived();
+    derivedDirty = true;
+    if (!calendarRefreshTimer) {
+      refreshTimer = setTimeout(() => {
+        derivedDirty = false;
+        home.refreshDerived();
+      }, options.refreshDelayMs ?? 32);
+    }
+    // A burst gets a prompt first refresh and one catch-up after its last change.
+    clearTimeout(calendarRefreshTimer);
+    calendarRefreshTimer = setTimeout(() => {
+      calendarRefreshTimer = undefined;
+      if (derivedDirty) {
+        derivedDirty = false;
+        home.refreshDerived();
+      }
       syncCalendar();
-    }, options.refreshDelayMs ?? 32);
+    }, options.refreshDelayMs ?? 300);
     scheduleSave(messages.length ? versionDelay : snapshotDelay);
   }
   let watcher: FSWatcher | undefined;
@@ -1147,6 +1161,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     unwatchFile(backupState, backupChanged);
     clearTimeout(inboxTimer);
     clearTimeout(refreshTimer);
+    clearTimeout(calendarRefreshTimer);
     clearTimeout(saveTimer);
     clearInterval(heartbeat);
     for (const client of [...clients, ...askClients]) client.end();
@@ -1212,6 +1227,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     stopPolling();
     clearTimeout(inboxTimer);
     clearTimeout(refreshTimer);
+    clearTimeout(calendarRefreshTimer);
     clearTimeout(saveTimer);
     throw error;
   }

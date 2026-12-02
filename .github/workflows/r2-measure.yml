@@ -1,0 +1,289 @@
+name: R2 external change measurement
+on:
+  push:
+    branches: [codex/1202b20-r2-external-change]
+    paths: ['.github/workflows/r2-measure.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Compile the unchanged main baseline with the same compiler
+        run: |
+          cp packages/cli/dist/ui/server.js "$RUNNER_TEMP/after.js"
+          git show 7cfa9336d608ce024853633e37b0ddb04c291f3d:packages/cli/src/ui/server.ts > packages/cli/src/ui/server.ts
+          pnpm exec tsc -p packages/cli/tsconfig.json
+          cp packages/cli/dist/ui/server.js "$RUNNER_TEMP/before.js"
+          cp "$RUNNER_TEMP/after.js" packages/cli/dist/ui/server.js
+      - run: python -m venv "$RUNNER_TEMP/pw" && "$RUNNER_TEMP/pw/bin/pip" install playwright
+      - name: Alternate packaged UI versions on the A1 seed
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/seed.py" <<'H3_SRC'
+          from collections import Counter, defaultdict
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess, os
+          
+          bench = Path(os.environ["H3_OUT"])
+          repo = Path.cwd()
+          seed = Path(os.environ["H3_WS"])
+          home = Path(os.environ["HOME"]) / "seed-builder-home"
+          home.mkdir(exist_ok=True)
+          env = {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+          start = date(2023, 12, 3)
+          days = 1096
+          last = start + timedelta(days=days-1)
+          assert last == date(2026,12,2)
+          if seed.exists():
+              raise SystemExit("refusing to overwrite existing seed")
+          shutil.copytree(repo / "templates/kaitu", seed)
+          files = {}
+          counts = Counter()
+          tables = defaultdict(list)
+          def day(i):
+              return (start + timedelta(days=i)).isoformat()
+          def save(rel, content):
+              path = seed / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(content)
+              files[rel] = path.stat().st_size
+          def j(data):
+              return json.dumps(data, ensure_ascii=False, separators=(",",":"))
+          def doc(fm, title, body):
+              return "---\n"+"".join(f"{key}: {j(value)}\n" for key,value in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def ulid(ts_millis, index):
+              chars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+              n=(ts_millis << 80) | index
+              return "".join(chars[(n >> offset) & 31] for offset in range(125, -1, -5))
+          serial = 0
+          def record(label, directory, d, data):
+              global serial
+              serial += 1
+              dd=day(d)
+              ts=dd+"T12:00:00+08:00"
+              epoch_days=(start+timedelta(days=d)-date(1970,1,1)).days
+              oid=ulid((epoch_days*24+4)*3600*1000,serial)
+              row={"id":oid,"ts":ts,"by":"user",**data}
+              tables[directory+"/"+dd[:7]+".jsonl"].append(j(row))
+              counts[label]+=1
+          for i in range(days):
+              dd=day(i)
+              record("health", "health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+              record("health", "health/data/metrics",i,dict(kind="weight",value=60+i%7, unit="kg",source="synthetic"))
+              record("health", "health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+              record("health", "health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+              if i%2==0:
+                  record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+              for n in range(30):
+                  record("finance", "finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+              for n in range(4):
+                  record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+              for n in range(2):
+                  record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+                  record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):
+              record("tasks","me/data/tasks",days-1,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):
+              record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+              i=(days-1)*n//36
+              record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+              record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          for path, rows in tables.items():
+              save(path, "\n".join(rows)+"\n")
+          for n in range(2000):
+              dd=day((days-1)*n//1999)
+              name=f"合成记忆 {n}"
+              kind="person" if n%7==0 else "fact"
+              save(f"memory/item-{n:04}.md",doc(dict(type=kind,name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"))
+              counts["memories"]+=1
+          for n in range(500):
+              dd=day((days-1)*n//499)
+              save(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"))
+              counts["handoffs"]+=1
+          for n in range(400):
+              dd=day((days-1)*n//399)
+              save(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n")
+              counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+              for n in range(count):
+                  slug=("project" if area=="projects" else "topic")+f"-{n}"
+                  title=f"合成{area} {n}"
+                  save(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(days-1)+"T12:00:00+08:00",next=[]),title,"合成内容。"))
+                  save(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+                  if area=="projects":
+                      save(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+                  counts[area]+=1
+          for n in range(36):
+              save(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n")
+              counts["decisions"]+=1
+          for n in range(158):
+              dd=day((days-1)*n//157)
+              save(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n")
+              counts["reviews"]+=1
+          for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
+              (seed/path).mkdir(parents=True,exist_ok=True)
+          settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
+          (seed/".kaitu/config.json").write_text(j(settings)+"\n")
+          (seed/".kaitu/secrets.json").write_text("{}\n")
+          (seed/".kaitu/secrets.json").chmod(0o600)
+          hist=seed/".kaitu/history.git"
+          history_source=(repo/"packages/core/src/history.ts").read_text()
+          (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0])
+          def git(*args):
+              return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
+          git("init","-q","-b","main")
+          (hist/"kaitu-internal-history").write_text("kaitu\n")
+          git("add","--all")
+          env.update(GIT_AUTHOR_DATE=day(days-1)+"T12:00:00+08:00",GIT_COMMITTER_DATE=day(days-1)+"T12:00:00+08:00")
+          git("-c","user.name=Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","Synthetic three-year workspace")
+          h=hashlib.sha256()
+          for rel in sorted(tables):
+              h.update(rel.encode()+b"\0"+(seed/rel).read_bytes()+b"\0")
+          out={"kind":"substitute per batch7 D category counts; different fixture hash","counts":counts,"start":day(0),"end":day(days-1),"generated_files":len(files),"generated_bytes":sum(files.values()),"jsonl_sha256_path_nul_bytes_nul":h.hexdigest(),"seed_head":git("rev-parse","HEAD")}
+          (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n")
+          print(json.dumps(out,ensure_ascii=False))
+          
+          assert out["jsonl_sha256_path_nul_bytes_nul"] == "9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"
+          H3_SRC
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/home"
+          export HOME="$RUNNER_TEMP/home" H3_WS="$RUNNER_TEMP/seed" H3_OUT="$RUNNER_TEMP/evidence"
+          python "$RUNNER_TEMP/seed.py"
+          cat > "$RUNNER_TEMP/local.cjs" <<'JS'
+          const net=require('node:net');
+          const original=net.Socket.prototype.connect;
+          net.Socket.prototype.connect=function(...args){const v=Array.isArray(args[0])?args[0][0]:args[0];const h=v?.host??(typeof args[1]==='string'?args[1]:undefined);if(h&&!['localhost','127.0.0.1','::1'].includes(h))throw Error('local only');return original.apply(this,args)};
+          JS
+          cat > "$RUNNER_TEMP/check.py" <<'PY'
+          import json, os, pathlib, re, shutil, subprocess, sys, threading, time
+          from playwright.sync_api import sync_playwright
+          from datetime import datetime, timezone
+          P=pathlib.Path
+          tmp=P(os.environ["RUNNER_TEMP"])
+          server=P("packages/cli/dist/ui/server.js")
+          candidate=server.read_text()
+          before=(tmp/"before.js").read_text()
+          assert "let derivedDirty" in candidate and "let derivedDirty" not in before
+          env0={k:os.environ[k] for k in ["PATH","LANG"] if k in os.environ}
+          cli=["node",str(P("packages/cli/dist/main.js").resolve())]
+          def wall():return time.time_ns()/1e6
+          def cpu(proc):return sum(map(int,P(f"/proc/{proc.pid}/stat").read_text().split()[13:15]))*1000/os.sysconf("SC_CLK_TCK")
+          def run(n,phase,code,mode):
+           d=tmp/f"r2-{n}-{phase}-{mode}"
+           d.mkdir()
+           ws=d/"ws"
+           shutil.copytree(tmp/"seed",ws)
+           home=d/"home"
+           home.mkdir()
+           env=dict(env0,HOME=str(home),KAITU_DIR=str(ws),KAITU_LOCAL_STATE_DIR=str(home/"state"),KAITU_APP_HOME=str(home/"app"),TZ="UTC",NODE_OPTIONS="--require="+str(tmp/"local.cjs"))
+           probe=code.replace('const calendarPush = new CalendarPush(', 'options.calendarExecutor={upsert:async(e)=>e.id,remove:async()=>{}}; const calendarPush = new CalendarPush(').replace('const collectors = new CollectorService(', 'const realSync=calendarPush.sync.bind(calendarPush);calendarPush.sync=(...args)=>{console.log("R2CAL",Date.now());return realSync(...args)}; const collectors = new CollectorService(').replace('function changedFile(file, invalidateHome = true) {','function changedFile(file, invalidateHome = true) { if(/records\\.jsonl$|projects\\/project-0\\/STATUS\\.md$|health\\/data\\/workouts\\/[^/]+jsonl$/.test(file)) console.log("R2WATCH", Date.now(), file);').replace('home.refreshDerived();','console.log("R2REFRESH",Date.now()); home.refreshDerived();')
+           assert all(k in probe for k in ["R2CAL","R2WATCH","R2REFRESH","options.calendarExecutor={"])
+           server.write_text(probe)
+           proc=subprocess.Popen(cli+["ui","--dir",str(ws),"--no-open","--port","0"],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+           logs=[]
+           ctx=browser.new_context(locale="en-US")
+           try:
+            for line in proc.stdout:
+             m=re.search(r"http://127\.0\.0\.1:\d+",line)
+             if m:break
+            else:raise RuntimeError("server exited")
+            url=m.group()
+            threading.Thread(target=lambda:[logs.append(x.strip()) for x in proc.stdout],daemon=True).start()
+            ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(url+"/") else route.abort())
+            pg=ctx.new_page()
+            pg.add_init_script("""window.mark='';window.points=[];const now=()=>performance.timeOrigin+performance.now();const E=EventSource;window.EventSource=class extends E{constructor(...a){super(...a);this.addEventListener('message',()=>window.points.push(['sse',now()]))}};const j=Response.prototype.json;Response.prototype.json=async function(...a){let v=await j.apply(this,a);if(window.mark&&JSON.stringify(v)?.includes(window.mark))window.points.push(['data',now()]);return v};new MutationObserver(()=>{if(window.mark&&!window.started&&document.body?.innerText.includes(window.mark)){window.started=true;requestAnimationFrame(()=>requestAnimationFrame(()=>window.points.push(['paint',now()])))}}).observe(document,{subtree:true,childList:true,characterData:true})""")
+            pg.goto(url)
+            assert pg.evaluate("""async()=> (await fetch('/api/product/savePreferences',{method:'POST',headers:{'X-Kaitu':'1','Content-Type':'application/json'},body:JSON.stringify([{locale:'en',exploreEntries:['health']}])})).ok""")
+            pg.reload()
+            nav=lambda name:pg.get_by_role("navigation",name="Main navigation").get_by_role("button").filter(has_text=re.compile(name))
+            for page in ["projects","today","health"]:
+             if page=="projects":
+              nav("Library").click()
+              pg.get_by_role("button",name=re.compile("Projects")).first.click()
+              pg.get_by_role("button",name=re.compile("合成projects 0")).first.wait_for()
+             elif page=="today":nav("Today").click()
+             else:
+              nav("Explore").click()
+              pg.get_by_role("navigation",name="Explore modules").get_by_role("button",name="Health",exact=True).click()
+              pg.get_by_role("heading",name="Body",exact=True).first.wait_for()
+             marker=f"R2-{page}-{n}-{phase}-{mode}"
+             pg.evaluate("m=>{window.mark=m;window.points=[];window.started=false}",marker)
+             time.sleep(1)
+             idx=len(logs)
+             cp0=cpu(proc)
+             first=wall()
+             if mode!="single":
+              dest=ws/("inbox/notes/R2-batch-"+page)
+              dest.mkdir()
+              t=time.monotonic()
+              for k in range(2999):
+               if mode=="paced" and k%30==0:time.sleep(max(0,t+.1*(k//30)-time.monotonic()))
+               (dest/f"note-{k}.md").write_text(f"# Synthetic note {k}\n")
+             now=datetime.now(timezone.utc).isoformat(timespec="seconds")
+             if page=="projects":
+              f=ws/"projects/project-0/STATUS.md"
+              doc=f.read_text()
+              changed=re.sub(r'^title:.*          PY
+          "$RUNNER_TEMP/pw/bin/python" "$RUNNER_TEMP/check.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-external-change
+          path: ${{ runner.temp }}/evidence
+,"title: "+json.dumps(marker),doc,flags=re.M)
+              assert changed!=doc
+              f.write_text(changed)
+             else:
+              typ="workout" if page=="health" else "task"
+              record=dict(exercise=marker,modality="cardio",duration_min=10,ts=now) if page=="health" else dict(title=marker,status="open",ts=now)
+              f=ws/"inbox/agents"/(marker+".records.jsonl")
+              f.write_text(json.dumps(dict(type=typ,agent="R2",**record))+"\n")
+             landed=f.stat().st_mtime_ns/1e6 if f.exists() else wall()
+             until=time.monotonic()+18
+             while time.monotonic()<until:
+              pts=pg.evaluate("window.points")
+              if any(x[0]=="paint" for x in pts):break
+              time.sleep(.035)
+             time.sleep(1)
+             elapsed_cpu=cpu(proc)-cp0
+             seen=logs[idx:]
+             timestamps=lambda k:[int(x.split()[1]) for x in seen if x.startswith(k)]
+             row=dict(phase=phase,round=n,page=page,mode=mode,count=1 if mode=="single" else 3000,first=first,landed=landed,watch=[int(x.split()[1]) for x in seen if x.startswith("R2WATCH") and (marker in x or (page=="projects" and "project-0/STATUS" in x))][:2],calendar=timestamps("R2CAL"),refresh=timestamps("R2REFRESH"),cpu_ms=elapsed_cpu,points=pts)
+             print("SAMPLE",json.dumps(row),flush=True)
+             with (tmp/"evidence/samples.jsonl").open("a") as out:out.write(json.dumps(row)+"\n")
+             assert any(x[0]=="paint" for x in pts),(page,mode,pg.locator("body").inner_text()[:1300])
+           finally:
+            proc.terminate()
+            proc.wait()
+            ctx.close()
+            shutil.rmtree(d)
+          
+          with sync_playwright() as pw:
+           browser=pw.chromium.launch(executable_path=shutil.which("google-chrome"),args=["--disable-background-networking","--disable-background-timer-throttling","--disable-renderer-backgrounding"])
+           for n in range(10):
+            for phase,code in [("before",before),("after",candidate)]:
+             for mode in ["single","burst","paced"]:
+              run(n,phase,code,mode)
+           browser.close()
+          rows=[json.loads(x) for x in (tmp/"evidence/samples.jsonl").read_text().splitlines()]
+          assert len(rows)==180 and all(any(x[0]=="paint" for x in r["points"]) for r in rows)
+          
+          PY
+          "$RUNNER_TEMP/pw/bin/python" "$RUNNER_TEMP/check.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2-external-change
+          path: ${{ runner.temp }}/evidence
