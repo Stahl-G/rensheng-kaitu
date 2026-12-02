@@ -61,7 +61,7 @@ export function ArchitectureCard({
   return (
     <section className={css.handoff} aria-labelledby={`architecture-${project.slug}`}>
       <h3 id={`architecture-${project.slug}`}>{t("架构图", "Architecture")}</h3>
-      {project.architecture ? (
+      {project.architecture && (
         <>
           {html ? (
             <iframe
@@ -75,18 +75,11 @@ export function ArchitectureCard({
           )}
           <p className={own.meta}>
             {t(
-              `Archify 绘制，${new Date(project.architecture).toLocaleDateString(locale)} 交回。日报发现结构有大变化时会建议重画。`,
-              `Drawn with Archify, handed back ${new Date(project.architecture).toLocaleDateString(locale)}. The daily review suggests a redraw when the structure changes a lot.`,
+              `Archify · ${new Date(project.architecture).toLocaleDateString(locale)} 交回`,
+              `Archify · Received ${new Date(project.architecture).toLocaleDateString(locale)}`,
             )}
           </p>
         </>
-      ) : (
-        <p className={css.lead}>
-          {t(
-            "让在代码仓库里工作的编程 Agent 用 Archify 读代码画一张，画好会显示在这里。",
-            "Have a coding Agent working in the repository read the code and draw one with Archify. It appears here when done.",
-          )}
-        </p>
       )}
       <div className={css.row}>
         <button
@@ -98,8 +91,8 @@ export function ArchitectureCard({
           {busy
             ? t("正在准备…", "Preparing…")
             : project.architecture
-              ? t("用 Archify 重画", "Redraw with Archify")
-              : t("用 Archify 画架构图", "Draw with Archify")}
+              ? t("复制 Archify 重绘指令", "Copy Archify redraw prompt")
+              : t("复制 Archify 绘图指令", "Copy Archify prompt")}
         </button>
         {copied && (
           <output className={css.done}>

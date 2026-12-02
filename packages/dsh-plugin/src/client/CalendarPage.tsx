@@ -227,12 +227,8 @@ export function CalendarPage(props: CalendarPageProps & { initialAdding?: boolea
               />
             </label>
             <label>
-              {t("叫它什么", "Name")}
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={t("比如：家庭", "For example: Family")}
-              />
+              {t("日历名称（可选）", "Calendar name (optional)")}
+              <input value={name} onChange={(e) => setName(e.target.value)} />
             </label>
           </div>
           <div className={css["dialog-foot"]}>
