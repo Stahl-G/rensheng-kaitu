@@ -148,7 +148,13 @@ jobs:
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(url+"/") else route.abort())
             pg=ctx.new_page()
             pg.add_init_script("""window.h3={};document.addEventListener('pointerdown',()=>{if(window.h3.arm){window.h3.t=performance.now();window.h3.arm=false}},{capture:true});const f=window.fetch;window.fetch=async(...args)=>{const r=await f(...args);if(String(args[0]).endsWith('/health'))window.h3.headers=performance.now();return r};""")
-            api=lambda method,args:ctx.request.post(url+"/api/product/"+method,headers={"X-Kaitu":"1"},data=args)
+            pg.goto(url)
+            def api(method,args):
+             class Response:
+              def __init__(self,value):self.ok,self.body=value
+              def json(self):return self.body
+              def text(self):return str(self.body)
+             return Response(pg.evaluate("""async ([method,args])=>{const res=await fetch('/api/product/'+method,{method:'POST',headers:{'X-Kaitu':'1','Content-Type':'application/json'},body:JSON.stringify(args)});return [res.ok,await res.json()]}""",[method,args]))
             saved=api("savePreferences",[{"locale":"en","exploreEntries":["health"]}]);assert saved.ok,saved.text()
             pg.goto(url)
             def nav(name):return pg.get_by_role("navigation",name="Main navigation").get_by_role("button",name=name,exact=True)
@@ -198,6 +204,11 @@ jobs:
               pg.get_by_role("heading",name=re.compile("^(Body|身体)$")).first.wait_for()
               pg.evaluate("window.scrollTo(0,0)");painted();pg.screenshot(path=str(out/f"{lang}-{w}.png"))
             b.close()
+          except Exception:
+           if "pg" in locals():
+            try:print("VISIBLE",pg.locator("body").inner_text(timeout=1000)[:1400])
+            except Exception:pass
+           raise
           finally:
            p.terminate();p.wait();log.close()
           H3_SRC
