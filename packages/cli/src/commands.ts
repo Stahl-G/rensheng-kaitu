@@ -512,7 +512,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       } else {
         const { createMcpServer } = await import("./mcp/server.js");
         const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
-        const server = createMcpServer(ws, tools);
+        const server = createMcpServer(ws, tools, undefined, "local-mcp");
         await server.connect(new StdioServerTransport());
         close = () => server.close();
       }

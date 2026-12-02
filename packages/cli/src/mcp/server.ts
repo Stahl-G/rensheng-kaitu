@@ -1,5 +1,6 @@
 import {
   type AgentConnectionId,
+  KaituError,
   type OnboardingAi,
   type Workspace,
   addExperiences,
@@ -65,6 +66,7 @@ import {
 } from "@kaitu/core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { exceptionCode, mcpErrorText, mcpGithubStatus, mcpProjects, mcpSyncResult } from "./errors.js";
 
 export type ToolSet = "remote" | "all";
 type Operation = () => Promise<unknown>;
@@ -80,10 +82,11 @@ export function writeQueue() {
 
 export function createMcpServer(
   ws: Workspace,
-  tools: ToolSet = "all",
-  write = writeQueue(),
-  connection: AgentConnectionId = tools === "remote" ? "remote-mcp" : "local-mcp",
+  tools: ToolSet,
+  queue: ReturnType<typeof writeQueue> | undefined,
+  connection: AgentConnectionId,
 ) {
+  const write = queue ?? writeQueue();
   const server = new McpServer({ name: "kaitu", version: "0.0.0" }, { capabilities: { logging: {} } });
   const close = server.close.bind(server);
   server.close = async () => {
@@ -105,7 +108,7 @@ export function createMcpServer(
       return result(await operation());
     } catch (error) {
       return {
-        content: [{ type: "text" as const, text: error instanceof Error ? error.message : "操作失败" }],
+        content: [{ type: "text" as const, text: mcpErrorText(exceptionCode(error)) }],
         isError: true,
       };
     }
@@ -133,6 +136,11 @@ export function createMcpServer(
         ),
     );
   };
+  const notifyVersionFailure = async (error: unknown) => {
+    const message = mcpErrorText("VERSION_SAVE_FAILED");
+    console.error(message, error);
+    await server.sendLoggingMessage({ level: "error", data: message }).catch(() => {});
+  };
   const text = z.string().min(1);
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
   const type = text.describe("module.json 中已定义的记录类型，如 workout、meal");
@@ -151,22 +159,17 @@ export function createMcpServer(
     "memory_capture",
     "自动保存本次自然表达的个人事实、偏好或决定，无须逐条确认；AI估算/建议须标来源和不确定性。临时/引用/假设不进长期记忆。返回落盘回读与撤销用file；更正用replaces和expected，不覆盖原条。先按实体、时间、单位和上下文消解，只有仍影响后续行为的冲突才交conflict。重试复用原idempotency_key。",
     memoryCaptureSchema.shape,
-    (input) =>
-      captureMemory(ws, input, {
+    async (input) => {
+      const receipt = await captureMemory(ws, input, {
         scheduleVersion: (message) => {
           void write(async () => {
             const version = await snapshotNow(ws, message);
             if (!version && (await pendingWorkspaceFiles(ws)).length) throw new Error("版本尚未保存");
-          }).catch(async (error) => {
-            await server
-              .sendLoggingMessage({
-                level: "error",
-                data: `记忆文件已保存，可单条撤销；版本保存失败：${String(error)}`,
-              })
-              .catch(() => {});
-          });
+          }).catch(notifyVersionFailure);
         },
-      }),
+      });
+      return receipt.warning ? { ...receipt, warning: mcpErrorText("MEMORY_MAINTENANCE") } : receipt;
+    },
     true,
   );
   server.registerTool(
@@ -187,23 +190,11 @@ export function createMcpServer(
       let saved = false;
       const response = await wrap(async () => {
         if (!server.server.getClientCapabilities()?.elicitation?.form)
-          throw new Error(
-            pick(
-              locale,
-              "当前 AI 无法显示确认表单，尚未保存。请复制候选到开图「从常用的 AI 搬来记忆」预览并确认。",
-              "This AI cannot show a confirmation form. Nothing was saved. Copy the candidates into Kaitu’s memory import to preview and confirm.",
-            ),
-          );
+          throw new KaituError("Client lacks a confirmation form", "FORM_UNAVAILABLE");
         const preview = previewOnboardingMemory(ws, text, ai as OnboardingAi, { locale });
         try {
           if (preview.candidates.some((entry) => entry.target !== "memory"))
-            throw new Error(
-              pick(
-                locale,
-                "此入口只记事实、偏好和决定；目标、项目和方向请在开图搬记忆预览中选择去处。",
-                "Use Kaitu’s memory import to choose where goals, projects and directions belong.",
-              ),
-            );
+            throw new KaituError("Candidates require Kaitu’s memory import", "MEMORY_IMPORT_REQUIRED");
           if (!preview.candidates.length) return { candidates: [] };
           const source = onboardingContent(locale).ais.find((item) => item.id === ai)?.name;
           const response = await server.server.elicitInput(
@@ -256,13 +247,7 @@ export function createMcpServer(
                 if (!version && (await pendingWorkspaceFiles(ws)).length)
                   throw new Error("Version was not saved");
               } catch (error) {
-                const message = pick(
-                  locale,
-                  "记忆文件已保存，但版本保存失败。请检查文件夹权限，并在开图历史中核对后重试保存版本。",
-                  "The memory files were saved, but saving the version failed. Check folder permissions, then review Kaitu’s history and retry saving the version.",
-                );
-                console.error(message, error);
-                await server.sendLoggingMessage({ level: "error", data: message }).catch(() => {});
+                await notifyVersionFailure(error);
               }
             },
           );
@@ -278,9 +263,10 @@ export function createMcpServer(
       return response;
     },
   );
-  register("status", "读取今天计划、待确认数量、模块进度与近 7 天数据，无需确认。", {}, () =>
-    readStatus(ws, new Date(), connection),
-  );
+  register("status", "读取今天计划、待确认数量、模块进度与近 7 天数据，无需确认。", {}, () => {
+    const status = readStatus(ws, new Date(), connection);
+    return { ...status, projects: mcpProjects(status.projects) };
+  });
   register(
     "reading_pack",
     "现取与交接包相同的近况，不落盘；敏感记忆排除，财务按当前连接权限决定。",
@@ -472,9 +458,9 @@ export function createMcpServer(
     (input) => saveLearningCheckin(ws, input),
     true,
   );
-  register("project_list", "列出项目进度与下一步。", {}, () => listProjects(ws));
+  register("project_list", "列出项目进度与下一步。", {}, () => mcpProjects(listProjects(ws)));
   register("project_github", "读取项目 GitHub 快照与同步状态。", { slug: text }, ({ slug }) => {
-    return projectGithub(ws, slug);
+    return mcpGithubStatus(projectGithub(ws, slug));
   });
   register(
     "project_log",
@@ -504,7 +490,8 @@ export function createMcpServer(
       "project_sync",
       "只读链接文件夹并同步项目计数。",
       { slug: text.optional() },
-      ({ slug }) => (slug ? syncProject(ws, slug) : syncProjects(ws)),
+      async ({ slug }) =>
+        slug ? mcpSyncResult(await syncProject(ws, slug)) : (await syncProjects(ws)).map(mcpSyncResult),
       true,
     );
     register(
@@ -537,7 +524,10 @@ export function createMcpServer(
       ({ file, patch }) => {
         const type = patch.type === undefined ? undefined : memoryType(patch.type);
         if (patch.type !== undefined && !type)
-          throw new Error("记忆类型只能是 preference、fact、context、person、decision");
+          throw new KaituError(
+            "记忆类型只能是 preference、fact、context、person、decision",
+            "INVALID_MEMORY",
+          );
         return updateMemory(ws, file, { ...patch, type }, { actor: actor() });
       },
       true,
