@@ -1,0 +1,135 @@
+name: F2 synthetic finance year
+on:
+  push:
+    branches: [codex/1202b15-f2-finance-year]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile --filter @kaitu/core... --filter rensheng-kaitu
+      - run: pnpm --filter @kaitu/core... build
+      - name: Run synthetic year in an isolated home
+        shell: bash
+        run: |
+          export HOME="$(mktemp -d)"
+          export TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$HOME" "$TMPDIR"' EXIT
+          node --input-type=module <<'F2_SYNTHETIC'
+          import assert from "node:assert/strict";
+          import { mkdtempSync, rmSync } from "node:fs";
+          import { join } from "node:path";
+          import { tmpdir } from "node:os";
+          import { initWorkspace, addRecord, addRecords, updateRecord, deleteRecord, readRecords, stageFinanceUpload, previewFinanceImport, commitFinanceImport, financeCashflow, financeAccounts, financeInvestments, financeOverview, receiveBankNotification, bankNotificationCandidates } from "./packages/core/dist/index.js";
+          
+          const scale = 10n ** 18n;
+          function units(text) {
+            const [whole, fraction = ""] = String(text).replace(/^-/,"").split(".");
+            return BigInt(whole + fraction.padEnd(18,"0")) * (String(text).startsWith("-") ? -1n : 1n);
+          }
+          function fmt(n) {
+            const s=(n < 0n ? -n : n).toString().padStart(19,"0");
+            return (n<0n?"-":"")+s.slice(0,-18)+(s.slice(-18).replace(/0+$/,"") ? "."+s.slice(-18).replace(/0+$/,"") : "");
+          }
+          const cents=n=>fmt(BigInt(n)*scale/100n);
+          const dates=Array.from({length:365},(_,i)=>new Date(Date.UTC(2025,0,1+i)).toISOString().slice(0,10));
+          const accounts=[
+           ["Bank A","bank","CNY","120000"],["Bank B","bank","CNY","70000"],["Bank C","bank","USD","23000"],["Card","credit","CNY","1000"],["Broker","securities","USD","2500"]
+          ];
+          const balance=accounts.map(a=>units(a[3]));
+          const months=Array.from({length:12},()=>({income:0n,consumption:0n,returns:0n}));
+          const rates=new Map(dates.map((date,i)=>[date,i%2?"7.25":"7.5"]));
+          function book(a,day,amount,kind,investmentReturn="0"){
+           const v=units(amount), mult=units(accounts[a][2]==="USD"?rates.get(day):"1");
+           balance[a]+=(a===3?-v:v);
+           const m=months[Number(day.slice(5,7))-1];
+           if(kind==="income")m.income+=v*mult/scale;
+           if(kind==="expense"||kind==="refund")m.consumption-=v*mult/scale;
+           m.returns+=units(investmentReturn)*mult/scale;
+          }
+          const files=[];
+          function csv(key,a,header){const file={key,a,rows:[header]};files.push(file);return (row)=>file.rows.push(row.join(","));}
+          const a=csv("annual-bank",0,"记账日期,货币,交易金额,联机余额,交易摘要,对手信息,交易流水号");
+          const b=csv("second-bank",1,"记账日,支出,收入,币种,摘要,对方户名,流水号");
+          const c=csv("fx-bank",2,"记账日期,记账金额(收入),记账金额(支出),记账币种,摘要,对方户名,流水号");
+          for(let i=0;i<4990;i++){
+           const ix=i<4500?0:i<4750?1:2,day=dates[i%365],positive=i%5===0;
+           const amount=cents((positive?1:-1)*(10+(i*71)%9013));
+           book(ix,day,amount,positive?"income":"expense");
+           const memo="合成日常"+i,peer="SYN"+(i%31);
+           if(ix===0)a([day,"CNY",amount,"",memo,peer,"A"+i]);
+           else if(ix===1)b([day,positive?"":amount.slice(1),positive?amount:"","CNY",memo,peer,"B"+i]);
+           else c([day,positive?amount:"",positive?"":amount.slice(1),"USD",memo,peer,"C"+i]);
+          }
+          a(["2025-02-10","CNY","-123.45","","转账","Bank B","x-out"]);
+          b(["2025-02-10","","123.45","CNY","转账","Bank A","x-in"]);
+          book(0,"2025-02-10","-123.45","transfer");book(1,"2025-02-10","123.45","transfer");
+          a(["2025-12-08","CNY","-75.50","","信用卡还款","Card","pay-bank"]);book(0,"2025-12-08","-75.50","repay");
+          const card=csv("credit-card",3,"合成账单 2025年12月\n交易日,记账日,人民币金额,卡号末四位,交易摘要,交易流水号");
+          card(["12/01","12/02","91.23","9901","消费","card-charge"]);book(3,"2025-12-01","-91.23","expense");
+          card(["12/08","12/08","-75.50","9901","信用卡还款","pay-card"]);book(3,"2025-12-08","75.50","repay");
+          const wallet=csv("settlements",1,"交易时间,交易分类,交易对方,商品说明,收/支,金额,交易状态,交易订单号,原交易订单号,币种");
+          wallet(["2025-04-10","消费","SYN-A","item","支出","19.99","交易成功","original","","CNY"]);book(1,"2025-04-10","-19.99","expense");
+          wallet(["2025-04-12","退款","SYN-A","refund item","收入","4.56","退款成功","refund","original","CNY"]);book(1,"2025-04-12","4.56","refund");
+          wallet(["2025-10-13","消费","SYN-D","dup","支出","12.34","交易成功","dup-1","","CNY"]);book(1,"2025-10-13","-12.34","expense");
+          wallet(["2025-10-13","收入","SYN-P","precision","收入","0.100000000000000001","交易成功","tiny","","CNY"]);book(1,"2025-10-13","0.100000000000000001","income");
+          const dup=csv("overlap",1,"交易时间,交易类型,交易对方,商品,收/支,金额,当前状态,交易单号,币种");
+          dup(["2025-10-13","消费","SYN-D","dup","支出","12.34","支付成功","dup-2","CNY"]);
+          const xml='<FlexQueryResponse><Trades>\n<Trade assetCategory="STK" currency="USD" symbol="MOCK" tradeID="buy" dateTime="2025-03-01T10:00:00Z" quantity="10" tradePrice="10" tradeMoney="100" netCash="-100" buySell="BUY"/>\n<Trade assetCategory="STK" currency="USD" symbol="MOCK" tradeID="sell" dateTime="2025-04-01T10:00:00Z" quantity="4" tradePrice="15" tradeMoney="60" netCash="60" costBasis="40.00" buySell="SELL"/>\n<CashTransaction currency="USD" transactionID="div" dateTime="2025-05-01T10:00:00Z" type="Dividends" amount="3.21"/>\n<CashTransaction currency="USD" transactionID="fee" dateTime="2025-05-02T10:00:00Z" type="Broker Fee" amount="-0.31"/>\n</Trades></FlexQueryResponse>';
+          files.push({key:"broker",a:4,xml});
+          book(4,"2025-03-01","-100","buy");book(4,"2025-04-01","60","sale","20");book(4,"2025-05-01","3.21","dividend","3.21");book(4,"2025-05-02","-0.31","fee","-0.31");
+          const holding=csv("holdings",4,"快照时间,证券代码,证券名称,持仓数量,成本价,市价,币种");
+          holding(["2025-12-31","MOCK","Synthetic security","6","10","13","USD"]);
+          const expected={balances:balance.map(fmt),monthly:months.map(m=>Object.fromEntries(Object.entries(m).map(([k,v])=>[k,fmt(v)]))),annual:Object.fromEntries(["income","consumption","returns"].map(k=>[k,fmt(months.reduce((s,m)=>s+m[k],0n))]))};
+          const timing={};
+          async function timed(key,fn){const t=performance.now();const ret=await fn();(timing[key]??=[]).push(performance.now()-t);return ret;}
+          const opts={asOf:"2025-12-31T23:59:59+08:00",targetCurrency:"CNY"};
+          for(let run=0;run<10;run++){
+           const base=mkdtempSync(join(tmpdir(),"f2-synthetic-"));
+           try {
+           const ws=await initWorkspace(join(base,"ws"),{timeZone:"Asia/Shanghai",now:new Date("2024-12-30T04:00:00Z")});
+           const ts="2024-12-31T04:00:00Z";
+           const ids=accounts.map(([name,kind,currency,balance])=>addRecord(ws,"finance_account",{name,kind,currency,balance,balance_at:ts,ts,source:"synthetic"}).record.id);
+           addRecords(ws,"finance_fx_rate",dates.map(date=>({date,ts:date+"T00:00:00+08:00",from_currency:"USD",to_currency:"CNY",rate:rates.get(date),source:"synthetic-daily"})));
+           const notif=receiveBankNotification(ws,{sender:"test@cmbchina.com",subject:"招商银行交易通知",text:"招商银行尾号8810账户消费人民币8.12元，商户名称：SYN-N。",time:"2025-11-01T10:00:00+08:00"});
+           const noticeCount=readRecords(ws,"finance_transaction").length;
+           const previews={};
+           for(const f of files){
+           const file=stageFinanceUpload(ws,"synthetic"+(f.xml?".xml":".csv"),Buffer.from(f.xml??f.rows.join("\n"),"utf8"));
+           const options={account:ids[f.a]};
+           const p=await timed("preview/"+f.key,()=>previewFinanceImport(ws,file,options));
+           assert.deepEqual(p.errors,[]);previews[f.key]={added:p.added,candidates:p.candidate_duplicate,first:p.rows[0]?.reconciliation};
+           await timed("confirm/"+f.key,()=>commitFinanceImport(ws,file,options));
+           }
+           const rows=readRecords(ws,"finance_transaction"), get=id=>rows.find(r=>r.source_transaction_id===id);
+           const primary=get("dup-1"), overlap=get("dup-2"), original=get("original"), refund=get("refund");
+           const beforeReview=financeCashflow(ws,"2025-10-01","2025-10-31",opts).converted.consumption;
+           const samples={nRows:rows.length,transfer:[get("x-out").reconciliation,get("x-in").reconciliation,get("x-out").related_ids.includes(get("x-in").id)],repay:[get("pay-bank").category,get("pay-bank").amount,get("pay-card").category,get("pay-card").amount],refund:[refund.reconciliation,refund.related_ids.includes(original.id)],duplicate:[primary.reconciliation,overlap.reconciliation,primary.related_ids.includes(overlap.id),beforeReview.complete,beforeReview.excluded.length],precision:[get("tiny").amount,typeof get("tiny").amount],sale:[get("buy").amount,get("sell").amount,get("sell").cost??null],notification:[notif.recognized,noticeCount,bankNotificationCandidates(ws)[0]?.transaction_id],fees:get("fee").amount,dividend:get("div").amount};
+           // Simulate the explicit decision to keep the first statement and remove its confirmed duplicate.
+           deleteRecord(ws,"finance_transaction",overlap.id,{by:"user"});
+           updateRecord(ws,"finance_transaction",primary.id,{reconciliation:"ok",corrected_by_user:true,related_ids:[]},{by:"user"});
+           const monthly=[];
+           for(let i=0;i<12;i++){
+            const from=dates.find(d=>Number(d.slice(5,7))===i+1),to=dates.findLast(d=>Number(d.slice(5,7))===i+1);
+            const cf=await timed("month/"+from.slice(0,7),()=>financeCashflow(ws,from,to,opts));
+            monthly.push(Object.fromEntries(["income","consumption","returns"].map(k=>[k,cf.converted[k].complete?cf.converted[k].amount:null])));
+           }
+           const yr=await timed("annual",()=>financeCashflow(ws,dates[0],dates.at(-1),opts));
+           const ac=await timed("balances",()=>financeAccounts(ws,opts)),inv=await timed("investments",()=>financeInvestments(ws,opts));
+           const ov=await timed("overview",()=>financeOverview(ws,opts));
+           const fx=yr.converted.income.conversions.find(r=>r.original_amount!=="0");
+           const actual={balances:ids.map(id=>ac.accounts.find(a=>a.id===id).balance.amount),monthly,annual:Object.fromEntries(["income","consumption","returns"].map(k=>[k,yr.converted[k].complete?yr.converted[k].amount:null])),fx:fx&&[fx.original_amount,fx.rate,fx.rate_date,fx.amount],holding:inv.holdings.map(h=>[h.quantity.amount,h.cost.amount,h.valuation.amount,h.unrealized_gain.amount]),realized:inv.currencies.find(c=>c.currency==="USD")?.realized_gain.amount,pendingNotifications:ov.pending.filter(r=>r.reason==="bank_notification").length};
+           if(!run) console.log("F2_EVIDENCE "+JSON.stringify({expected,actual,samples,previews}));
+           console.log("F2_RUN "+(run+1)+" "+JSON.stringify(Object.fromEntries(Object.entries(timing).map(([k,v])=>[k,Number(v.at(-1).toFixed(2))]))));
+           } finally {rmSync(base,{recursive:true,force:true});}
+          }
+          console.log("F2_TIMES "+JSON.stringify(Object.fromEntries(Object.entries(timing).map(([k,v])=>{const s=v.toSorted((a,b)=>a-b);return [k,{n:s.length,median:(s[4]+s[5])/2,p95:s[9]}];}))));
+          F2_SYNTHETIC
