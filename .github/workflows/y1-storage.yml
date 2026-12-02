@@ -1,0 +1,411 @@
+name: Y1 storage relocation measurement
+on:
+  push:
+    branches: [codex/1202b17-y1-storage-move]
+    paths: [.github/workflows/y1-storage.yml]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [953c581492efb4e14abfc82563806ca58553c648, bf397f51d2b10119c4e58253dd4d148af4af4bea]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter rensheng-kaitu... build
+      - name: Prepare isolated tools
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/y1.XXXXXXXX")
+          echo "YBASE=$root" >> "$GITHUB_ENV"
+          mkdir "$root/bench" "$root/home"
+          ln -s "$GITHUB_WORKSPACE" "$root/src"
+          python3 -m venv "$root/venv"
+          "$root/venv/bin/pip" -q install playwright
+          command -v google-chrome
+      - name: Reconstruct the A1 seed
+        run: |
+          cat > "$YBASE/bench/generate.py" <<'Y1PY'
+          from collections import Counter, defaultdict
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess, os
+          
+          bench = Path(__file__).resolve().parent
+          repo = bench.parent / "src"
+          seed = bench / "seed"
+          home = bench / "seed-builder-home"
+          home.mkdir(exist_ok=True)
+          env = {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+          start = date(2023, 12, 3)
+          days = 1096
+          last = start + timedelta(days=days-1)
+          assert last == date(2026,12,2)
+          if seed.exists():
+              raise SystemExit("refusing to overwrite existing seed")
+          shutil.copytree(repo / "templates/kaitu", seed)
+          files = {}
+          counts = Counter()
+          tables = defaultdict(list)
+          def day(i):
+              return (start + timedelta(days=i)).isoformat()
+          def save(rel, content):
+              path = seed / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(content)
+              files[rel] = path.stat().st_size
+          def j(data):
+              return json.dumps(data, ensure_ascii=False, separators=(",",":"))
+          def doc(fm, title, body):
+              return "---\n"+"".join(f"{key}: {j(value)}\n" for key,value in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def ulid(ts_millis, index):
+              chars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+              n=(ts_millis << 80) | index
+              return "".join(chars[(n >> offset) & 31] for offset in range(125, -1, -5))
+          serial = 0
+          def record(label, directory, d, data):
+              global serial
+              serial += 1
+              dd=day(d)
+              ts=dd+"T12:00:00+08:00"
+              epoch_days=(start+timedelta(days=d)-date(1970,1,1)).days
+              oid=ulid((epoch_days*24+4)*3600*1000,serial)
+              row={"id":oid,"ts":ts,"by":"user",**data}
+              tables[directory+"/"+dd[:7]+".jsonl"].append(j(row))
+              counts[label]+=1
+          for i in range(days):
+              dd=day(i)
+              record("health", "health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+              record("health", "health/data/metrics",i,dict(kind="weight",value=60+i%7, unit="kg",source="synthetic"))
+              record("health", "health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+              record("health", "health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+              if i%2==0:
+                  record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+              for n in range(30):
+                  record("finance", "finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+              for n in range(4):
+                  record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+              for n in range(2):
+                  record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+                  record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):
+              record("tasks","me/data/tasks",days-1,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):
+              record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+              i=(days-1)*n//36
+              record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+              record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          for path, rows in tables.items():
+              save(path, "\n".join(rows)+"\n")
+          for n in range(2000):
+              dd=day((days-1)*n//1999)
+              name=f"合成记忆 {n}"
+              kind="person" if n%7==0 else "fact"
+              save(f"memory/item-{n:04}.md",doc(dict(type=kind,name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"))
+              counts["memories"]+=1
+          for n in range(500):
+              dd=day((days-1)*n//499)
+              save(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"))
+              counts["handoffs"]+=1
+          for n in range(400):
+              dd=day((days-1)*n//399)
+              save(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n")
+              counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+              for n in range(count):
+                  slug=("project" if area=="projects" else "topic")+f"-{n}"
+                  title=f"合成{area} {n}"
+                  save(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(days-1)+"T12:00:00+08:00",next=[]),title,"合成内容。"))
+                  save(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+                  if area=="projects":
+                      save(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+                  counts[area]+=1
+          for n in range(36):
+              save(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n")
+              counts["decisions"]+=1
+          for n in range(158):
+              dd=day((days-1)*n//157)
+              save(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n")
+              counts["reviews"]+=1
+          for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
+              (seed/path).mkdir(parents=True,exist_ok=True)
+          settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
+          (seed/".kaitu/config.json").write_text(j(settings)+"\n")
+          (seed/".kaitu/secrets.json").write_text("{}\n")
+          (seed/".kaitu/secrets.json").chmod(0o600)
+          hist=seed/".kaitu/history.git"
+          history_source=(repo/"packages/core/src/history.ts").read_text()
+          (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0])
+          def git(*args):
+              return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
+          git("init","-q","-b","main")
+          (hist/"kaitu-internal-history").write_text("kaitu\n")
+          git("add","--all")
+          env.update(GIT_AUTHOR_DATE=day(days-1)+"T12:00:00+08:00",GIT_COMMITTER_DATE=day(days-1)+"T12:00:00+08:00")
+          git("-c","user.name=Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","Synthetic three-year workspace")
+          h=hashlib.sha256()
+          for rel in sorted(tables):
+              h.update(rel.encode()+b"\0"+(seed/rel).read_bytes()+b"\0")
+          out={"kind":"substitute per batch7 D category counts; different fixture hash","counts":counts,"start":day(0),"end":day(days-1),"generated_files":len(files),"generated_bytes":sum(files.values()),"jsonl_sha256_path_nul_bytes_nul":h.hexdigest(),"seed_head":git("rev-parse","HEAD")}
+          (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n")
+          print(json.dumps(out,ensure_ascii=False))
+          Y1PY
+          python3 "$YBASE/bench/generate.py"
+      - name: Measure and check relocation
+        run: |
+          cat > "$YBASE/instrument.py" <<'Y1TRACE'
+          from pathlib import Path
+          import re
+          p=Path('packages/core/dist')
+          header='''import { appendFileSync as yAppend, writeFileSync as yWrite } from "node:fs";
+          function yRecord(name, start) {
+            if (process.env.Y_TRACE) yAppend(process.env.Y_TRACE, JSON.stringify([name, performance.now()-start])+"\\n");
+          }
+          '''
+          def wrap(file,names):
+              src=file.read_text()
+              for name,stage in names.items():
+                  m=re.search(r'(?:async )?function '+name+r'\([^\n]*\) \{\n',src)
+                  assert m,(file,name)
+                  end=src.index('\n}',m.end())
+                  src=src[:m.end()]+f'  const yStarted = performance.now(); try {{\n'+src[m.end():end]+f'\n  }} finally {{ yRecord("{stage}",yStarted); }}'+src[end:]
+              file.write_text(header+src)
+          wrap(p/'drive.js',{'move':'move','checkpoint':'history','verify':'verify','rememberWorkspace':'pointer'})
+          wrap(p/'sync-files.js',{'syncInventory':'inventory'})
+          wrap(p/'state-binding.js',{'setStateBinding':'binding'})
+          drive=p/'drive.js'
+          s=drive.read_text()
+          a='cpSync(source, target, { recursive: true, errorOnExist: true, force: false });'
+          assert a in s
+          s=s.replace(a,'const yCopy = performance.now(); try { '+a+' } finally { yRecord("copy", yCopy); }')
+          a='moveLocalState(join(old, ".kaitu"), state);'
+          assert a in s
+          s=s.replace(a,a+'''
+              if (process.env.Y_STOP && old === process.env.Y_STOP_ROOT) {
+                  yWrite(process.env.Y_STOP, JSON.stringify({old,state,target,pid:process.pid}));
+                  process.kill(process.pid,"SIGSTOP");
+              }
+          ''')
+          drive.write_text(s)
+          Y1TRACE
+          python3 "$YBASE/instrument.py"
+          cat > "$YBASE/measure.py" <<'Y1BENCH'
+          from pathlib import Path
+          import json, os, sys, time, shutil, hashlib, signal, subprocess as sp, tempfile, re, threading
+          from collections import Counter,defaultdict
+          from urllib.parse import urlparse
+          from playwright.sync_api import sync_playwright
+          p=Path(os.environ["YBASE"])
+          repo=Path.cwd()
+          cli=["node",str(repo/"packages/cli/dist/main.js")]
+          seed=p/"bench/seed"
+          checks=json.loads((p/"bench/seed-manifest.json").read_text())
+          assert checks["jsonl_sha256_path_nul_bytes_nul"]=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"
+          assert checks["generated_files"]==3753 and len(checks["counts"])==15
+          print("FIXTURE",json.dumps(checks),flush=True)
+          clock=lambda: time.monotonic_ns()/1e6
+          def emit(kind,**data):
+              print(kind,json.dumps(data,ensure_ascii=False,separators=(',',':')),flush=True)
+          def shas(root):
+              h={}
+              if root.is_dir():
+                  for base,dirs,names in os.walk(root):
+                      if Path(base)==root and '.kaitu' in dirs: dirs.remove('.kaitu')
+                      for name in names:
+                          f=Path(base)/name
+                          h[f.relative_to(root).as_posix()]=hashlib.sha256(f.read_bytes()).hexdigest()
+              return h
+          def digest(h):
+              a=hashlib.sha256()
+              for k,v in sorted(h.items()): a.update(k.encode()+b'\0'+v.encode()+b'\n')
+              return a.hexdigest()
+          def diff(a,b):
+              return {k:[a.get(k),b.get(k)] for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k)}
+          def private(root):
+              d=root/'.kaitu'
+              return sorted(x.name for x in d.iterdir()) if d.is_dir() else []
+          def environment(box):
+              home=box/'home'
+              home.mkdir()
+              return dict(PATH=os.environ["PATH"],HOME=str(home),LANG="C.UTF-8",TZ="Asia/Shanghai",
+                  XDG_CONFIG_HOME=str(home/'config'),XDG_CACHE_HOME=str(home/'cache'),XDG_DATA_HOME=str(home/'data'),XDG_STATE_HOME=str(home/'state'),
+                  KAITU_LOCAL_STATE_DIR=str(home/'state/kaitu'),TMPDIR=str(box),GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL='/dev/null',
+                  NODE_NO_WARNINGS='1',Y_TRACE=str(box/'trace'),HTTP_PROXY='http://127.0.0.1:9',HTTPS_PROXY='http://127.0.0.1:9',NO_PROXY='127.0.0.1,localhost')
+          def stages(env):
+              f=Path(env["Y_TRACE"])
+              totals=Counter()
+              if f.exists():
+                  for line in f.read_text().splitlines():
+                      k,v=json.loads(line); totals[k]+=v
+              return totals
+          def path_of(env):
+              f=Path(env['KAITU_LOCAL_STATE_DIR'])/'current-workspace.json'
+              return Path(json.loads(f.read_text())['root']) if f.is_file() else None
+          def run(env,source,args):
+              e=dict(env)
+              if source is not None: e['KAITU_DIR']=str(source)
+              begin=clock()
+              proc=sp.Popen(cli+list(map(str,args)),env=e,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
+              first=[]; so=[]; se=[]
+              def gather(pipe,dest):
+                  for line in pipe:
+                      if not first: first.append(clock()-begin)
+                      dest.append(line)
+              ts=[threading.Thread(target=gather,args=x) for x in [(proc.stdout,so),(proc.stderr,se)]]
+              for t in ts:t.start()
+              for t in ts:t.join()
+              return proc.wait(),''.join(so),''.join(se),clock()-begin,(first or [None])[0]
+          def verified(env,root,manifest):
+              if not (root/'.kaitu/config.json').is_file():return dict(present=False)
+              h=shas(root); delta=diff(manifest,h)
+              cfg=json.loads((root/'.kaitu/config.json').read_text())
+              state=Path(cfg.get('state_dir',root/'.kaitu'))
+              secret=state/'secrets.json'
+              return dict(present=True,files=len(h),sha=digest(h),diff=delta,configHash=hashlib.sha256((root/'.kaitu/config.json').read_bytes()).hexdigest(),private=private(root),external=state.is_relative_to(Path(env['KAITU_LOCAL_STATE_DIR'])),git=(state/'history.git/HEAD').is_file(),secret=secret.is_file() and json.loads(secret.read_text())=={"fixture":"Y1"},active=path_of(env)==root)
+          def restore(env,root,roundno,kind):
+              rel='memory/item-0000.md'
+              ret,out,err,*_=run(env,root,['history','--limit','500','--json-out'])
+              versions=json.loads(out) if ret==0 else []
+              seen=any(v['oid']==checks['seed_head'] for v in versions)
+              f=root/rel; expected=(seed/rel).read_bytes()
+              f.write_bytes(expected+b'\nY1 synthetic edit\n')
+              save,_,_,*_=run(env,root,['snapshot','-m','synthetic Y1 restore'])
+              rc,repl,err,*_=run(env,root,['restore',checks['seed_head'],rel,'--json-out'])
+              emit("RESTORE",group=kind,i=roundno,seedSeen=seen,n=len(versions),saved=save,code=rc,matches=f.read_bytes()==expected,reply=repl[:150],error=err[:180])
+          def launch(env,local):
+              proc=sp.Popen(cli+['ui','--no-open','--port','0'],env=dict(env,KAITU_DIR=str(local)),stdout=sp.PIPE,stderr=sp.DEVNULL,text=True)
+              for line in proc.stdout:
+                  m=re.search(r'http://(?:127\.0\.0\.1|localhost):\d+',line)
+                  if m:return proc,m[0]
+              raise RuntimeError('UI exited '+str(proc.wait()))
+          def prepare_ui(page,url):
+              page.goto(url,wait_until='domcontentloaded')
+              page.get_by_role('button',name=re.compile('^(设置|Settings)$')).first.click()
+              page.get_by_role('navigation',name=re.compile('^(设置分类|Settings sections)$')).get_by_role('button',name=re.compile('^(存放位置|Location)$')).click()
+          def ui_move(page,index,target):
+              form=page.locator('form').filter(has=page.locator('input[name="storage-provider"]'))
+              if not form.is_visible():
+                  page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)$')).click()
+              form.locator('input[type="radio"]').nth(index).check()
+              form.locator('input[required]').fill(str(target))
+              form.evaluate("""f=>{
+                window.y={start:null,feedback:null,text:null,done:null};
+                f.addEventListener('submit',()=>{const y=window.y;y.start=performance.now();
+                  const frame=()=>{if(y.done!==null)return;if(f.getAttribute('aria-busy')==='true' && y.feedback===null){
+                    y.feedback=performance.now()-y.start;y.text=f.querySelector('[type=submit]').textContent}
+                    if(!f.isConnected || (f.getAttribute('aria-busy')!=='true' && f.querySelector('[role=alert]'))){y.done=performance.now()-y.start;return}
+                    requestAnimationFrame(frame)};requestAnimationFrame(frame)}, {once:true,capture:true})
+              }""")
+              with page.expect_response(lambda r:'/api/product/moveStorage' in r.url) as wait:
+                  form.locator('button[type="submit"]').click()
+              resp=wait.value; body=resp.json()
+              page.wait_for_function('window.y && window.y.done!==null')
+              y=page.evaluate('window.y')
+              return resp.status<300,y['done'],y['feedback'],y['text'],body.get('error','') if isinstance(body,dict) else ''
+          def sample(kind,n,pw):
+              with tempfile.TemporaryDirectory(prefix='y1-',dir=p) as td:
+                  box=Path(td); env=environment(box); home=Path(env['HOME'])
+                  local=home/'kaitu'; shutil.copytree(seed,local)
+                  (local/'.kaitu/secrets.json').write_text('{"fixture":"Y1"}\n')
+                  # Two installed sync folders with existing, synthetic backup markers.
+                  for name in ['Dropbox','OneDrive']:
+                      f=home/name/'kaitu-ai-memory'; f.mkdir(parents=True)
+                      (f/'kaitu-backup.json').write_text('{"format":"kaitu-workspace","version":1,"text":true,"records":true}\n')
+                  ic=box/'plain-icloud'; dr=box/'My Drive'; ic.mkdir(); dr.mkdir()
+                  cloud1=ic/'kaitu-ai-memory'; cloud2=dr/'kaitu-ai-memory'; back=home/'returned'
+                  manifest=shas(local)
+                  if kind=='cli' and n==0:
+                      rc,o,e,*_=run(env,local,['validate','--json-out'])
+                      result=json.loads(o);emit('VALIDATE',code=rc,issues=len(result['issues']),first=result['issues'][:5],files=len(manifest),sha=digest(manifest))
+                  proc=browser=None
+                  try:
+                      if kind=='ui':
+                          proc,url=launch(env,local)
+                          browser=pw.chromium.launch(executable_path=shutil.which('google-chrome'),env=env,args=['--disable-background-networking','--no-sandbox'])
+                          page=browser.new_page(locale='zh-CN')
+                          page.route('**/*',lambda route:route.continue_() if urlparse(route.request.url).hostname in ('127.0.0.1','localhost') else route.abort())
+                          prepare_ui(page,url)
+                          if n==0:
+                              page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)$')).click()
+                              f=page.locator('form').filter(has=page.locator('input[name="storage-provider"]'))
+                              f.locator('input[type=radio]').nth(5).check()
+                              emit('CHOICE',folder=f.locator('input[required]').input_value(),message=f.inner_text(),disabled=f.locator('[type=submit]').is_disabled())
+                      def take(label,source,target,args,idx):
+                          before=stages(env)
+                          if kind=='cli':
+                              rc,out,err,total,first=run(env,source,args+['--json-out'])
+                              ok=rc==0; labeltext=None
+                          else:
+                              ok,total,first,labeltext,err=ui_move(page,idx,target)
+                          d=stages(env)-before
+                          v=verified(env,target,manifest)
+                          for k in ['private']:
+                              if v.get('external')==False: v[k]=[s for s in v[k] if s in ['history.git','secrets.json']]
+                          emit('SAMPLE',group=kind,i=n,path=label,ok=ok,ms=round(total,2),first=first,text=labeltext,error=err.strip()[:240],
+                              phases={k:round(d[k],2) for k in ['inventory','copy','move','binding','pointer','verify','history']},check=v)
+                          return v.get('present') and v.get('active')
+                      a=take('icloud',local,cloud1,['sync','enable','icloud','--dir',ic],2)
+                      if kind=='ui':
+                          if not a:a=take('ordinary-folder',local,cloud1,[],5)
+                          if not a:return
+                          a=take('cloud-to-drive',cloud1,cloud2,[],3)
+                      else:
+                          a=take('drive',local if not a else cloud1,cloud2,['sync','enable','drive','--dir',dr],3)
+                      if not a:return
+                      a=take('original-local',cloud2,local,['drive','disable','--to',local],1)
+                      if not a:
+                          a=take('new-local',cloud2,back,['drive','disable','--to',back],1)
+                          target=back
+                      else:target=local
+                      if a:
+                          if proc:
+                              browser.close();browser=None;proc.terminate();proc.wait();proc=None
+                          restore(env,target,n,kind)
+                  finally:
+                      if browser:browser.close()
+                      if proc and proc.poll() is None:proc.terminate();proc.wait()
+          def interrupt():
+              with tempfile.TemporaryDirectory(prefix='y1-interrupt-',dir=p) as tmp:
+                  box=Path(tmp);e=environment(box);local=Path(e['HOME'])/'kaitu';shutil.copytree(seed,local)
+                  cloud=box/'drive';cloud.mkdir();flag=box/'y1-stopped';target=cloud/'kaitu-ai-memory'
+                  env=dict(e,KAITU_DIR=str(local),Y_STOP=str(flag),Y_STOP_ROOT=str(local))
+                  proc=sp.Popen(cli+['sync','enable','drive','--dir',str(cloud)],env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+                  try:
+                      while not flag.is_file() and proc.poll() is None:time.sleep(.01)
+                      if not flag.is_file():raise RuntimeError('did not reach interruption point')
+                      marker=json.loads(flag.read_text());assert proc.pid==marker['pid']
+                      proc.kill();proc.wait()
+                  finally:
+                      if proc.poll() is None:proc.kill();proc.wait()
+                  rc,o,err,*_=run(e,None,['sync','status','--json-out'])
+                  retry,_,retryerr,*_=run(e,None,['sync','enable','drive','--dir',cloud,'--json-out'])
+                  state=Path(marker['state'])
+                  emit('INTERRUPT',phase='after private state rename before binding',exit=proc.returncode,reopen=rc,error=err.strip()[:200],manual=retry,manualError=retryerr.strip()[:220],atTarget=(target/'.kaitu/config.json').exists(),sourceConfig=(local/'.kaitu/config.json').exists(),savedHistory=(state/'history.git/HEAD').exists(),savedSecret=(state/'secrets.json').exists(),pointer=str(path_of(e)))
+          interrupt()
+          with sync_playwright() as pw:
+              for n in range(10):
+                  for kind in ['cli','ui']:
+                      try:sample(kind,n,pw)
+                      except Exception as err:emit('HARNESS_ERROR',group=kind,i=n,error=str(err)[:700])
+          Y1BENCH
+          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
+      - name: Check changed files and tests
+        if: ${{ always() && env.YBASE != '' }}
+        run: |
+          export HOME="$YBASE/home"
+          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
+          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
+      - name: Clean isolated data
+        if: ${{ always() && env.YBASE != '' }}
+        run: rm -rf -- "$YBASE"
