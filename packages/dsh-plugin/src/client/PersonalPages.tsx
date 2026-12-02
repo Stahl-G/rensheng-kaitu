@@ -25,6 +25,7 @@ import { WorkspaceBackup, type WorkspaceBackupRequest } from "./WorkspaceBackup.
 import { aiHandover } from "./connections.js";
 import dshBadge from "./dsh-badge.png";
 import { type Locale, providerDisplayName, useT, versionText } from "./i18n.js";
+import { call as readAiConnection } from "./useAiConnection.js";
 
 function VersionList(props: {
   versions: SettingsData["versions"];
@@ -181,7 +182,22 @@ export function PersonalPages(
   const [moving, setMoving] = useState(props.openMoveForm ?? false);
   const [opening, setOpening] = useState<"activate" | "initialize" | null>(null);
   const [workspacePath, setWorkspacePath] = useState("");
+  const section = props.view === "profile" ? "profile" : props.section;
   const [ai, setAi] = useState<SettingsData["ai"]>(null);
+  const [aiError, setAiError] = useState(false);
+  useEffect(() => {
+    if (!props.builtinAi || section !== "overview") return;
+    const request = new AbortController();
+    setAiError(false);
+    void readAiConnection<SettingsData["ai"]>(t, "askSettings", [], request.signal)
+      .then((value) => {
+        if (!request.signal.aborted) setAi(value);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setAiError(true);
+      });
+    return () => request.abort();
+  }, [props.builtinAi, section, t]);
   const [calendarError, setCalendarError] = useState("");
   const versionLimit = useRef(40);
   const loadAttempt = useRef(0);
@@ -289,7 +305,6 @@ export function PersonalPages(
         ? t("已移除 Key，下一次搜索生效", "Key removed. Applies to the next search.")
         : t("搜索设置已保存，下一次搜索生效", "Search settings saved. Applies to the next search."),
     );
-  const section = props.view === "profile" ? "profile" : props.section;
   const restoredMessage = t("已恢复版本", "Version restored");
   const showRestoreReceipt = section === "backup" && history && receipt === restoredMessage;
   const restoreReceipt = useRef<HTMLOutputElement>(null);
@@ -439,7 +454,9 @@ export function PersonalPages(
                             ? `${providerDisplayName(ai.providerName ?? "AI", t)} · ${ai.model}`
                             : t("还没连接", "Not connected")
                           : props.builtinAi
-                            ? t("尚未读取", "Status unknown")
+                            ? aiError
+                              ? t("状态读取失败", "Could not read status")
+                              : t("正在读取…", "Checking connection…")
                             : t("由 DSH 管理", "Managed by DSH"),
                       ],
                       [

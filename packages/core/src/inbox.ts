@@ -33,7 +33,7 @@ import { type ExperienceInput, addExperiences } from "./places.js";
 import { recordReference, recordRejectionHelp } from "./record-reference.js";
 import { addRecords, deleteRecord } from "./records.js";
 import { isoInZone, localDate, localTimeToInstant } from "./time.js";
-import type { Workspace } from "./workspace.js";
+import type { Workspace, WorkspaceWrite } from "./workspace.js";
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -488,7 +488,8 @@ export async function processInbox(
   ws: Workspace,
   options: {
     stableMs?: number;
-    write?: (operation: () => Promise<InboxResult>) => Promise<InboxResult>;
+    write?: WorkspaceWrite;
+    onProgress?: (count: number) => void;
   } = {},
 ): Promise<InboxResult> {
   if (!options.write) return processStableInbox(ws, options.stableMs);
@@ -502,26 +503,148 @@ export async function processInbox(
     newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
     witness.set(file, stamp(ws, file, stat));
   }
-  if (witness.size) await setTimeout(stabilityDelay(newestChange, options.stableMs));
-  return options.write(() => processStableInbox(ws, options.stableMs, witness));
+  if (witness.size) {
+    if (!phoneConsumerStatus(ws).paused) options.onProgress?.(witness.size);
+    await setTimeout(stabilityDelay(newestChange, options.stableMs));
+  }
+  const ready = new Map<string, string>();
+  const result = await options.write(() => processStableInbox(ws, options.stableMs, witness, ready));
+  let remaining = ready.size;
+  if (remaining !== witness.size) options.onProgress?.(remaining);
+  for (const entry of ready) {
+    // 让 HTTP 写请求有机会进入队列；每份重新取得收件箱锁并复核指纹。
+    await setTimeout(0);
+    await options.write(async () => {
+      if (phoneConsumerStatus(ws).paused) {
+        result.pending.push(entry[0]);
+        return;
+      }
+      const received = result.processed.length + result.notes.length;
+      const acquired = await withInboxLock(ws, async () => {
+        await applyObserved(ws, new Map([entry]), result);
+      });
+      if (!acquired) result.pending.push(entry[0]);
+      if (result.processed.length + result.notes.length > received) options.onProgress?.(--remaining);
+    });
+  }
+  if (result.processed.length || result.notes.length)
+    await options.write(async () => {
+      await withInboxLock(ws, async () => {
+        ws.writeJson(
+          INBOX_STATE,
+          { ...readInboxState(ws), lastProcessed: new Date().toISOString() },
+          { internal: true },
+        );
+        ensurePhoneConsumer(ws);
+      });
+    });
+  return result;
 }
 
-async function processStableInbox(ws: Workspace, stableMs?: number, witness?: ReadonlyMap<string, string>) {
+async function processStableInbox(
+  ws: Workspace,
+  stableMs?: number,
+  witness?: ReadonlyMap<string, string>,
+  ready?: Map<string, string>,
+) {
   const result = { processed: [] as string[], notes: [] as string[], pending: [] as string[] };
   observePhoneConsumer(ws, ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined);
-  if (phoneConsumerStatus(ws).paused) return result;
+  if (phoneConsumerStatus(ws).paused) {
+    for (const file of incomingFiles(ws)) result.pending.push(file);
+    return result;
+  }
   pullExternalHealthInbox(ws);
   if (!["inbox/agents", "inbox/health", "inbox/rejected"].some((dir) => ws.exists(dir))) return result;
+  try {
+    await withInboxLock(ws, async () => {
+      if (ws.exists("inbox/rejected")) {
+        for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
+          if (!entry.isFile() || entry.name.endsWith(".error.txt")) continue;
+          const file = `inbox/rejected/${entry.name}`;
+          const receipt = `${file}.error.txt`;
+          await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
+            result.notes.push(saveNote(ws, file, ws.exists(receipt) ? [ws.readText(receipt)] : []));
+            if (ws.exists(receipt)) rmSync(ws.resolve(receipt));
+          });
+        }
+        for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
+            result.notes.push(saveNote(ws, `inbox/rejected/${entry.name}`));
+          });
+        }
+        if (!readdirSync(ws.resolve("inbox/rejected")).length)
+          rmSync(ws.resolve("inbox/rejected"), { recursive: true });
+      }
+      const unavailable = ws.unavailableFiles("inbox");
+      const observed = new Map<string, string>();
+      let newestChange = 0;
+      const state = readInboxState(ws);
+      const previousConflicts = new Set(
+        Array.isArray(state.conflicts) ? state.conflicts.filter((file) => typeof file === "string") : [],
+      );
+      const conflicts = new Set<string>();
+      for (const file of incomingFiles(ws)) {
+        if (previousConflicts.has(file)) {
+          conflicts.add(file);
+          continue;
+        }
+        if (ws.shouldSkipSyncFile(file)) {
+          if (ws.conflictCopy(file)) conflicts.add(file);
+          continue;
+        }
+        if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) {
+          result.pending.push(file);
+          continue;
+        }
+        if (file.startsWith("inbox/agents/") && ws.scanText(file) === undefined) continue;
+        const stat = statSync(ws.resolve(file));
+        newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
+        const current = stamp(ws, file, stat);
+        if (witness && witness.get(file) !== current) {
+          result.pending.push(file);
+          continue;
+        }
+        observed.set(file, current);
+      }
+      // 先记住确实伴随原件出现的副本，再移走原件；普通编号文件只按本轮实际关联判定。
+      for (const file of previousConflicts) {
+        if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) conflicts.add(file);
+      }
+      if (
+        previousConflicts.size !== conflicts.size ||
+        [...conflicts].some((file) => !previousConflicts.has(file))
+      ) {
+        state.conflicts = conflicts.size ? [...conflicts] : undefined;
+        ws.writeJson(INBOX_STATE, state, { internal: true });
+      }
+      if (ready) {
+        for (const [file, fingerprint] of observed) ready.set(file, fingerprint);
+        return;
+      }
+      if (!observed.size) return;
+      // 已静置满观察窗口的文件直接复核指纹；新文件只等剩下的时间。
+      if (!witness) await setTimeout(stabilityDelay(newestChange, stableMs));
+      await applyObserved(ws, observed, result);
+      ws.writeJson(INBOX_STATE, { ...state, lastProcessed: new Date().toISOString() }, { internal: true });
+    });
+  } finally {
+    if (result.processed.length || result.notes.length) ensurePhoneConsumer(ws);
+  }
+  return result;
+}
+
+async function withInboxLock(ws: Workspace, operation: () => Promise<void>) {
   const lock = ws.resolve(".kaitu/cache/inbox.lock", { internal: true });
   mkdirSync(dirname(lock), { recursive: true });
   if (existsSync(lock)) {
     const pid = Number(readFileSync(lock, "utf8"));
-    if (!Number.isSafeInteger(pid) || pid <= 0) return result;
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
     try {
       process.kill(pid, 0);
-      return result;
+      return false;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return result;
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
       rmSync(lock, { force: true });
     }
   }
@@ -529,82 +652,16 @@ async function processStableInbox(ws: Workspace, stableMs?: number, witness?: Re
   try {
     fd = openSync(lock, "wx", 0o600);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return result;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw error;
   }
   try {
     writeFileSync(fd, String(process.pid));
-    if (ws.exists("inbox/rejected")) {
-      for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
-        if (!entry.isFile() || entry.name.endsWith(".error.txt")) continue;
-        const file = `inbox/rejected/${entry.name}`;
-        const receipt = `${file}.error.txt`;
-        await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
-          result.notes.push(saveNote(ws, file, ws.exists(receipt) ? [ws.readText(receipt)] : []));
-          if (ws.exists(receipt)) rmSync(ws.resolve(receipt));
-        });
-      }
-      for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
-        if (!entry.isFile()) continue;
-        await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
-          result.notes.push(saveNote(ws, `inbox/rejected/${entry.name}`));
-        });
-      }
-      if (!readdirSync(ws.resolve("inbox/rejected")).length)
-        rmSync(ws.resolve("inbox/rejected"), { recursive: true });
-    }
-    const unavailable = ws.unavailableFiles("inbox");
-    const observed = new Map<string, string>();
-    let newestChange = 0;
-    const state = readInboxState(ws);
-    const previousConflicts = new Set(
-      Array.isArray(state.conflicts) ? state.conflicts.filter((file) => typeof file === "string") : [],
-    );
-    const conflicts = new Set<string>();
-    for (const file of incomingFiles(ws)) {
-      if (previousConflicts.has(file)) {
-        conflicts.add(file);
-        continue;
-      }
-      if (ws.shouldSkipSyncFile(file)) {
-        if (ws.conflictCopy(file)) conflicts.add(file);
-        continue;
-      }
-      if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) {
-        result.pending.push(file);
-        continue;
-      }
-      if (file.startsWith("inbox/agents/") && ws.scanText(file) === undefined) continue;
-      const stat = statSync(ws.resolve(file));
-      newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
-      const current = stamp(ws, file, stat);
-      if (witness && witness.get(file) !== current) {
-        result.pending.push(file);
-        continue;
-      }
-      observed.set(file, current);
-    }
-    // 先记住确实伴随原件出现的副本，再移走原件；普通编号文件只按本轮实际关联判定。
-    for (const file of previousConflicts) {
-      if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) conflicts.add(file);
-    }
-    if (
-      previousConflicts.size !== conflicts.size ||
-      [...conflicts].some((file) => !previousConflicts.has(file))
-    ) {
-      state.conflicts = conflicts.size ? [...conflicts] : undefined;
-      ws.writeJson(INBOX_STATE, state, { internal: true });
-    }
-    if (!observed.size) return result;
-    // 已静置满观察窗口的文件直接复核指纹；新文件只等剩下的时间。
-    if (!witness) await setTimeout(stabilityDelay(newestChange, stableMs));
-    await applyObserved(ws, observed, result);
-    ws.writeJson(INBOX_STATE, { ...state, lastProcessed: new Date().toISOString() }, { internal: true });
-    return result;
+    await operation();
+    return true;
   } finally {
     closeSync(fd);
     rmSync(lock, { force: true });
-    if (result.processed.length || result.notes.length) ensurePhoneConsumer(ws);
   }
 }
 
@@ -738,7 +795,7 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
           }
           const note = errors.length || !prepared;
           if (note) result.notes.push(saveNote(ws, file, errors, sourceAgent(agent)));
-          if (seen && applied) {
+          if (seen && (applied || (note && file.endsWith(".proposal.json")))) {
             ledger.write({ ...ledger.read(), [seen]: { agent: sourceAgent(agent), records: [] } });
           }
           if (!note) {
