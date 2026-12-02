@@ -12,7 +12,7 @@ import type { Experience, LifeMapData } from "./places.js";
 import { progressRows } from "./progress-map.js";
 import { readRecords } from "./records.js";
 import { listTasks } from "./tasks.js";
-import { localDate, parseTs } from "./time.js";
+import { localDate, parseTs, shiftDate } from "./time.js";
 import type { Workspace } from "./workspace.js";
 
 type Overview = Awaited<ReturnType<typeof readOverviewPage>>;
@@ -137,7 +137,7 @@ export function buildPhoneToday(
 }
 
 export function buildPhoneWeek(data: Overview, generatedAt: string) {
-  const from = new Date(Date.parse(`${data.today}T12:00:00Z`) - 6 * 86400000).toISOString().slice(0, 10);
+  const from = shiftDate(data.today, -6);
   const metric = (key: string) => data.metrics.find((m) => m.key === key);
   const weight = metric("weight");
   return {
@@ -293,7 +293,7 @@ export function buildPhoneLibrary(ws: Workspace, data: Overview, generatedAt: st
   const tz = ws.timeZone();
   const day = (ts: string) => localDate(parseTs(ts), tz);
   const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-  const since = new Date(Date.parse(`${data.today}T12:00:00Z`) - 29 * 86400000).toISOString().slice(0, 10);
+  const since = shiftDate(data.today, -29);
   const items: {
     kind: string;
     title: string;

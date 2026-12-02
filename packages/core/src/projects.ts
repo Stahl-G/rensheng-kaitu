@@ -25,7 +25,7 @@ import {
   updateRecord,
 } from "./records.js";
 import { schemas } from "./schema.js";
-import { isoInZone, localDate, localMonth, localTimeToInstant, parseTs } from "./time.js";
+import { isoInZone, localDate, localMonth, localTimeToInstant, parseTs, shiftDate } from "./time.js";
 import { ulid } from "./ulid.js";
 import type { ModuleStatus } from "./workbench.js";
 import type { Workspace, WorkspaceWrite } from "./workspace.js";
@@ -241,7 +241,7 @@ export function listProjects(
   const now = options.now ?? new Date();
   const tz = ws.timeZone();
   const today = localDate(now, tz);
-  const from = new Date(Date.parse(`${today}T12:00:00Z`) - 6 * 86400000).toISOString().slice(0, 10);
+  const from = shiftDate(today, -6);
   // 指标只读一次，再按项目分组。
   const allMetrics = new Map<string, StoredRecord[]>();
   const warnings: ReadWarning[] = [];
@@ -321,7 +321,7 @@ export function listProjects(
             .at(-1) ?? null,
         recent7: {
           daily: Array.from({ length: 7 }, (_, i) => {
-            const date = new Date(Date.parse(`${from}T12:00:00Z`) + i * 86400000).toISOString().slice(0, 10);
+            const date = shiftDate(from, i);
             const current = words.filter((r) => metricDay(r) === date).at(-1);
             const previous = words.filter((r) => metricDay(r) < date).at(-1);
             const commits = metrics.filter((r) => r.kind === "commits" && metricDay(r) === date);
@@ -595,7 +595,7 @@ async function syncProjectLocal(ws: Workspace, slug: string, options: GithubOpti
     const now = options.now ?? new Date();
     const tz = ws.timeZone();
     const today = localDate(now, tz);
-    const firstDay = new Date(Date.parse(`${today}T12:00:00Z`) - 6 * 86400000).toISOString().slice(0, 10);
+    const firstDay = shiftDate(today, -6);
     const issues: { path: string; message: string }[] = [];
     const written: StoredRecord[] = [];
     function metric(kind: "words" | "commits", date: string, value: number, detail?: string[]) {

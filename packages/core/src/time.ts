@@ -104,6 +104,11 @@ export function localDate(date: Date, timeZone: string): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/** 按整日推移 YYYY-MM-DD，使用 UTC 避开当地夏令时切换。 */
+export function shiftDate(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + days * DAY).toISOString().slice(0, 10);
+}
+
 export function localMonth(date: Date, timeZone: string): string {
   return localDate(date, timeZone).slice(0, 7);
 }

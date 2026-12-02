@@ -6,7 +6,7 @@ import { listModules } from "./modules.js";
 import { type NewsFeedback, readNewsFeedback } from "./news-feedback.js";
 import { type StoredRecord, readRecords, updateRecord } from "./records.js";
 import { schemas } from "./schema.js";
-import { isoInZone, localDate, parseTs } from "./time.js";
+import { isoInZone, localDate, parseTs, shiftDate } from "./time.js";
 import { ulid } from "./ulid.js";
 import type { Workspace } from "./workspace.js";
 
@@ -233,9 +233,7 @@ export function readNews(ws: Workspace, now = new Date(), options: { partial?: b
   };
   const zone = ws.timeZone();
   const date = localDate(now, zone);
-  const from = new Date(`${date}T00:00:00Z`);
-  from.setUTCDate(from.getUTCDate() - 2);
-  const firstDay = from.toISOString().slice(0, 10);
+  const firstDay = shiftDate(date, -2);
   const recent = (readRecords(ws, "news_item", { onError }).filter(readable("news_item")) as NewsItem[])
     .filter((row) => {
       const published = parseTs(row.published_at ?? row.ts);

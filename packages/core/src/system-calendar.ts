@@ -7,7 +7,7 @@ import { parseFrontmatter } from "./frontmatter.js";
 import { localStateRoot } from "./local-state.js";
 import { stateBinding } from "./state-binding.js";
 import { listTasks } from "./tasks.js";
-import { localTimeToInstant } from "./time.js";
+import { localTimeToInstant, shiftDate } from "./time.js";
 import { type Goal, type ModuleStatus, type TodayPlan, statusFiles } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -76,8 +76,8 @@ export function calendarPushStore(ws: Workspace): CalendarPushStore {
 export function calendarPushEntries(ws: Workspace): CalendarPushEntry[] {
   if (!ws.exists("NOW.md")) return [];
   // 和今天页读同一份补齐后的数据：Agent 手写、没写 id 的时间段也有稳定 id。
-  const data = nowPlan(ws);
-  if (!data.date) return [];
+  const { date, blocks } = nowPlan(ws);
+  if (!date) return [];
   const previous = calendarPushStore(ws).read().entries;
   const tasks = listTasks(ws, { status: "all" });
   const related = new Map(tasks.map((task) => [task.id, task.title]));
@@ -92,10 +92,10 @@ export function calendarPushEntries(ws: Workspace): CalendarPushEntry[] {
   if (ws.exists("me/goals.json")) {
     for (const goal of ws.readJson<Goal[]>("me/goals.json")) related.set(goal.id, goal.title);
   }
-  return data.blocks.flatMap((block) => {
+  return blocks.flatMap((block) => {
     // 读不出的时间段（没标题、没 id）留给校验报出来，这里不同步。
     if (!block || typeof block.id !== "string" || typeof block.title !== "string") return [];
-    const id = `${data.date}/${block.id}`;
+    const id = `${date}/${block.id}`;
     const linkedTitle = block.ref ? related.get(block.ref) : undefined;
     if (block.kind === "task" && block.id.startsWith("next-") && block.ref && !taskIds.has(block.ref))
       return [];
@@ -106,10 +106,10 @@ export function calendarPushEntries(ws: Workspace): CalendarPushEntry[] {
       !block.end
     )
       return [];
-    const start = localTimeToInstant(`${data.date}T${block.start}:00`, ws.timeZone()).toISOString();
-    const nextDate = new Date(Date.parse(`${data.date}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+    const start = localTimeToInstant(`${date}T${block.start}:00`, ws.timeZone()).toISOString();
+    const nextDate = shiftDate(date, 1);
     const end = localTimeToInstant(
-      block.end === "24:00" ? `${nextDate}T00:00:00` : `${data.date}T${block.end}:00`,
+      block.end === "24:00" ? `${nextDate}T00:00:00` : `${date}T${block.end}:00`,
       ws.timeZone(),
     ).toISOString();
     if (Date.parse(end) <= Date.parse(start)) return [];
