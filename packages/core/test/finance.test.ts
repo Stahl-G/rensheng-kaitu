@@ -78,6 +78,7 @@ it("AC03：GBK 账单预览无写入，跨来源保留候选，重复提交没�
       ignored: 1,
       errors: [],
     });
+    expect(preview.rows[0]?.reconciliation).toBe("candidate_duplicate");
     expect(workspaceFileStamps(ws)).toEqual(stamps);
     expect(await history(ws)).toEqual(versions);
     expect(readRecords(ws, "finance_transaction")).toHaveLength(1);
