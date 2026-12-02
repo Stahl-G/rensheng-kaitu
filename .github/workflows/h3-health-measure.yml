@@ -156,7 +156,7 @@ jobs:
             ctx=b.new_context(locale="en-US",viewport=dict(width=1280,height=900))
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(url+"/") else route.abort())
             pg=ctx.new_page()
-            pg.add_init_script("""window.h3={};document.addEventListener('pointerdown',()=>{if(window.h3.arm){window.h3.t=performance.now();window.h3.arm=false}},{capture:true});const f=window.fetch;window.fetch=async(...args)=>{const r=await f(...args);if(String(args[0]).endsWith('/health'))window.h3.headers=performance.now();return r};const json=Response.prototype.json;Response.prototype.json=async function(...args){const value=await json.apply(this,args);if(this.url.endsWith('/api/product/health'))window.h3.jsonAt=performance.now();return value};""")
+            pg.add_init_script("""window.h3={};let pending=false; function check(){const h=window.h3;if(!h.t||h.complete!=null||pending)return; let ready=false; if(h.mode==='open')ready=Array.from(document.querySelectorAll('h2')).some(e=>e.textContent==='Body'&&e.getClientRects().length); if(h.mode==='range')ready=Array.from(document.querySelectorAll('button[aria-pressed="true"]')).some(e=>e.textContent==='7 days'&&e.getClientRects().length); if(h.mode==='history')ready=Array.from(document.querySelectorAll('details[open] dl')).some(e=>e.getClientRects().length); if(h.mode==='record')ready=document.body.innerText.includes(h.marker); if(!ready)return;pending=true;requestAnimationFrame(()=>requestAnimationFrame(()=>{pending=false;if(window.h3===h)h.complete=performance.now()}))} new MutationObserver(check).observe(document,{subtree:true,attributes:true,childList:true,characterData:true});document.addEventListener('toggle',check,true);document.addEventListener('pointerdown',()=>{if(window.h3.arm){window.h3.t=performance.now();window.h3.arm=false}},{capture:true});const f=window.fetch;window.fetch=async(...args)=>{const r=await f(...args);if(String(args[0]).endsWith('/health'))window.h3.headers=performance.now();return r};const json=Response.prototype.json;Response.prototype.json=async function(...args){const value=await json.apply(this,args);if(this.url.endsWith('/api/product/health'))window.h3.jsonAt=performance.now();return value};""")
             pg.goto(url)
             def api(method,args):
              class Response:
@@ -167,8 +167,8 @@ jobs:
             saved=api("savePreferences",[{"locale":"en","exploreEntries":["health"]}]);assert saved.ok,saved.text()
             pg.goto(url)
             def nav(name):return pg.get_by_role("navigation",name="Main navigation").get_by_role("button",name=name,exact=True)
-            def arm():
-             pg.evaluate("window.h3={arm:true}")
+            def arm(mode="open"):
+             pg.evaluate("mode=>window.h3={arm:true,mode}",mode)
             def painted():return pg.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(performance.now()))))")
             def go():
              nav("Today").click()
@@ -180,17 +180,17 @@ jobs:
              btn.wait_for()
              if btn.get_attribute("aria-current")!="page":btn.click()
              pg.get_by_role("heading",name="Body",exact=True).first.wait_for()
-             done=painted();v=pg.evaluate("window.h3");sample("open",ms=done-v["t"],feedback=(v.get("feedback",v["t"])-v["t"]) if "feedback" in v else None,headers_to_paint=done-v["headers"] if "headers" in v else None,json_to_paint=done-v["jsonAt"] if "jsonAt" in v else None)
+             pg.wait_for_function("h3.complete!=null");v=pg.evaluate("window.h3");done=v["complete"];sample("open",ms=done-v["t"],feedback=(v.get("feedback",v["t"])-v["t"]) if "feedback" in v else None,headers_to_paint=done-v["headers"] if "headers" in v else None,json_to_paint=done-v["jsonAt"] if "jsonAt" in v else None)
             for i in range(10):
              go()
              period=pg.get_by_role("button",name="7 days",exact=True)
              if period.count():
-              arm();period.first.click();pg.wait_for_function("""()=>Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="7 days"&&b.getAttribute("aria-pressed")==="true")""");done=painted();sample("range",ms=done-pg.evaluate("h3.t"))
+              arm("range");period.first.click();pg.wait_for_function("""()=>Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="7 days"&&b.getAttribute("aria-pressed")==="true")""");pg.wait_for_function("h3.complete!=null");sample("range",ms=pg.evaluate("h3.complete-h3.t"))
              elif i==0:sample("range-absent",reason="No date range control")
              tab=pg.get_by_role("tab",name="Body measurements",exact=True);tab.click()
              chart=pg.get_by_role("region",name="Weight trend",exact=True)
-             summary=chart.locator("summary");summary.scroll_into_view_if_needed();arm();summary.click()
-             chart.locator("details[open] dd").first.wait_for();done=painted();sample("history",ms=done-pg.evaluate("h3.t"))
+             summary=chart.locator("summary");summary.scroll_into_view_if_needed();arm("history");summary.click()
+             chart.locator("details[open] dd").first.wait_for();pg.wait_for_function("h3.complete!=null");sample("history",ms=pg.evaluate("h3.complete-h3.t"))
              if i==0:
               (out/"page.json").write_text(json.dumps(api("health",[]).json(),ensure_ascii=False))
               (out/"copy-en.txt").write_text(pg.locator("body").inner_text())
@@ -202,13 +202,13 @@ jobs:
              file=workspace/"health/data/workouts/2026-12.jsonl"
              def observe_write():
               while time.perf_counter()-t<30:
-               if marker in file.read_text():insertion["t"]=time.perf_counter();return
+               if marker in file.read_text():insertion["t"]=time.time()*1000;return
                time.sleep(.005)
-             t=time.perf_counter();watch=threading.Thread(target=observe_write,daemon=True);watch.start();writer=cliwrite(marker)
+             pg.evaluate("marker=>window.h3={mode:'record',marker,t:performance.now()}",marker);wall=time.time()*1000;t=time.perf_counter();watch=threading.Thread(target=observe_write,daemon=True);watch.start();writer=cliwrite(marker)
              pg.get_by_text(marker,exact=False).first.wait_for(timeout=30000)
-             painted();ms=(time.perf_counter()-t)*1000
+             pg.wait_for_function("h3.complete!=null");wall_done=pg.evaluate("performance.timeOrigin+h3.complete");ms=wall_done-wall
              output=writer.communicate()[0];assert writer.returncode==0,output
-             sample("record from CLI to visible",ms=ms,marker=marker,write_to_visible=ms-(insertion["t"]-t)*1000 if "t" in insertion else None)
+             sample("record from CLI to visible",ms=ms,marker=marker,write_to_visible=wall_done-insertion["t"] if "t" in insertion else None)
             for lang in ["en","zh-CN"]:
              assert api("savePreferences",[{"locale":lang,"exploreEntries":["health"]}]).ok
              for w,h in [(1280,900),(390,844)]:
