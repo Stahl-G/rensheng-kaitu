@@ -256,6 +256,7 @@ export function startPhoneSnapshots(
   let again = false;
   let closed = false;
   let generation = 0;
+  let fileChanged = false;
   let worker: Worker | undefined;
   let retiring: Promise<unknown> = Promise.resolve();
   function retire(active: Worker) {
@@ -326,13 +327,16 @@ export function startPhoneSnapshots(
     running = true;
     const root = ws.root;
     const request = generation;
+    fileChanged = false;
+    const obsolete = (prepared: PreparedPhoneSnapshots | undefined) =>
+      ws.root !== root || request !== generation || (fileChanged && !prepared?.before);
     trace?.("worker-start", request);
     try {
       const now = new Date();
       const prepared = await prepare(root, now);
       trace?.("worker-result", generation);
       if (closed) return;
-      if (ws.root !== root || request !== generation) {
+      if (obsolete(prepared)) {
         again = true;
         return;
       }
@@ -341,14 +345,18 @@ export function startPhoneSnapshots(
           trace?.("owner-running", generation);
           if (closed) return;
           if (
-            ws.root !== root ||
-            request !== generation ||
+            obsolete(prepared) ||
             (prepared.before && !projectionUnchanged(prepared.input, prepared.before))
           ) {
             again = true;
             return;
           }
           publishPhoneSnapshots(ws, prepared, now);
+          if (fileChanged) {
+            // The owner verified the originals after these notifications arrived.
+            clearTimeout(timer);
+            again = false;
+          }
           trace?.("published", generation);
         });
     } catch (error) {
@@ -366,9 +374,12 @@ export function startPhoneSnapshots(
       }
     }
   };
-  const schedule = () => {
+  const schedule = (verifyChange = false) => {
     if (closed) return;
-    generation++;
+    // Windows can report a directory change after the worker has already read
+    // its new contents. Validate its manifest inside the owner queue.
+    if (verifyChange) fileChanged = true;
+    else generation++;
     clearTimeout(timer);
     timer = setTimeout(() => void run(), 2000);
     timer.unref();
@@ -382,12 +393,12 @@ export function startPhoneSnapshots(
     const state = dirname(ws.resolve(".kaitu/cache", { internal: true }));
     for (const root of new Set([ws.root, state])) {
       try {
-        const watcher = watch(root, { recursive: true }, (_event, file) => {
+        const watcher = watch(root, { recursive: true }, (event, file) => {
           const path = String(file ?? "").replaceAll("\\", "/");
           const change = root === ws.root ? path : `.kaitu/${path}`;
           if (!path || !ignoredWorkspaceChange(change)) {
-            trace?.(`event:${_event}:${change}`, generation);
-            schedule();
+            trace?.(`event:${event}:${change}`, generation);
+            schedule(event === "change" && !!path);
           }
         });
         watcher.unref();
