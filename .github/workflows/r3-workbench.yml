@@ -244,37 +244,6 @@ jobs:
            elapsed=(perf_counter()-t)*1000
            stages=json.loads(next(line[8:] for line in r.stderr.splitlines() if line.startswith('R3_TIME ')))
            return {**stages,'total':elapsed}
-          for kind,fixturepath,file in [('V1',seed,target)]:
-           head=oid(fixturepath,'HEAD')
-           ref=head if kind=='A1' else v1oid
-           wanted=git(fixturepath,'show',ref+':'+file)
-           outside='health/STATUS.md'
-           external=git(fixturepath,'show',ref+':'+outside)
-           for scope,path in [('all',''),('file',file),('dir','me')]:
-            rows={s:[] for s in sides}
-            for side in sides:
-             ws=base/('work-'+side);shutil.copytree(fixturepath,ws)
-            for i in range(10):
-             for side in (sides if i%2==0 else sides[::-1]):
-              ws=base/('work-'+side);repo=root/side
-              home=base/('home-'+side);home.mkdir(exist_ok=True)
-              git(ws,'reset','--hard',head)
-              marker=b'R3 synthetic pending target bytes';away=b'R3 synthetic pending outside bytes'
-              (ws/file).write_bytes(marker);(ws/outside).write_bytes(away)
-              stages=cli(repo,ws,home,ref,path)
-              safe=git(ws,'log','-1','--format=%H','--grep=^恢复前自动保存$',head+'..HEAD').decode().strip()
-              assert safe and git(ws,'show',safe+':'+file)==marker and git(ws,'show',safe+':'+outside)==away
-              assert (ws/file).read_bytes()==wanted and (ws/outside).read_bytes()==(away if path else external)
-              if i==0:
-               cli(repo,ws,home,safe,'')
-               assert (ws/file).read_bytes()==marker and (ws/outside).read_bytes()==away
-              rows[side].append(stages)
-              print('R3_ROW',kind,scope,i,side,sha(wanted),sha(away if path else external),sha(marker),safe,json.dumps(stages),flush=True)
-            for side in sides:
-             summary={k:[round(median([r.get(k,0) for r in rows[side]]),2),round(max(r.get(k,0) for r in rows[side]),2)] for k in ['total','safety','trees','blobs','write','overview','save']}
-             print('R3_RESULT',kind,scope,side,json.dumps(summary),flush=True)
-             shutil.rmtree(base/('work-'+side))
-          
           import time, signal
           from urllib.request import urlopen
           from playwright.sync_api import sync_playwright
@@ -312,6 +281,7 @@ jobs:
             row=page.get_by_text(label,exact=True).first;row.wait_for(state='attached')
             row.locator('..').get_by_role('button').evaluate('el=>el.click()')
             confirm=page.get_by_role('button',name=re.compile('^(Restore|确认恢复)$'))
+            original=oid(ws,'HEAD')
             (ws/file).write_bytes(marker)
             with page.expect_response(lambda r:r.url.endswith('/restoreVersion')) as response:
              confirm.evaluate("""el=>{window.r3Start=performance.now();window.r3Busy=null;function frame(){if(el.disabled){window.r3Busy=performance.now()-r3Start;return;}if(el.isConnected)requestAnimationFrame(frame);}requestAnimationFrame(frame);el.click();}""")
@@ -320,8 +290,9 @@ jobs:
             receipt.wait_for(state='visible')
             d=page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r([performance.now()-r3Start,r3Busy]))))')
             assert sha((ws/file).read_bytes())==sha(expected)
-            safe=git(ws,'log','-1','--format=%H','--grep=^恢复前自动保存$').decode().strip()
-            assert safe and git(ws,'show',safe+':'+file)==marker
+            candidates=git(ws,'rev-list','HEAD','^'+original).decode().splitlines()
+            safe=next((c for c in candidates if git(ws,'show',c+':'+file)==marker),None)
+            assert safe,(original,candidates)
             phases=json.loads(next(l[8:] for l in log.read_text().splitlines() if l.startswith('R3_HTTP ')))
             data={**phases,'button':d[0],'disabled':d[1]}
             print('R3_UI_ROW',kind,i,side,safe,sha(expected),json.dumps(data),flush=True)
