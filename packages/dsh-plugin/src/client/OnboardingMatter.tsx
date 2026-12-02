@@ -408,11 +408,7 @@ export function OnboardingMatter(
             </details>
           )}
           <div className={css.matterActions}>
-            {organizing && (
-              <output className={v2.small}>
-                {t("AI 正在整理…", "AI is organizing…")}
-              </output>
-            )}
+            {organizing && <output className={v2.small}>{t("AI 正在整理…", "AI is organizing…")}</output>}
             <div className={css.footerActions}>
               {!props.clipboard &&
                 (props.builtin ? (
