@@ -78,9 +78,7 @@ export function HandoverPanel({
   };
   return (
     <section className={`${css.card} ${css["sub-form"]} ${css.handover}`} aria-labelledby="handover-title">
-      <h2 id="handover-title">
-        {t("把近况带给你常用的 AI", "Bring where you are to the AI you already use")}
-      </h2>
+      <h2 id="handover-title">{t("带去别的 AI 聊", "Take this to another AI")}</h2>
       {error && (
         <p role="alert" className={css.error}>
           {error}
@@ -112,9 +110,8 @@ export function HandoverPanel({
         )
       ) : (
         <>
-          <b>{t("1 · 选要带上的内容", "1 · Choose what to bring")}</b>
           <fieldset className={css.handoverSections}>
-            <legend className={css.sr}>{t("资料包内容", "Pack contents")}</legend>
+            <legend>{t("资料包内容", "Pack contents")}</legend>
             {pack.sections.map((section) => (
               <label key={section.id} data-empty={!section.lines.length}>
                 <input
@@ -151,9 +148,17 @@ export function HandoverPanel({
               </div>
             </div>
           )}
+          <label htmlFor="handover-text">{t("资料包预览", "Context pack preview")}</label>
+          <p id="handover-privacy" className={css.small}>
+            {pack.excluded}{" "}
+            {t(
+              "开图只复制到剪贴板，由你决定是否发送。",
+              "Kaitu only copies to the clipboard. You choose whether to send it.",
+            )}
+          </p>
           <textarea
             id="handover-text"
-            aria-label={t("资料包", "Context pack")}
+            aria-describedby="handover-privacy"
             ref={setArea}
             rows={10}
             value={text}
@@ -173,18 +178,15 @@ export function HandoverPanel({
                 )
               }
             >
-              {t("复制资料包", "Copy the pack")}
+              {t("复制资料包到剪贴板", "Copy pack to clipboard")}
             </button>
           </div>
-          <b>{t("2 · 把 AI 的回答贴回来", "2 · Paste the AI's answer back")}</b>
+          <label htmlFor="handover-answer">{t("AI 的回答", "AI reply")}</label>
           <textarea
-            aria-label={t("AI 的回答", "The AI's answer")}
+            id="handover-answer"
             rows={5}
             value={answer}
-            placeholder={t(
-              "粘贴 AI 按【目标】【现状】【下一步】回复的内容",
-              "Paste what the AI replied with [Goal], [Now] and [Next]",
-            )}
+            placeholder={t("【目标】【现状】【下一步】或【路径】", "[Goal], [Now], [Next] or [Path]")}
             onChange={(event) => setAnswer(event.target.value)}
           />
           <div className={css["dialog-foot"]}>
@@ -201,7 +203,7 @@ export function HandoverPanel({
                   .finally(() => setBusy(false));
               }}
             >
-              {busy ? t("正在读取…", "Reading…") : t("读取回答并核对", "Read and review")}
+              {busy ? t("正在读取…", "Reading…") : t("核对回答", "Review reply")}
             </button>
           </div>
         </>
