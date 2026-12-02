@@ -53,6 +53,7 @@ export function MediaPreview({
   }, [reference, load]);
   if (!reference) return null;
   const ready = image?.reference === reference;
+  const filename = reference.slice("media:".length).split("/").at(-1) || reference;
   return (
     <section className={styles.preview} aria-label={t("照片", "Photos")}>
       {references.length > 1 && (
@@ -72,19 +73,15 @@ export function MediaPreview({
       )}
       <figure>
         {ready && image.src ? (
-          <img
-            src={image.src}
-            alt={reference.slice(reference.lastIndexOf("/") + 1)}
-            onError={() => setImage({ reference, src: null })}
-          />
+          <img src={image.src} alt={filename} onError={() => setImage({ reference, src: null })} />
         ) : (
           <output>
             {!ready
               ? t("正在读取照片…", "Loading photo…")
               : /\.(heic|heif)$/i.test(reference)
                 ? t(
-                    "这张照片暂时不能在电脑上预览。原件仍保留在媒体库。",
-                    "This photo cannot be previewed on this computer yet. The original stays in your media library.",
+                    "无法预览此照片。请用支持 HEIC 或 HEIF 的应用打开。",
+                    "Preview unavailable. Open the photo in an app that supports HEIC or HEIF.",
                   )
                 : t(
                     "照片未找到或无法预览。请在设置 → 存放位置核对媒体库，并确认照片已下载。",
@@ -92,7 +89,10 @@ export function MediaPreview({
                   )}
           </output>
         )}
-        <figcaption className={css.small}>{reference}</figcaption>
+        <details className={css.small}>
+          <summary>{filename}</summary>
+          <code>{reference}</code>
+        </details>
       </figure>
     </section>
   );
@@ -133,8 +133,8 @@ export function MediaLocation(
       </p>
       <p className={css.small}>
         {t(
-          "选择这台电脑上的媒体库文件夹，用来查看手机记入的照片。新建媒体库默认名为 kaitu-media，已有文件夹无需改名。更换位置只修改本机绑定，不搬动原件。",
-          "Choose the media library folder on this computer to view photos captured on your phone. New libraries default to kaitu-media; existing folders can keep any name. Changing the location only updates this computer’s binding; originals stay in place.",
+          "更换媒体库只影响这台电脑，原件不会移动。",
+          "Changing this computer’s media folder leaves the originals in place.",
         )}
       </p>
       {error && (

@@ -3,6 +3,30 @@ import type { ExperienceSource } from "../types.js";
 import css from "./MapPage.module.css";
 import { useT } from "./i18n.js";
 
+function sourceMessage(message: string, t: ReturnType<typeof useT>) {
+  switch (message) {
+    case "来源链接不完整，请核对来源":
+      return t("来源链接不完整，请核对地址。", "The source link is incomplete. Check the address.");
+    case "这条经历尚未附可打开的原文路径":
+      return t("没有可打开的原文路径。", "No source file to open.");
+    case "这条资料没有附来源链接":
+      return t("未附来源链接。", "No source link.");
+    case "原文已移动或不在当前工作区，经历仍保留":
+      return t(
+        "未在当前工作区找到原文，请核对位置。",
+        "Source not found in this workspace. Check its location.",
+      );
+    case "来源不能读取隐藏目录":
+      return t(message, "Sources cannot be read from hidden folders.");
+    case "来源不能读取程序状态或隐藏目录":
+      return t(message, "Sources cannot be read from application state or hidden folders.");
+    case "经历不存在或已隐藏":
+      return t(message, "This record is missing or hidden.");
+  }
+  const missingLine = /^当前原文没有第 (\d+) 行，请核对来源定位$/.exec(message);
+  return missingLine ? t(message, `Line ${missingLine[1]} is missing. Check the source location.`) : message;
+}
+
 export function SourceEvidence({
   id,
   load,
@@ -77,7 +101,7 @@ export function SourceEvidence({
       {open && (
         <div aria-label={t("来源原文", "Source text")}>
           {busy && <output>{t("正在读取原文…", "Loading source…")}</output>}
-          {error && <p role="alert">{error}</p>}
+          {error && <p role="alert">{sourceMessage(error, t)}</p>}
           {source?.kind === "attachment" && attachment && (
             <>
               <p className={css.source}>
@@ -120,14 +144,7 @@ export function SourceEvidence({
                   source.text
                 )}
               </pre>
-              {source.truncated && (
-                <p className={css.secondary}>
-                  {t(
-                    "显示原文片段，完整资料保留在工作区。",
-                    "Showing an excerpt. The full source stays in your workspace.",
-                  )}
-                </p>
-              )}
+              {source.truncated && <p className={css.secondary}>{t("原文片段", "Source excerpt")}</p>}
             </>
           )}
           {source?.kind === "external" && (
@@ -136,22 +153,7 @@ export function SourceEvidence({
             </a>
           )}
           {source?.kind === "unavailable" && (
-            <p className={css.secondary}>
-              {t(
-                source.reason,
-                (
-                  {
-                    "来源链接不完整，请核对来源": "The source link is incomplete. Review its location.",
-                    这条经历尚未附可打开的原文路径: "This place has no source location to open yet.",
-                    "原文已移动或不在当前工作区，经历仍保留":
-                      "The source moved or is outside this workspace. The place is kept.",
-                  } as Record<string, string>
-                )[source.reason] ??
-                  (/^当前原文没有第 \d+ 行，请核对来源定位$/.test(source.reason)
-                    ? "This line is missing from the source. Review its location."
-                    : source.reason),
-              )}
-            </p>
+            <p className={css.secondary}>{sourceMessage(source.reason, t)}</p>
           )}
         </div>
       )}
