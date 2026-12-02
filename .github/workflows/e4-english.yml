@@ -1,0 +1,312 @@
+name: E4 English walkthrough
+on:
+  push:
+    branches: [codex/1202-b16-e4-english-walkthrough]
+    paths: [.github/workflows/e4-english.yml]
+permissions:
+  contents: read
+jobs:
+  walkthrough:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Build and package the web CLI
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          node scripts/package-web.mjs "$RUNNER_TEMP/e4-release"
+          cd "$RUNNER_TEMP/e4-release"
+          npm pack --silent --pack-destination "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/e4-evidence"
+          sha256sum "$RUNNER_TEMP"/rensheng-kaitu-*.tgz | tee "$RUNNER_TEMP/e4-evidence/package-sha256.txt"
+          npm install --global --prefix "$RUNNER_TEMP/e4-package" "$RUNNER_TEMP"/rensheng-kaitu-*.tgz --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty
+      - name: Install browser automation for the runner's Chrome
+        run: python -m pip install 'playwright==1.55.0'
+      - name: Walk the packaged UI using two empty workspaces
+        run: |
+          cat > "$RUNNER_TEMP/mock.py" <<'E4MOCK'
+          import json, re, time, uuid, threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from pathlib import Path
+
+          MODEL = 'e4-synthetic'
+          PAYLOADS = {
+           'workout': ('Log a 24-minute E4 trail walk as a cardio workout.', {'type':'workout','fields':{'modality':'cardio','exercise':'E4 trail walk','duration_min':24}}),
+           'meal': ('Log my E4 lentil lunch: lentils, 420 kcal and 20 g protein.', {'type':'meal','fields':{'meal':'午','items':[{'name':'E4 lentils'}],'kcal':420,'protein_g':20,'source':'user'}}),
+           'task': ('Add a task to pack the E4 gym bag.', {'type':'task','fields':{'title':'Pack the E4 gym bag','status':'proposed'}})
+          }
+          events=[]
+          class Handler(BaseHTTPRequestHandler):
+           def log_message(self,*args): pass
+           def reply(self,obj):
+            raw=json.dumps(obj).encode()
+            self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
+           def do_GET(self):
+            self.reply({'object':'list','data':[{'id':MODEL,'object':'model'}]})
+           def do_POST(self):
+            data=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))) or b'{}')
+            msgs=data.get('messages',[])
+            users=[i for i,m in enumerate(msgs) if m.get('role')=='user']
+            i=users[-1] if users else 0
+            request=json.dumps(msgs[i].get('content','')) if msgs else ''
+            key=next((k for k,(q,_) in PAYLOADS.items() if q in request),'ask')
+            supported=[t['function']['name'] for t in data.get('tools',[]) if 'function' in t]
+            tool=next((s for s in supported if s.endswith('kaitu_add_record')),None)
+            after=any(m.get('role')=='tool' for m in msgs[i+1:])
+            args=None
+            if key in PAYLOADS and tool and not after:
+             args=PAYLOADS[key][1]
+             if key=='task':
+              tasks=next((s for s in supported if s.endswith('kaitu_tasks')),None)
+              if tasks: tool=tasks; args={'operation':'add','task':{'title':'Pack the E4 gym bag'}}
+            response='E4 test reply: the local connection works.' if key=='ask' else 'E4 %s request finished.' % key
+            cid='call_'+uuid.uuid4().hex[:16]
+            call={'id':cid,'type':'function','function':{'name':tool,'arguments':json.dumps(args)}} if args else None
+            reason='tool_calls' if call else 'stop'
+            events.append({'route':self.path,'key':key,'tool':tool if args else None,'tool_result':after,'available':supported if key=='workout' and not after else [],'time':time.time()})
+            base={'id':'chatcmpl-'+cid,'created':int(time.time()),'model':MODEL}
+            if not data.get('stream'):
+             return self.reply({**base,'object':'chat.completion','choices':[{'index':0,'message':{'role':'assistant',**({'tool_calls':[call],'content':None} if call else {'content':response})},'finish_reason':reason}],'usage':{'prompt_tokens':12,'completion_tokens':8,'total_tokens':20}})
+            self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Cache-Control','no-cache');self.end_headers()
+            def chunk(delta,finish=None):
+             self.wfile.write(('data: '+json.dumps({**base,'object':'chat.completion.chunk','choices':[{'index':0,'delta':delta,'finish_reason':finish}]})+'\n\n').encode());self.wfile.flush()
+            chunk({'role':'assistant'})
+            chunk({'tool_calls':[{**call,'index':0}]} if call else {'content':response})
+            chunk({},reason); self.wfile.write(b'data: [DONE]\n\n');self.wfile.flush()
+          def provider():
+           server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+           threading.Thread(target=server.serve_forever,daemon=True).start()
+           return server
+          E4MOCK
+          cat > "$RUNNER_TEMP/e4.py" <<'E4UI'
+          import os, shutil, signal, subprocess, sys, traceback
+          from playwright.sync_api import sync_playwright
+          from mock import MODEL, PAYLOADS, events, provider
+          import json, time, re
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          OUT=Path(os.environ['RUNNER_TEMP'])/'e4-evidence'
+          OUT.mkdir(exist_ok=True)
+          TMP=Path(os.environ['RUNNER_TEMP'])
+          CLI=str(TMP/'e4-package/bin/kaitu')
+          def dump(path,data):
+           path.write_text(json.dumps(data,ensure_ascii=False,indent=1))
+          def money(text):
+           return bool(re.search(r'insufficient_quota|exceeded your.{0,20}quota|payment required|billing limit|spending limit',text,re.I))
+          def inspect_page(page,folder,label):
+           page.evaluate('() => document.fonts.ready')
+           page.screenshot(path=str(folder/(label+'.png')),animations='disabled')
+           layout=page.evaluate("""() => {
+           const items=[], add=(e,txt,role)=>{
+            if(!txt || items.length>=450)return;
+            const b=e.getBoundingClientRect(), s=getComputedStyle(e);
+            if(!b.width||!b.height||s.visibility==='hidden'||s.display==='none')return;
+            const clip=s.overflowX==='hidden'||s.overflowX==='clip'||s.textOverflow==='ellipsis';
+            items.push({txt:txt.trim().slice(0,500),role,box:[b.x,b.y,b.width,b.height].map(Math.round),clip:clip&&e.scrollWidth>e.clientWidth+2,visible:b.right>0&&b.left<innerWidth&&b.bottom>0&&b.top<innerHeight});
+           };
+           for(const e of document.querySelectorAll('body *')){
+            if(e.closest('script,style,svg,[hidden]')||e.tagName==='OPTION')continue;
+            const direct=Array.from(e.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim();
+            if(direct)add(e,direct,e.tagName);
+            else if(e.matches('button,input,textarea,select'))add(e,e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.innerText,e.tagName);
+           }
+           return {width:innerWidth,scrollWidth:document.documentElement.scrollWidth,height:innerHeight,lang:document.documentElement.lang,body:document.body.innerText,items};
+          }""")
+           dump(folder/(label+'.json'),layout)
+           # Scroll only a bounded number of distinct issue candidates into view for evidence, then restore scroll.
+           pos=page.evaluate("() => [...document.querySelectorAll('*')].filter(e=>e.scrollTop||e.scrollLeft).map(e=>[e,e.scrollTop,e.scrollLeft]).length")
+           snapnames=[]
+           for idx,item in enumerate(layout['items']):
+            if not re.search(r'[\u3400-\u9fff]',item['txt']) and not item['clip']: continue
+            if len(snapnames)>=15 or item['txt'] in snapnames: continue
+            if item['txt'] in ['中文','简体中文']: continue
+            matched=page.get_by_text(item['txt'],exact=True).filter(visible=True)
+            if not matched.count(): continue
+            el=matched.first
+            try:
+             el.scroll_into_view_if_needed(timeout=1600)
+             page.screenshot(path=str(folder/(label+'-i'+str(idx)+'.png')),animations='disabled')
+             snapnames.append(item['txt'])
+            except Exception: pass
+          def session(browser,width,port):
+           start=time.monotonic()
+           d=TMP/('e4-live-'+str(width));d.mkdir()
+           home=d/'home'; ws=d/'workspace'; state=d/'state'
+           for x in [home,ws,state]:x.mkdir()
+           folder=OUT/str(width);folder.mkdir(exist_ok=True)
+           env={'PATH':os.environ['PATH'],'HOME':str(home),'XDG_CONFIG_HOME':str(home/'config'),'XDG_CACHE_HOME':str(home/'cache'),'XDG_DATA_HOME':str(home/'data'),'LANG':'en_US.UTF-8','LC_ALL':'C.UTF-8','TZ':'UTC','KAITU_LOCAL_STATE_DIR':str(state),'KAITU_DIR':str(ws),'GIT_CONFIG_NOSYSTEM':'1','GIT_TERMINAL_PROMPT':'0','TMPDIR':str(d)}
+           server=provider()
+           ctx=browser.new_context(viewport={'width':width,'height':900 if width==1280 else 844},locale='en-US',timezone_id='UTC',device_scale_factor=1)
+           ctx.route(re.compile('^https?://'),lambda route:route.continue_() if re.match(r'^http://(127\.0\.0\.1|localhost):',route.request.url) else route.abort())
+           pg=ctx.new_page(); pg.set_default_timeout(6500)
+           stderr=open(folder/'app.log','w'); app=None
+           rows=[]; misc={}; overhead=[0.0]
+           def step(key,fn):
+            st=time.monotonic(); base=overhead[0]; status='ok';detail=None
+            try: detail=fn()
+            except Exception as e: status='blocked';detail=str(e).split('Call log:')[0][:650]
+            elapsed=round(time.monotonic()-st-(overhead[0]-base),3)
+            try: inspect_page(pg,folder,key)
+            except Exception as e: misc[key+'-screen']=str(e)[:200]
+            rows.append({'step':key,'seconds':elapsed,'status':status,'detail':detail})
+            dump(folder/'steps.json',rows);dump(folder/'misc.json',misc);dump(folder/'provider.json',events)
+            print(width,key,status,elapsed,str(detail)[:180],flush=True)
+           def snap(key):
+            t=time.monotonic()
+            try: inspect_page(pg,folder,key)
+            finally: overhead[0]+=time.monotonic()-t
+           def btn(name):return pg.get_by_role('button',name=name,exact=True)
+           def nav(name):
+            el=pg.get_by_role('navigation',name='Main navigation').get_by_role('button',name=re.compile('^'+name+r'(?:\b|$)')).first
+            el.click()
+            pg.wait_for_function("(name)=>[...document.querySelectorAll('nav button[aria-current=page]')].some(b=>b.innerText.startsWith(name))",arg=name)
+           def twoframes():pg.evaluate('() => new Promise(f=>requestAnimationFrame(()=>requestAnimationFrame(f)))')
+           def api(name,data):
+            v=pg.evaluate("""async ([name,data])=>{const r=await fetch('/api/product/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-Kaitu':'1'},body:JSON.stringify(data)});return [r.status,await r.json()]}""",[name,data])
+            if v[0]!=200: raise RuntimeError(str(v)[:350])
+            return v[1]
+           def first():
+            nonlocal app
+            subprocess.run([CLI,'init','--dir',str(ws),'--timezone','UTC'],cwd=d,env=env,stdout=stderr,stderr=stderr,check=True)
+            app=subprocess.Popen([CLI,'ui','--dir',str(ws),'--port',str(port),'--no-open'],cwd=d,env=env,stdout=stderr,stderr=stderr,start_new_session=True)
+            import socket
+            until=time.monotonic()+40
+            while time.monotonic()<until:
+             if app.poll() is not None: raise RuntimeError('UI exited '+str(app.returncode))
+             try:
+              with socket.create_connection(('127.0.0.1',port),.3): break
+             except OSError: time.sleep(.1)
+            pg.goto('http://127.0.0.1:'+str(port),wait_until='domcontentloaded')
+            pg.locator('#today-ask').wait_for()
+            pg.get_by_role('navigation',name='Main navigation').wait_for()
+            snap('first-empty')
+            # Use explicit English preference. Follows system until this point.
+            btn('Settings').click()
+            btn('Language and time zone').first.click()
+            pg.locator('#ui-language').select_option('en')
+            twoframes()
+            misc['locale']={'browser':pg.evaluate('navigator.language'),'selected':pg.locator('#ui-language').input_value()}
+            snap('language')
+            nav('Today')
+            goal=btn('Set a goal')
+            if goal.count() and goal.first.is_visible(): goal.first.click()
+            else:
+             btn('Settings').click()
+             guide=btn('Open setup guide')
+             if not guide.is_visible():
+              pg.get_by_role('navigation',name='Settings sections').get_by_role('button',name=re.compile('Overview')).first.click()
+             guide.first.click()
+            pg.locator('#onboarding-goal').fill('Build a walking routine')
+            snap('start-goal')
+            btn("That's it").click()
+            pg.locator('#onboarding-original').wait_for()
+            snap('start-original')
+            btn('Just save the text').click()
+            pg.locator('#today-ask').wait_for()
+            return 'Saved onboarding text; returned to Today.'
+           def configure():
+            opts={'choice':'builtin','provider':'kaitu-custom','baseURL':'http://127.0.0.1:'+str(server.server_port)+'/v1','api':'openai-completions','apiKey':'e4-synthetic-only','auth':'key','model':MODEL}
+            r=api('askConfigure',[opts])
+            if not r.get('configured'): raise RuntimeError('Provider did not report configured')
+            return 'Verified local model '+MODEL
+           def files_for(key):
+            hits=[]
+            for p in ws.rglob('*.jsonl'):
+             if '.git' in p.parts:continue
+             for line in p.read_text(errors='replace').splitlines():
+              try: r=json.loads(line)
+              except ValueError: continue
+              match=(r.get('exercise')=='E4 trail walk' if key=='workout' else 'E4 lentils' in str(r.get('items',[])) if key=='meal' else r.get('title')=='Pack the E4 gym bag')
+              if match:hits.append({'path':str(p.relative_to(ws)),'id':r.get('id'),'status':r.get('status'),'rev':r.get('rev')})
+            return hits
+           def chat(key):
+            nav('Ask')
+            area=pg.get_by_placeholder('Message Kaitu',exact=True)
+            area.wait_for()
+            q=PAYLOADS[key][0] if key in PAYLOADS else 'Does the E4 local connection work?'
+            area.fill(q)
+            btn('Send').click()
+            deadline=time.monotonic()+32
+            reply=pg.get_by_text('E4 test reply: the local connection works.' if key=='ask' else 'E4 '+key+' request finished.',exact=True)
+            while time.monotonic()<deadline:
+             if reply.count() and reply.last.is_visible(): break
+             approve=btn('Approve once')
+             if approve.count() and approve.last.is_visible() and approve.last.is_enabled(): approve.last.click()
+             if money(pg.locator('body').inner_text()):raise SystemExit('Paid or quota notice')
+             pg.wait_for_timeout(220)
+            else:raise RuntimeError('No visible deterministic reply within 32 s. '+pg.locator('body').inner_text()[-400:])
+            if key=='ask':return 'Reply visible from loopback model'
+            hits=files_for(key)
+            if not hits: raise RuntimeError('Assistant replied but structured record absent')
+            if key=='task':
+             snap('task-proposed')
+             nav('Today')
+             adopt=pg.get_by_role('button',name='Adopt',exact=True)
+             if hits[-1]['status']=='proposed':
+              adopt.first.click()
+              pg.wait_for_timeout(100)
+             hits=files_for(key)
+             if hits[-1]['status']!='open':raise RuntimeError('Task not open: '+str(hits))
+            return hits
+           def visit(name):
+            nav(name);twoframes()
+            if name=='Today':pg.locator('#today-ask').wait_for()
+            elif name=='Explore':pg.wait_for_function("()=>document.body.innerText.match(/Life map|Places|Directions|Explore modules|Health/)")
+            elif name=='Library':pg.get_by_role('searchbox').or_(pg.get_by_role('heading',name='Library',exact=True)).filter(visible=True).first.wait_for()
+            return pg.locator('h1:visible,h2:visible').all_inner_texts()[:6]
+           def settings():
+            btn('Settings').click()
+            pg.get_by_role('navigation',name='Settings sections').wait_for()
+            snap('settings-index')
+            btn('Language and time zone').first.click()
+            pg.locator('#ui-language').wait_for()
+            return pg.locator('#ui-language').input_value()
+           def health():
+            nav('Explore')
+            b=pg.get_by_role('button',name=re.compile(r'^Health(?:\b|$)')).filter(visible=True)
+            if b.count():b.first.click()
+            else:
+             nav('Library')
+             pg.get_by_role('button',name=re.compile(r'Health|Training and meals',re.I)).filter(visible=True).first.click()
+            twoframes(); snap('health')
+            for label in ['Training','Meals']:
+             b=pg.get_by_role('button',name=label,exact=True).or_(pg.get_by_role('tab',name=label,exact=True)).filter(visible=True)
+             if b.count():b.first.click();twoframes();snap('health-'+label.lower())
+           try:
+            step('01-first',first)
+            step('setup-provider',configure)
+            step('02-workout',lambda:chat('workout'))
+            step('03-meal',lambda:chat('meal'))
+            step('04-task',lambda:chat('task'))
+            step('05-today',lambda:visit('Today'))
+            step('06-explore',lambda:visit('Explore'))
+            step('07-library',lambda:visit('Library'))
+            step('08-ask',lambda:chat('ask'))
+            step('09-settings',settings)
+            step('verify-health',health)
+           finally:
+            misc['readback']={k:files_for(k) for k in PAYLOADS}
+            dump(folder/'misc.json',misc);dump(folder/'provider.json',events);events.clear()
+            ctx.close(); server.shutdown()
+            if app and app.poll() is None:os.killpg(app.pid,signal.SIGTERM)
+            stderr.close();shutil.rmtree(d)
+          with sync_playwright() as p:
+           browser=p.chromium.launch(executable_path=shutil.which('google-chrome') or shutil.which('chromium'),headless=True,args=['--no-sandbox'])
+           for w,port in [(1280,4870),(390,4871)]:session(browser,w,port)
+           browser.close()
+          E4UI
+          python "$RUNNER_TEMP/e4.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e4-english-evidence
+          path: ${{ runner.temp }}/e4-evidence
+          retention-days: 7
