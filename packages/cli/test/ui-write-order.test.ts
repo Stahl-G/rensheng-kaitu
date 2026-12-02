@@ -233,6 +233,34 @@ async function setup(
   return { ws, task, other, before, post };
 }
 
+it("恢复旧版时保留尚未存版的文件内容", async (context) => {
+  const scope = lifetime(context);
+  const { ws, before, task, post } = await setup(scope);
+  const saved = ws.readText(task.file);
+  const edited = saved.replace("合成任务", "合成的待存修改");
+  expect(edited).not.toBe(saved);
+  ws.writeText(task.file, edited);
+  const response = await post("restore", { version: before });
+  expect(response.status).toBe(200);
+  expect(ws.readText(task.file)).toBe(saved);
+  const versions = await history(ws);
+  const boundary = versions.findIndex((version) => version.oid === before);
+  expect(boundary).toBeGreaterThan(0);
+  const protectedContents = await Promise.all(
+    versions.slice(0, boundary).map(async ({ oid }) => {
+      const { blob } = await git.readBlob({
+        fs,
+        dir: ws.root,
+        gitdir: historyDirectory(ws),
+        oid,
+        filepath: task.file,
+      });
+      return Buffer.from(blob).toString();
+    }),
+  );
+  expect(protectedContents).toContain(edited);
+});
+
 it("日历网络未返回时任务可完成和存版本，恢复后不应用旧拉取", async (context) => {
   const scope = lifetime(context);
   const { signal } = scope;
