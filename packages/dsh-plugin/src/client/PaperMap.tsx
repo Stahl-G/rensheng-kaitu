@@ -288,12 +288,12 @@ export function PaperMap({
       setDetailStatus(navigator.onLine ? "unavailable" : "offline");
     };
     const waitForDetails = () => {
-      if (detailTimer) return;
+      if (disposed || detailTimer) return;
       setDetailStatus(null);
       detailTimer = setTimeout(failDetails, 8000);
     };
     const details = async () => {
-      if (options?.offline) return;
+      if (disposed || options?.offline) return;
       if (!m || m.getZoom() < 5 || remoteAttempted || !m.isStyleLoaded()) return;
       if (!navigator.onLine) {
         setDetailStatus("offline");
@@ -613,8 +613,27 @@ export function PaperMap({
       cityPopup.current = null;
       meMarker.current = null;
       map.current = null;
-      m?.remove();
-      if (!options?.workerUrl) URL.revokeObjectURL(worker);
+      const release = () => {
+        try {
+          m?.remove();
+        } finally {
+          if (!options?.workerUrl) URL.revokeObjectURL(worker);
+        }
+      };
+      // 同一容器重新初始化时先完整释放旧地图。切页移除了容器，先让新页面画出一帧。
+      if (!m || el.isConnected || document.hidden) {
+        release();
+      } else {
+        const frame = requestAnimationFrame(() => {
+          document.removeEventListener("visibilitychange", onHide);
+          setTimeout(release, 0);
+        });
+        function onHide() {
+          cancelAnimationFrame(frame);
+          release();
+        }
+        document.addEventListener("visibilitychange", onHide, { once: true });
+      }
     };
   }, [update, options]);
   const cameraKey = JSON.stringify(
