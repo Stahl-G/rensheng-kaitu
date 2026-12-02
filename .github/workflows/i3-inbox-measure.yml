@@ -1,0 +1,324 @@
+name: I3 inbox comparison
+on:
+  push:
+    branches: [codex/1202b22-i3-inbox-measure]
+    paths: ['.github/workflows/i3-inbox-measure.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: after
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: before
+          ref: 962450ec7af567ff9f37d90f811fb62bbf00d162
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: after/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build both revisions
+        run: |
+          for rev in before after; do (cd "$rev" && pnpm install --frozen-lockfile && pnpm build); done
+      - name: Rebuild A1 seed and alternate on one runner
+        run: |
+          mkdir -p bench isolated-home evidence
+          cat > bench/seed.py <<'PYSEED'
+          from collections import Counter, defaultdict
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess, os
+
+          bench = Path(__file__).resolve().parent
+          repo = bench.parent / "after"
+          seed = bench / "seed"
+          home = bench / "seed-builder-home"
+          home.mkdir(exist_ok=True)
+          env = {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+          start = date(2023, 12, 3)
+          days = 1096
+          last = start + timedelta(days=days-1)
+          assert last == date(2026,12,2)
+          if seed.exists():
+              raise SystemExit("refusing to overwrite existing seed")
+          shutil.copytree(repo / "templates/kaitu", seed)
+          files = {}
+          counts = Counter()
+          tables = defaultdict(list)
+          def day(i):
+              return (start + timedelta(days=i)).isoformat()
+          def save(rel, content):
+              path = seed / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(content)
+              files[rel] = path.stat().st_size
+          def j(data):
+              return json.dumps(data, ensure_ascii=False, separators=(",",":"))
+          def doc(fm, title, body):
+              return "---\n"+"".join(f"{key}: {j(value)}\n" for key,value in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def ulid(ts_millis, index):
+              chars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+              n=(ts_millis << 80) | index
+              return "".join(chars[(n >> offset) & 31] for offset in range(125, -1, -5))
+          serial = 0
+          def record(label, directory, d, data):
+              global serial
+              serial += 1
+              dd=day(d)
+              ts=dd+"T12:00:00+08:00"
+              epoch_days=(start+timedelta(days=d)-date(1970,1,1)).days
+              oid=ulid((epoch_days*24+4)*3600*1000,serial)
+              row={"id":oid,"ts":ts,"by":"user",**data}
+              tables[directory+"/"+dd[:7]+".jsonl"].append(j(row))
+              counts[label]+=1
+          for i in range(days):
+              dd=day(i)
+              record("health", "health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+              record("health", "health/data/metrics",i,dict(kind="weight",value=60+i%7, unit="kg",source="synthetic"))
+              record("health", "health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+              record("health", "health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+              if i%2==0:
+                  record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+              for n in range(30):
+                  record("finance", "finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+              for n in range(4):
+                  record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+              for n in range(2):
+                  record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+                  record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):
+              record("tasks","me/data/tasks",days-1,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):
+              record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+              i=(days-1)*n//36
+              record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+              record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          for path, rows in tables.items():
+              save(path, "\n".join(rows)+"\n")
+          for n in range(2000):
+              dd=day((days-1)*n//1999)
+              name=f"合成记忆 {n}"
+              kind="person" if n%7==0 else "fact"
+              save(f"memory/item-{n:04}.md",doc(dict(type=kind,name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"))
+              counts["memories"]+=1
+          for n in range(500):
+              dd=day((days-1)*n//499)
+              save(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"))
+              counts["handoffs"]+=1
+          for n in range(400):
+              dd=day((days-1)*n//399)
+              save(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n")
+              counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+              for n in range(count):
+                  slug=("project" if area=="projects" else "topic")+f"-{n}"
+                  title=f"合成{area} {n}"
+                  save(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(days-1)+"T12:00:00+08:00",next=[]),title,"合成内容。"))
+                  save(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+                  if area=="projects":
+                      save(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+                  counts[area]+=1
+          for n in range(36):
+              save(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n")
+              counts["decisions"]+=1
+          for n in range(158):
+              dd=day((days-1)*n//157)
+              save(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n")
+              counts["reviews"]+=1
+          for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
+              (seed/path).mkdir(parents=True,exist_ok=True)
+          settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
+          (seed/".kaitu/config.json").write_text(j(settings)+"\n")
+          (seed/".kaitu/secrets.json").write_text("{}\n")
+          (seed/".kaitu/secrets.json").chmod(0o600)
+          hist=seed/".kaitu/history.git"
+          history_source=(repo/"packages/core/src/history.ts").read_text()
+          (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0])
+          def git(*args):
+              return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
+          git("init","-q","-b","main")
+          (hist/"kaitu-internal-history").write_text("kaitu\n")
+          git("add","--all")
+          env.update(GIT_AUTHOR_DATE=day(days-1)+"T12:00:00+08:00",GIT_COMMITTER_DATE=day(days-1)+"T12:00:00+08:00")
+          git("-c","user.name=Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","Synthetic three-year workspace")
+          h=hashlib.sha256()
+          for rel in sorted(tables):
+              h.update(rel.encode()+b"\0"+(seed/rel).read_bytes()+b"\0")
+          out={"kind":"substitute per batch7 D category counts; different fixture hash","counts":counts,"start":day(0),"end":day(days-1),"generated_files":len(files),"generated_bytes":sum(files.values()),"jsonl_sha256_path_nul_bytes_nul":h.hexdigest(),"seed_head":git("rev-parse","HEAD")}
+          (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n")
+          print(json.dumps(out,ensure_ascii=False))
+          PYSEED
+          python3 bench/seed.py
+          python3 -c 'import json; assert json.load(open("bench/seed-manifest.json"))["jsonl_sha256_path_nul_bytes_nul"] == "9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"'
+          cat > bench/probe.py <<'PYTEST'
+          from pathlib import Path
+          import os, re, json, sys, subprocess as sp, time, datetime as dt, shutil, hashlib, threading, urllib.request as u, urllib.error, socket, signal, statistics, math, tempfile, contextlib
+          P=Path
+          root=P(os.environ['I2_ROOT'])
+          out=root/'evidence'; out.mkdir(exist_ok=True)
+          def clock(): return time.monotonic_ns()/1e6
+          def wall(): return time.time_ns()/1e6
+          def write(p,t): p.write_text(t)
+          def read(p): return p.read_text() if p.exists() else ''
+          def hashes(b): return hashlib.sha256(b).hexdigest()
+          def record(p,obj):
+              with p.open('a') as f: f.write(json.dumps(obj,ensure_ascii=False)+'\n')
+          def fixtures(ws):
+              directory=ws/'inbox/agents';directory.mkdir(parents=True,exist_ok=True)
+              today=dt.datetime.now(dt.timezone.utc).date(); rows=[]
+              types=['records.jsonl','digest.md','memory.json','proposal.json','note.md']
+              for i in range(290):
+                  kind=i%5; group=i//5; day=today-dt.timedelta(days=group%7); agent='sim-'+str(group//7)
+                  mark=f'I2-SYN-{i:03}-end'; name=f'w{i:03}.{types[kind]}'
+                  j=lambda x:json.dumps(x,ensure_ascii=False)
+                  content=[j(dict(type='task',title=mark,status='open',agent=agent))+'\n',f'---\ndate: {day}\nagent: {agent}\n---\n{mark}\n',j([dict(type='fact',name=mark,text=mark,agent=agent)]),j(dict(title=mark,start='18:00',end='18:30',agent=agent)),f'---\nagent: {agent}\n---\n{mark}\n'][kind]
+                  case='valid'
+                  if i in [10,20,30]: case='mixed';content+='{"type":\n'
+                  if i in [11,21,31]: case='wrong';content=content.replace(str(day),'not-a-date')
+                  if i in [12,22,32]: case='syntax';content=content[:-1]
+                  if i in [13,23,33]: case='wrong';content=j(dict(title=mark,agent=agent))
+                  if i in [35,40]: case='wrong';content=j(dict(type='NO_SUCH_TYPE',title=mark,agent=agent))
+                  if 290<=i<295: case='writing'
+                  if i>=295:
+                      case='conflict';name=rows[kind]['name'].replace('.', ' (conflicted copy).',1)
+                      content=rows[kind]['content']
+                  route='pending' if case in ('writing','conflict') else 'note' if kind==4 or case!='valid' else 'archive'
+                  row=dict(i=i,name=name,kind=kind,case=case,mark=mark,route=route,content=content)
+                  rows.append(row); path=directory/name
+                  write(path, content[:max(1,len(content)//2)] if case=='writing' else content)
+                  if case!='writing':
+                      stamp=time.time()-3600-(group%7)*86400;os.utime(path,(stamp,stamp))
+              return rows
+          def browser(port,path,obj=None):
+              d=None if obj is None else json.dumps(obj).encode()
+              with u.urlopen(u.Request(f'http://127.0.0.1:{port}'+path,data=d,headers={'Content-Type':'application/json'}),timeout=40) as res: return json.load(res).get('value')
+          def getport():
+              with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
+          def setup_browser(home):
+              port=getport();log=(home/'driver.log').open('w');drv=sp.Popen(['chromedriver',f'--port={port}'],stdout=log,stderr=log)
+              for _ in range(150):
+                  try:browser(port,'/status');break
+                  except OSError:time.sleep(.03)
+              sess=browser(port,'/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-extensions','--lang=zh-CN','--window-size=1280,900','--user-data-dir='+str(home/'chrome')]}}}})['sessionId']
+              base='/session/'+sess
+
+              return drv,port,base
+          def waitfor(check,limit,proc=None):
+              ts=clock()
+              while clock()-ts<limit*1000:
+                  x=check()
+                  if x:return x
+                  if proc is not None and proc.poll() is not None:raise Exception('child exited '+str(proc.returncode))
+                  time.sleep(.02)
+              raise Exception('observation window elapsed')
+          if sys.argv[1]=='cli':
+              for label in ['before','after']:
+                  dist=root/label/'packages/core/dist'
+                  for name in ['overview.js','home-worker.js','phone-worker.js']:
+                      path=dist/name
+                      code=path.read_text()
+                      regex=r'(function prepareOverview\([^\n]*\) \{)'
+                      if name!='phone-worker.js':assert len(re.findall(regex,code))==1,(path,code.count('prepareOverview('))
+                      if not re.search(regex,code):continue
+                      mark="""\nif(process.env.I3_TRACE){const stack=new Error().stack.split('\\n').slice(2,9);const caller=stack.some(x=>x.includes('snapshotNow'))?'version':stack.some(x=>x.includes('batchOverview'))?'batch':I3thread?'home/phone-worker':'main-other';I3append(process.env.I3_TRACE,JSON.stringify({at:Date.now(),caller,stack,thread:I3thread})+'\\n')}\n"""
+                      code=re.sub(regex,lambda m:m[0]+mark,code)
+                      path.write_text("import {appendFileSync as I3append} from 'node:fs';import {threadId as I3thread} from 'node:worker_threads';\n"+code)
+          def run_case(label,n,mode):
+              case=P(tempfile.mkdtemp(dir=root));ws=case/'workspace';home=case/'home';home.mkdir()
+              shutil.copytree(root/'bench/seed',ws)
+              env=dict(PATH=os.environ['PATH'],HOME=str(home),TZ='UTC',LANG='C.UTF-8',KAITU_LOCAL_STATE_DIR=str(case/'state'),XDG_CONFIG_HOME=str(home/'config'),XDG_CACHE_HOME=str(home/'cache'),GIT_CONFIG_NOSYSTEM='1')
+              if mode=='cli':env['I3_TRACE']=str(case/'overview.jsonl')
+              cli=['node',str(root/label/'packages/cli/dist/main.js')]
+              log=case/'ui.log';driver=proc=None
+              result=dict(label=label,n=n,mode=mode)
+              try:
+                  if mode=='ui':
+                      driver,port,base=setup_browser(home)
+                      with log.open('w') as stream:proc=sp.Popen(cli+['ui','--port','0','--no-open','--dir',str(ws)],env=env,stdout=stream,stderr=stream)
+                      url=waitfor(lambda:re.search(r'http://127\.0\.0\.1:\d+',read(log)),90,proc)[0]
+                      browser(port,base+'/url',{'url':url})
+                      js=lambda script:browser(port,base+'/execute/sync',{'script':script,'args':[]})
+                      waitfor(lambda:js("return !!document.querySelector('#today-ask')"),90,proc)
+                      mark=f'I3-22-note-{label}-{n}'
+                      js("""const old=window.fetch;window.fetch=async(...args)=>{const res=await old(...args);if(String(args[0]).endsWith('/captureOnce')){const receipt=await res.clone().json();window.captureResult={ms:performance.now()-window.saveStart,receipt,status:res.status}}return res};return true""")
+                      field=js("return document.querySelector('#today-ask')")
+                      browser(port,base+'/element/'+field['element-6066-11e4-a52e-4f735466cecf']+'/value',{'text':mark})
+                      time.sleep(2)
+                  started=wall()
+                  rows=fixtures(ws)
+                  names=[r['name'] for r in rows]
+                  if mode=='cli':
+                      t=clock()
+                      p=sp.run(cli+['inbox','process','--dir',str(ws)],env=env,capture_output=True,text=True)
+                      result['cliMs']=clock()-t
+                      if p.returncode:raise ValueError(p.stderr[-2000:])
+                      gd=ws/'.kaitu/history.git'
+                      raw=sp.check_output(['git','--git-dir='+str(gd),'log','--reverse','--no-renames','--name-only','--format=@@%H','HEAD'],text=True)
+                      versions={}
+                      for line in raw.splitlines():
+                          if line.startswith('@@'):oid=line[2:];versions[oid]=[]
+                          elif line:versions[oid].append(line)
+                      imported={oid:paths for oid,paths in versions.items() if any(p.startswith(('inbox/notes/','inbox/processed/')) and any(p.endswith('/'+name) or p.endswith('/'+name+'.md') for name in names) for p in paths)}
+                      result['versions']=len(imported)
+                      record(out/'versions.jsonl',dict(label=label,n=n,commits=imported))
+                      assert len(imported)==290, f'{len(imported)} separate versions'
+                  else:
+                      directory=ws/'inbox/agents'
+                      def underway():
+                          remaining=sum((directory/name).exists() for name in names)
+                          return remaining if 0 < remaining < len(names) else None
+                      result['remainingAtSubmit']=waitfor(underway,180,proc)
+                      js("window.saveStart=performance.now();document.querySelector('#today-ask').closest('form').requestSubmit();return true")
+                      capture=waitfor(lambda:js('return window.captureResult'),90,proc)
+                      receipt=capture['receipt']
+                      assert capture['status']==200 and receipt['status']=='saved'
+                      assert mark in (ws/receipt['path']).read_text()
+                      result.update(captureMs=capture['ms'],status=receipt['status'],path=receipt['path'],originalVerified=True)
+                      waitfor(lambda:not any((directory/name).exists() for name in names),180,proc)
+                  print(json.dumps(result),flush=True)
+                  record(out/'samples.jsonl',result)
+              except Exception:
+                  print(read(log)[-2500:],flush=True);raise
+              finally:
+                  if driver:
+                      try:
+                          with u.urlopen(u.Request(f'http://127.0.0.1:{port}'+base,method='DELETE')):pass
+                      finally:driver.terminate();driver.wait(timeout=15)
+                  if proc and proc.poll() is None:
+                      proc.send_signal(signal.SIGINT)
+                      try:proc.wait(timeout=30)
+                      except sp.TimeoutExpired:
+                          print('teardown: SIGINT exceeded 30s',label,n,flush=True)
+                          proc.kill();proc.wait()
+                  shutil.rmtree(case)
+          mode=sys.argv[1]
+          for n in range(1 if mode=='ui' else 2,11):
+              for label in (['before','after'] if n%2 else ['after','before']):
+                  run_case(label,n,mode)
+          PYTEST
+          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" ui' i3 "$PATH" "$PWD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: i3-receipts
+          path: |
+            evidence
+            bench/seed-manifest.json
+      - name: Add CLI pairs two through ten on the same runner
+        run: |
+          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" cli' i3 "$PATH" "$PWD"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: i3-results
+          path: |
+            evidence
+            bench/seed-manifest.json
