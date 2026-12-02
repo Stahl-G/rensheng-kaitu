@@ -1,13 +1,88 @@
 import { readdirSync } from "node:fs";
-import { type ReadWarning, readIssue } from "./errors.js";
+import { normalizeDocument } from "./doc-input.js";
+import { KaituError, type ReadWarning, readIssue, readWarning } from "./errors.js";
+import { parseFrontmatter } from "./frontmatter.js";
 import { buildHealthDashboard, estimated } from "./health-dashboard.js";
+import { historyNeedsRetry } from "./history.js";
+import { normalizeLocale, pick, readPreferences } from "./locale.js";
+import { listRecordTypes } from "./modules.js";
 import type { Pose } from "./photos.js";
-import type { StoredRecord } from "./records.js";
-import { dailyRecordTotals, workoutSessions } from "./status.js";
+import { type StoredRecord, readRecords } from "./records.js";
+import { schemas } from "./schema.js";
+import { workoutSessions } from "./status.js";
 import type { Task } from "./tasks.js";
+import { templateOutdated } from "./template-version.js";
 import { localDate, parseTs, shiftDate } from "./time.js";
-import { type NextItem, readWorkbench } from "./workbench.js";
+import type { Goal, ModuleStatus, NextItem, Rules } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
+
+function readHealthInputs(ws: Workspace, now: Date) {
+  const warnings: ReadWarning[] = [];
+  const timeZone = ws.timeZone();
+  if (historyNeedsRetry(ws))
+    warnings.push(
+      pick(
+        normalizeLocale(readPreferences().locale),
+        "资料已保存；版本记录暂未完成，请稍后重试。",
+        "Your files are saved; version history could not be saved. Please retry later.",
+      ),
+    );
+  if (templateOutdated(ws)) warnings.push("内置模板有更新，运行 kaitu upgrade。");
+  function read<T>(location: string, fn: () => T, fallback: T): T {
+    try {
+      return fn();
+    } catch (error) {
+      if (["OUT_OF_SCOPE", "EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException)?.code)))
+        throw error;
+      warnings.push(readIssue("invalid_document", location, `${location} 暂时无法读取`));
+      return fallback;
+    }
+  }
+  function document<T>(file: string, schema: string, fallback: T): T {
+    if (!ws.exists(file)) return fallback;
+    return read(
+      file,
+      () =>
+        ws.scanParsed(file, `health:${schema}`, (text) => {
+          const data = normalizeDocument(schema, parseFrontmatter(text).data);
+          if (!schemas().builtin(schema)(data)) throw new KaituError("文档格式不合法", "INVALID_DOCUMENT");
+          return data as T;
+        }) ?? fallback,
+      fallback,
+    );
+  }
+  const types = listRecordTypes(ws);
+  const used = new Set([
+    "task",
+    "workout",
+    "meal",
+    "sleep",
+    "activity",
+    "metric",
+    "photo",
+    "mood",
+    "symptom",
+    "heart_notification",
+  ]);
+  const records: Record<string, StoredRecord[]> = {};
+  for (const { type } of types) {
+    if (used.has(type))
+      records[type] = read(
+        type,
+        () => readRecords(ws, type, { onError: (error) => warnings.push(readWarning(error)) }, types),
+        [],
+      );
+  }
+  const status = document<ModuleStatus>("health/STATUS.md", "status.schema.json", { updated: null });
+  const rules = document<Rules>("me/rules.md", "rules.schema.json", { timezone: timeZone });
+  const goals = read(
+    "me/goals.json",
+    () => (ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json") : []),
+    [],
+  );
+  warnings.push(...ws.pendingDownloads().map((file) => `还没从云盘下载：${file}`));
+  return { warnings, timeZone, today: localDate(now, timeZone), records, status, rules, goals };
+}
 
 function part(row: StoredRecord): string | null {
   if (typeof row.body_part === "string") return row.body_part;
@@ -25,7 +100,42 @@ function part(row: StoredRecord): string | null {
   );
 }
 
-function cloudWorkouts(ws: Workspace, warnings: ReadWarning[]) {
+function cloudWorkouts(ws: Workspace, warnings: ReadWarning[], workouts: StoredRecord[]) {
+  const attributed = new Map<string, string>();
+  const pending = new Set(workouts.filter((row) => row.by !== "user").map((row) => row.id));
+  const receipts = ".kaitu/inbox-records.json";
+  if (pending.size && ws.exists(receipts)) {
+    const agents = ws.scanParsed(receipts, "health-workout-agents", (text) => {
+      const found = new Map<string, string>();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        return found;
+      }
+      if (!parsed || typeof parsed !== "object") return found;
+      for (const receipt of Object.values(parsed)) {
+        if (
+          typeof receipt?.agent !== "string" ||
+          !receipt.agent ||
+          receipt.agent.includes("、") ||
+          !Array.isArray(receipt.records)
+        )
+          continue;
+        for (const item of receipt.records)
+          if (item?.type === "workout" && typeof item.id === "string") found.set(item.id, receipt.agent);
+      }
+      return found;
+    });
+    for (const id of pending) {
+      const agent = agents?.get(id);
+      if (agent) {
+        attributed.set(id, agent);
+        pending.delete(id);
+      }
+    }
+  }
   const rows: Record<string, unknown>[] = [];
   function walk(dir: string) {
     if (!ws.exists(dir)) return;
@@ -55,8 +165,8 @@ function cloudWorkouts(ws: Workspace, warnings: ReadWarning[]) {
       }
     }
   }
-  walk("inbox/processed");
-  return rows;
+  if (pending.size) walk("inbox/processed");
+  return { attributed, rows };
 }
 
 type CompleteHealthPage = ReturnType<typeof buildHealthPage>;
@@ -79,8 +189,8 @@ export function readHealthPage(ws: Workspace, now = new Date()): HealthPageData 
 }
 
 function buildHealthPage(ws: Workspace, now: Date) {
-  const data = readWorkbench(ws, now);
-  const statusNext = data.statuses.find((s) => s.file === "health/STATUS.md")?.data.next ?? [];
+  const data = readHealthInputs(ws, now);
+  const statusNext = data.status.next ?? [];
   const tasks = (data.records.task ?? []) as Task[];
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const references = new Set(statusNext.map((item) => item.ref ?? item.id));
@@ -123,10 +233,12 @@ function buildHealthPage(ws: Workspace, now: Date) {
   const workouts = records("workout").filter(
     (row) => Date.parse(row.ts) >= trainingEarliest && day(row.ts) >= trainingFrom,
   );
-  const cloud = cloudWorkouts(ws, data.warnings);
+  const cloud = cloudWorkouts(ws, data.warnings, workouts);
   const recorder = (row: StoredRecord) => {
     if (row.by === "user") return "你";
-    const archived = cloud.find(
+    const agent = cloud.attributed.get(row.id);
+    if (agent) return `云端 Agent · ${agent}`;
+    const archived = cloud.rows.find(
       (r) =>
         r.exercise === row.exercise && (r.session_id ? r.session_id === row.session_id : r.ts === row.ts),
     );
@@ -160,7 +272,15 @@ function buildHealthPage(ws: Workspace, now: Date) {
         duration: typeof r.duration_min === "number" ? r.duration_min : null,
         kcal: typeof r.kcal === "number" ? r.kcal : null,
         avgHr: typeof r.avg_hr === "number" ? r.avg_hr : null,
-        pace: typeof r.avg_pace_s_per_km === "number" ? r.avg_pace_s_per_km : null,
+        pace:
+          typeof r.avg_pace_s_per_km === "number"
+            ? r.avg_pace_s_per_km
+            : r.modality === "cardio" &&
+                typeof r.duration_min === "number" &&
+                typeof r.distance_km === "number" &&
+                r.distance_km > 0
+              ? (r.duration_min * 60) / r.distance_km
+              : null,
         recorder: recorder(r),
         estimated: estimated(r),
       })),
@@ -190,12 +310,18 @@ function buildHealthPage(ws: Workspace, now: Date) {
   const max = weights.length ? Math.max(...weights.map((w) => w.weight)) : null;
   const daily = (type: string, field: string, count: number, dateField = "ts", divisor = 1) => {
     const rows = type === "meal" ? meals : records(type, dateField);
-    const totals = dailyRecordTotals(rows, data.timeZone, field, dateField, divisor);
-    return dates(count).map((date) => ({
-      date,
-      value: totals.get(date) ?? null,
-      estimated: rows.some((r) => day(r[dateField]) === date && estimated(r)),
-    }));
+    const window = dates(count);
+    const totals = new Map<string, number>();
+    const estimates = new Set<string>();
+    const earliest = Date.parse(`${window[0]}T00:00:00Z`) - 14 * 3600000;
+    for (const row of rows) {
+      if (Date.parse(String(row[dateField])) < earliest) continue;
+      const date = day(row[dateField]);
+      const value = row[field];
+      if (typeof value === "number") totals.set(date, (totals.get(date) ?? 0) + value / divisor);
+      if (estimated(row)) estimates.add(date);
+    }
+    return window.map((date) => ({ date, value: totals.get(date) ?? null, estimated: estimates.has(date) }));
   };
   const activity = records("activity");
   const metrics = new Map<string, StoredRecord[]>();
@@ -215,7 +341,7 @@ function buildHealthPage(ws: Workspace, now: Date) {
       week: thisWeek.length ? thisWeek.length : null,
       month: thisMonth.length ? thisMonth.length : null,
       previousMonth: lastMonth.length ? lastMonth.length : null,
-      rule: data.rules.data.training ?? null,
+      rule: data.rules.training ?? null,
       topPart: topPart ? { name: topPart[0], count: topPart[1] } : null,
       lift: lift
         ? {
@@ -246,7 +372,7 @@ function buildHealthPage(ws: Workspace, now: Date) {
     nutrition: {
       calories: daily("meal", "kcal", 7),
       protein: daily("meal", "protein_g", 7),
-      target: data.rules.data.nutrition?.protein_g ?? null,
+      target: data.rules.nutrition?.protein_g ?? null,
       meals: meals
         .filter((r) => day(r.ts) >= from)
         .reverse()
@@ -257,6 +383,8 @@ function buildHealthPage(ws: Workspace, now: Date) {
           items: (r.items as { name: string }[]).map((item) => item.name).join("、"),
           kcal: typeof r.kcal === "number" ? r.kcal : null,
           protein: typeof r.protein_g === "number" ? r.protein_g : null,
+          ...(typeof r.uncertainty === "number" && r.uncertainty > 0 ? { uncertainty: r.uncertainty } : {}),
+          ...(/nut.?ai|ai.?estim|ai.?估算/i.test(String(r.source)) ? { aiEstimated: true } : {}),
           estimated: estimated(r),
         })),
     },

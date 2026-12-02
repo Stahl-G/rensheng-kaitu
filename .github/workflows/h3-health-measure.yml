@@ -7,11 +7,16 @@ permissions:
   contents: read
 jobs:
   measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [before, after]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ matrix.phase == 'before' && '953c581492efb4e14abfc82563806ca58553c648' || github.sha }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -116,6 +121,10 @@ jobs:
           for start,end in [("2026-03-07T23:00:00-05:00","2026-03-08T07:00:00-04:00"),("2026-10-31T23:00:00-04:00","2026-11-01T07:00:00-05:00"),("2026-11-30T23:40:00+08:00","2026-12-01T06:40:00+08:00")]:
            a=datetime.fromisoformat(start);b=datetime.fromisoformat(end);split=(a+timedelta(hours=2)).isoformat()
            add("sleep",end,start=start,end=end,duration_min=(b-a).total_seconds()/60,stages=[dict(stage="asleep_deep",start=start,end=split),dict(stage="asleep_core",start=split,end=end)],source="fixture")
+          d=s/"inbox/processed/h3-cloud";d.mkdir(parents=True,exist_ok=True)
+          rec=add("workouts","2026-12-01T06:00:00+08:00",exercise="H3 Cloud Walk",modality="cardio",duration_min=16,by="agent")
+          (d/"h3-cloud.records.jsonl").write_text(json.dumps(dict(type="workout",agent="H3 Cloud",exercise=rec["exercise"],ts=rec["ts"],modality="cardio",duration_min=16))+"\n")
+          (s/".kaitu/inbox-records.json").write_text(json.dumps({"h3-cloud.records.jsonl":{"agent":"H3 Cloud","records":[dict(type="workout",id=rec["id"])]}}))
           for k in range(int(os.environ.get("H3_BACKLOG","0"))):
            d=s/f"inbox/processed/h3/{k//10:03}";d.mkdir(parents=True,exist_ok=True)
            (d/f"{k}.records.jsonl").write_text(json.dumps({"type":"workout","agent":"H3 Cloud","exercise":"H3 Archive","session_id":f"h3-{k}","ts":"2026-12-01T09:00:00+08:00"})+"\n")
@@ -189,11 +198,17 @@ jobs:
               (out/"meals-en.txt").write_text(pg.locator("body").inner_text())
              pg.get_by_role("tab",name="Training",exact=True).click()
              marker="H3-logged-"+str(i+1)
-             t=time.perf_counter();writer=cliwrite(marker)
+             insertion={}
+             file=workspace/"health/data/workouts/2026-12.jsonl"
+             def observe_write():
+              while time.perf_counter()-t<30:
+               if marker in file.read_text():insertion["t"]=time.perf_counter();return
+               time.sleep(.005)
+             t=time.perf_counter();watch=threading.Thread(target=observe_write,daemon=True);watch.start();writer=cliwrite(marker)
              pg.get_by_text(marker,exact=False).first.wait_for(timeout=30000)
              painted();ms=(time.perf_counter()-t)*1000
              output=writer.communicate()[0];assert writer.returncode==0,output
-             sample("record from CLI to visible",ms=ms,marker=marker)
+             sample("record from CLI to visible",ms=ms,marker=marker,write_to_visible=ms-(insertion["t"]-t)*1000 if "t" in insertion else None)
             for lang in ["en","zh-CN"]:
              assert api("savePreferences",[{"locale":lang,"exploreEntries":["health"]}]).ok
              for w,h in [(1280,900),(390,844)]:
@@ -203,6 +218,9 @@ jobs:
               if bn.get_attribute("aria-current")!="page":bn.click()
               pg.get_by_role("heading",name=re.compile("^(Body|身体)$")).first.wait_for()
               pg.evaluate("window.scrollTo(0,0)");painted();pg.screenshot(path=str(out/f"{lang}-{w}.png"))
+            pg.goto(url+"/favicon.ico")
+            for i in range(10):
+             log.write("H3_PROBE_BEGIN "+str(i)+"\n");res=api("health",[]);assert res.ok,res.text();time.sleep(.02);log.write("H3_PROBE_END\n")
             b.close()
           except Exception:
            if "pg" in locals():
@@ -257,6 +275,16 @@ jobs:
           copy=(out/"copy-en.txt").read_text();ck("symptom visible","headache",True,"Headache" in copy);ck("device event visible","irregular_rhythm",True,"Irregular rhythm" in copy)
           (out/"comparisons.json").write_text(json.dumps(audit,ensure_ascii=False))
           print("COMPARISONS",json.dumps({k:(sum(x["match"] for x in audit if x["topic"]==k),sum(x["topic"]==k for x in audit)) for k in dict.fromkeys(x["topic"] for x in audit)}))
+          
+          zv=json.loads((out/"zones.json").read_text())
+          for zone,nights in zv.items():
+           for r in sl:
+            if "stages" not in r:continue
+            q=next(n for n in nights if n["id"]==r["id"])
+            ck("zone wake "+zone,r["start"],datetime.fromisoformat(r["end"]).astimezone(ZoneInfo(zone)).date().isoformat(),q["date"])
+            ck("zone DST minutes "+zone,r["start"],(datetime.fromisoformat(r["end"])-datetime.fromisoformat(r["start"])).total_seconds()/60,q["durationMin"])
+          (out/"comparisons.json").write_text(json.dumps(audit,ensure_ascii=False))
+          print("ZONE_RESULTS",sum(x["match"] for x in audit if x["topic"].startswith("zone")),sum(x["topic"].startswith("zone") for x in audit))
           H3_SRC
           cat > "$RUNNER_TEMP/instrument.py" <<'H3_SRC'
           from pathlib import Path
@@ -274,9 +302,39 @@ jobs:
           if (out/"samples.jsonl").exists():
            v=[json.loads(l) for l in (out/"samples.jsonl").read_text().splitlines()]
            for name in dict.fromkeys(a['name'] for a in v):
-            for key in ['ms','feedback','headers_to_paint']:
+            for key in ['ms','feedback','headers_to_paint','write_to_visible']:
              x=sorted(a[key] for a in v if a['name']==name and isinstance(a.get(key),(int,float)))
              if x:print('TIMING',name,key,len(x),round(statistics.median(x),1),round(x[math.ceil(.95*len(x))-1],1))
+          
+          lines=(out/"server.log").read_text().splitlines()
+          stage=[];cur=None
+          for line in lines:
+           if line.startswith("H3_PROBE_BEGIN"):cur={}
+           elif line.startswith("H3_PROBE_END"):
+            if cur and all(k in cur for k in ["READ","INBOX","END","SERIAL"]):
+             cur["AGG"]=cur["END"]-cur["READ"]-cur["INBOX"];stage.append(cur)
+            cur=None
+           elif cur is not None and line.startswith("H3_"):
+            k,v=line.split();cur[k[3:]]=float(v)
+          for k in ["READ","INBOX","AGG","SERIAL"]:
+           x=sorted(row[k] for row in stage)
+           if x:print("STAGE",k,len(x),round(statistics.median(x),2),round(x[math.ceil(.95*len(x))-1],2))
+          (out/"stages.json").write_text(json.dumps(stage))
+          H3_SRC
+          cat > "$RUNNER_TEMP/zones.mjs" <<'H3_SRC'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const {Workspace,readHealthPage}=await import(pathToFileURL(path.resolve('packages/core/dist/index.js')));
+          const ws=new Workspace(process.env.H3_WS,{maintain:false});const rules=ws.readText('me/rules.md');const dest={};
+          try {
+           for(const zone of ['America/New_York','Pacific/Kiritimati','America/Los_Angeles']){
+            ws.writeText('me/rules.md',rules.replace('Asia/Shanghai',zone));
+            const d=readHealthPage(ws,new Date('2026-12-02T12:00:00Z'));
+            dest[zone]=d.dashboard.sleep.filter(n=>n.id.startsWith('01KBH3')).map(({id,date,durationMin,stageMinutes})=>({id,date,durationMin,stageMinutes}));
+           }
+          }finally{ws.writeText('me/rules.md',rules)}
+          fs.writeFileSync(path.join(process.env.H3_OUT,'zones.json'),JSON.stringify(dest));
           H3_SRC
           python "$RUNNER_TEMP/instrument.py"
           mkdir -p "$RUNNER_TEMP/h3-home" "$RUNNER_TEMP/evidence"
@@ -295,12 +353,13 @@ jobs:
             python "$RUNNER_TEMP/overlay.py"
             node packages/cli/dist/main.js agents-md --dir "$H3_WS"
             "$RUNNER_TEMP/pw/bin/python" "$RUNNER_TEMP/ui.py"
+            node "$RUNNER_TEMP/zones.mjs"
             python "$RUNNER_TEMP/audit.py"
             python "$RUNNER_TEMP/summary.py"
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: h3-before
+          name: h3-matched-${{ matrix.phase }}
           path: ${{ runner.temp }}/evidence
           retention-days: 7
