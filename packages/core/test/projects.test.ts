@@ -9,12 +9,43 @@ import {
   addRecord,
   createProject,
   listProjects,
+  projectStatusFiles,
   readProject,
   readRecords,
   setProject,
   syncProject,
 } from "../src/index.js";
 import { freshWorkspace, tmp } from "./helpers.js";
+
+it("项目列表和状态索引共用同一份状态，外部改写后重新读取", async () => {
+  const ws = await freshWorkspace();
+  const slug = "synthetic";
+  const file = `projects/${slug}/STATUS.md`;
+  const log = `projects/${slug}/log.md`;
+  try {
+    ws.writeText(file, "---\ngithub:\n  repo: example/synthetic\n---\n");
+    ws.writeText(log, "## 2026-10-01\n记录\n");
+    const stable = new Date(Date.now() - 60_000);
+    for (const path of [file, log]) fs.utimesSync(join(ws.root, path), stable, stable);
+    const reads = vi.spyOn(ws, "readText");
+    expect(listProjects(ws, { slug })[0]).toMatchObject({
+      title: slug,
+      github: { repo: "example/synthetic" },
+      lastLogDate: "2026-10-01",
+    });
+    expect(projectStatusFiles(ws)).toContainEqual({ file, module: "项目" });
+    for (const path of [file, log]) {
+      expect(reads.mock.calls.filter(([name]) => name === path)).toHaveLength(1);
+    }
+
+    fs.writeFileSync(join(ws.root, file), "---\ntitle: 已改名\n---\n");
+    expect(projectStatusFiles(ws)).toContainEqual({ file, module: "已改名" });
+    expect(listProjects(ws, { slug })[0]).toMatchObject({ title: "已改名", github: null });
+  } finally {
+    vi.restoreAllMocks();
+    fs.rmSync(ws.root, { recursive: true, force: true });
+  }
+});
 
 it("项目七日指标在后续读取换时区和跨午夜时重新按当地日期汇总", async () => {
   const ws = await freshWorkspace("UTC");
