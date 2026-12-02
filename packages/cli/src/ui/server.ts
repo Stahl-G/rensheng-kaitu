@@ -857,7 +857,15 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "接口不存在" });
         if (url.pathname === "/") {
           res.writeHead(200, { "Content-Type": MIME[".html"] });
-          const html = readFileSync(resolve(WEB_ROOT, "index.html"), "utf8");
+          const locale = resolvePreferences(
+            ws,
+            options.systemLocale ?? req.headers["accept-language"],
+          ).locale;
+          let html = readFileSync(resolve(WEB_ROOT, "index.html"), "utf8");
+          if (locale === "en")
+            html = html
+              .replace('<html lang="zh-CN"', '<html lang="en"')
+              .replace("<title>人生开图</title>", "<title>Kaitu</title>");
           return res.end(options.plugins ? html.replace("<html ", "<html data-plugins ") : html);
         }
         const path = resolve(WEB_ROOT, `.${decodeURIComponent(url.pathname)}`);
