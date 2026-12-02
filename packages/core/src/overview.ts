@@ -13,7 +13,7 @@ import { schemas } from "./schema.js";
 import { readStatus } from "./status.js";
 import { syncMode } from "./sync-location.js";
 import { deadlinePassed } from "./tasks.js";
-import { localDate, shiftDate, timeZoneNotice } from "./time.js";
+import { displayLocalTime, localDate, shiftDate, timeZoneNotice } from "./time.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
@@ -304,17 +304,19 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   if ([".kaitu/config.json", "NOW.md", "me/rules.md"].some((file) => ws.scanText(file) === undefined))
     return result;
   const data = readStatus(ws, now, true);
+  const timeZone = ws.timeZone();
+  const display = (value: string) => displayLocalTime(value, timeZone);
   const lines = [
     `# 开图现状 · ${data.today}`,
     "",
     `生成时间：${now.toISOString()}`,
     "",
-    timeZoneNotice(ws.timeZone(), now),
+    timeZoneNotice(timeZone, now),
     "",
     `待确认建议：${data.now.pending}`,
     `${data.inboxNotes} 条待整理笔记`,
     "",
-    `## 今天（${ws.timeZone()}）`,
+    `## 今天（${timeZone}）`,
     "",
   ];
   for (const block of data.now.blocks) {
@@ -348,7 +350,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   lines.push("", "## 最近交接", "");
   const handoffs = recentHandoffs(ws);
   for (const handoff of handoffs) {
-    lines.push(`- ${handoff.agent} · ${handoff.at} · 下一步：${handoff.next}（${handoff.file}）`);
+    lines.push(`- ${handoff.agent} · ${display(handoff.at)} · 下一步：${handoff.next}（${handoff.file}）`);
   }
   if (!handoffs.length) lines.push("暂无交接记录。");
   lines.push("", "## 待办与提醒", "");
@@ -359,14 +361,14 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
       task.remindToday && "今天提醒",
     ].filter(Boolean);
     lines.push(
-      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${task.due}` : ""}${task.remind_at ? ` 提醒：${task.remind_at}` : ""}`,
+      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${display(task.due)}` : ""}${task.remind_at ? ` 提醒：${display(task.remind_at)}` : ""}`,
     );
   }
   if (!data.tasks.length) lines.push("今天没有到期或提醒的待办，也没有过期项。");
   const stepLine = (next: { title: string; status: string; due?: string | null }) => {
     const overdue =
       (next.status === "todo" || next.status === "proposed") && deadlinePassed(next.due, data.today, now);
-    return `- ${next.title}（${next.status}${overdue ? " / 已过期" : ""}）${next.due ? ` 截止：${next.due}` : ""}`;
+    return `- ${next.title}（${next.status}${overdue ? " / 已过期" : ""}）${next.due ? ` 截止：${display(next.due)}` : ""}`;
   };
   lines.push("", "## 模块进度与下一步", "");
   for (const module of data.modules) {

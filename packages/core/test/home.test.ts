@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
   addGoalNext,
+  addRecords,
   addTask,
   createProject,
   deferSnapshots,
@@ -263,6 +264,36 @@ it("keeps empty and old workspaces honest, including missing sources and future 
     expect(
       readHome({ overview: { ...altered, metrics: [] }, projects: [], statuses: [], records: {} }).traces,
     ).toEqual([]);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("keeps an overdue timed task in the first three steps when source offsets cross the local day", async () => {
+  const ws = await freshWorkspace("America/Los_Angeles");
+  try {
+    const now = new Date("2026-11-01T09:00:00Z");
+    const deadlines = [
+      ["past", "2026-11-01T22:59:00+14:00"],
+      ["next", "2026-10-31T23:01:00-10:00"],
+      ["later", "2026-10-31T23:02:00-10:00"],
+      ["last", "2026-10-31T23:03:00-10:00"],
+    ];
+    addRecords(
+      ws,
+      "task",
+      deadlines.map(([title, due]) => ({ title, due, status: "open" })),
+      { by: "user", now },
+    );
+    const sources = await readHomeSources(ws, now);
+    const steps = readHome(sources).steps;
+    expect(steps?.map((item) => [item.title, item.due])).toEqual([
+      ["past", "2026-11-01T01:59:00-07:00"],
+      ["next", "2026-11-01T01:01:00-08:00"],
+      ["later", "2026-11-01T01:02:00-08:00"],
+    ]);
+    const overview = await readOverviewPage(ws, now);
+    expect(overview.next.map((item) => item.title)).toEqual(["past", "next", "later"]);
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
   }
