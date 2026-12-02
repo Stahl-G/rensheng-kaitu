@@ -786,6 +786,7 @@
   box-shadow: var(--kt-shadow);
 }
 .stateTabs button {
+  white-space: nowrap;
   min-height: 42px;
   min-width: 76px;
   border: 0;
@@ -1211,6 +1212,15 @@
   animation: mapFadeIn var(--kt-dur-fast) var(--kt-ease-out);
 }
 @container (max-width: 640px) {
+  .page .stateTabs {
+    left: 8px;
+    bottom: 76px;
+    transform: none;
+  }
+  .stateTabs button {
+    min-width: 0;
+    padding-inline: 12px;
+  }
   .detail {
     animation: mapSheetUp var(--kt-dur-sheet) var(--kt-ease-spring);
   }

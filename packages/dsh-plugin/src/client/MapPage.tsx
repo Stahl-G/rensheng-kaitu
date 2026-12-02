@@ -348,7 +348,7 @@ export function MapPage({
       setError(err instanceof Error ? err.message : String(err));
     }
   };
-  const years = data ? experienceYears(data.experiences, data.asOf) : [];
+  const years = useMemo(() => (data ? experienceYears(data.experiences, data.asOf) : []), [data]);
   const invalidRange = year === "range" && !!from && !!to && from > to;
   const cities = useMemo(() => {
     if (!data) return [];
@@ -401,12 +401,17 @@ export function MapPage({
   );
 
   const homeId = home ? cityId(home) : null;
-  const timeline = cities
-    .flatMap((city) => city.experiences.map((item) => ({ city, item })))
-    .sort(
-      (a, b) =>
-        (a.item.start ?? "9999").localeCompare(b.item.start ?? "9999") || a.item.id.localeCompare(b.item.id),
-    );
+  const timeline = useMemo(
+    () =>
+      cities
+        .flatMap((city) => city.experiences.map((item) => ({ city, item })))
+        .sort(
+          (a, b) =>
+            (a.item.start ?? "9999").localeCompare(b.item.start ?? "9999") ||
+            a.item.id.localeCompare(b.item.id),
+        ),
+    [cities],
+  );
   const listedCities = showAllPlaces
     ? cities
     : cities.filter(
@@ -454,18 +459,20 @@ export function MapPage({
     return [...places.values()];
   }, [data, home]);
   const recordedCountries = new Set(recordedCities.map((place) => place.country).filter(Boolean)).size;
-  const travelCities = new Set(
-    (data?.experiences ?? [])
-      .filter(
-        (item) =>
-          !item.review &&
-          ["observed", "user_reported"].includes(item.fact_status) &&
-          ["travel", "visit"].includes(item.event_type) &&
-          data &&
-          experienceLayer(item, data.asOf) === "been",
+  const travelCities = useMemo(() => {
+    const places = new Set<string>();
+    for (const item of data?.experiences ?? []) {
+      if (
+        data &&
+        !item.review &&
+        ["observed", "user_reported"].includes(item.fact_status) &&
+        ["travel", "visit"].includes(item.event_type) &&
+        experienceLayer(item, data.asOf) === "been"
       )
-      .map((item) => cityId(item.place)),
-  ).size;
+        places.add(cityId(item.place));
+    }
+    return places.size;
+  }, [data]);
   useEffect(() => {
     setDetailLimit(30);
     if (!selectedId || !page.current) return;

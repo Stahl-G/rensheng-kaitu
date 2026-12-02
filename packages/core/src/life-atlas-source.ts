@@ -183,6 +183,7 @@ export function atlasSource(ws: Workspace, now = new Date()): AtlasSource {
   }
   // Read complete revision streams through the existing reader. A partial stream could
   // resurrect deleted data, so unavailable or oversized types are omitted as a whole.
+  const types = listRecordTypes(ws);
   function records(ref: RecordTypeRef): StoredRecord[] {
     const { dir, match } = recordFilePattern(ref);
     try {
@@ -206,7 +207,7 @@ export function atlasSource(ws: Workspace, now = new Date()): AtlasSource {
       }
       bytesRead += bytes;
       sources.push(dir);
-      return readRecords(ws, ref.type);
+      return readRecords(ws, ref.type, {}, types);
     } catch {
       gaps.push(dir);
       return [];
@@ -217,7 +218,7 @@ export function atlasSource(ws: Workspace, now = new Date()): AtlasSource {
     (row.by === "user" || row.by === "import:apple-health") &&
     typeof row.ts === "string" &&
     Number.isFinite(Date.parse(row.ts));
-  for (const ref of listRecordTypes(ws).filter((r) => modules.some((m) => m.dir === r.module.dir))) {
+  for (const ref of types.filter((r) => modules.some((m) => m.dir === r.module.dir))) {
     const historical = ref.type === "experience";
     if (!historical && ["me", "explore"].includes(ref.module.def.id)) continue;
     const id = historical ? "experience" : ref.module.def.id === "jobs" ? "work" : ref.module.def.id;
