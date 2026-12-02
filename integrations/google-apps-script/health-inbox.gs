@@ -1,9 +1,9 @@
-// 开图健康收件箱：接收快捷指令数据，写入 Google Drive 的 kaitu/inbox/health/。
+// 开图健康收件箱：接收快捷指令数据，写入 Google Drive 工作区的 inbox/health/。
 // 1. 打开 script.new，新建项目并粘贴本文件。
 // 2. 部署 → 新建部署 → 网页应用，执行身份「我」、访问权限「任何人」，完成授权。
 // 3. 用部署账号打开部署网址，复制「你的同步地址」，在手机安装快捷指令时粘贴。
 
-var FOLDER_PATH = ['kaitu', 'inbox', 'health'];
+var WORKSPACE_NAMES = ["kaitu-ai-memory", "kaitu"];
 var MAX_BYTES = 5 * 1024 * 1024;
 
 function getKey() {
@@ -42,8 +42,10 @@ function doGet() {
   var url = syncUrl();
   var status;
   try {
-    var inbox = folder(false);
-    status = inbox ? '收件夹 kaitu/inbox/health 已存在。' : '收件夹 kaitu/inbox/health 尚不存在，首次同步会自动创建。';
+    var workspace = findWorkspace();
+    var inbox = healthInbox(workspace, false);
+    var path = workspace.getName() + '/inbox/health';
+    status = '收件夹 ' + path + (inbox ? ' 已存在。' : ' 尚不存在，首次同步会自动创建。');
     if (inbox) {
       var files = inbox.getFiles();
       var latest = null;
@@ -123,17 +125,57 @@ function doPost(e) {
   // 不是 JSON 也不丢：存成 .txt，开图会把它当待整理笔记
   var stamp = Utilities.formatDate(new Date(), 'UTC', "yyyyMMdd'T'HHmmss'Z'");
   var name = stamp + '-' + Utilities.getUuid().slice(0, 8) + (isJson ? '.health.json' : '.health.txt');
-  folder().createFile(name, body, isJson ? 'application/json' : 'text/plain');
+  try {
+    var workspace = findWorkspace();
+    var inbox = healthInbox(workspace, false);
+    if (!inbox) {
+      var lock = LockService.getScriptLock();
+      lock.waitLock(30000);
+      try {
+        inbox = healthInbox(workspace, true);
+      } finally {
+        lock.releaseLock();
+      }
+    }
+    inbox.createFile(name, body, isJson ? 'application/json' : 'text/plain');
+  } catch (err) {
+    return reply({ ok: false, error: err.message });
+  }
   return reply({ ok: true, file: name });
 }
 
-function folder(create) {
-  var current = DriveApp.getRootFolder();
-  for (var i = 0; i < FOLDER_PATH.length; i++) {
-    var part = FOLDER_PATH[i];
-    var found = current.getFoldersByName(part);
-    if (!found.hasNext() && create === false) return null;
-    current = found.hasNext() ? found.next() : current.createFolder(part);
+function findWorkspace() {
+  var root = DriveApp.getRootFolder();
+  var workspace = null;
+  for (var i = 0; i < WORKSPACE_NAMES.length; i++) {
+    var folders = root.getFoldersByName(WORKSPACE_NAMES[i]);
+    while (folders.hasNext()) {
+      var candidate = folders.next();
+      if (!candidate.getFilesByName('AGENT-README.md').hasNext()) continue;
+      if (workspace) {
+        throw new Error('找到多个开图工作区，请只保留一个使用 ' + WORKSPACE_NAMES.join(' 或 ') + ' 作为文件夹名。');
+      }
+      workspace = candidate;
+    }
+  }
+  if (!workspace) {
+    throw new Error('找不到开图工作区，请在开图的「设置 → 存放位置」选择「我的云端硬盘」根目录下的 ' + WORKSPACE_NAMES.join(' 或 ') + '。');
+  }
+  return workspace;
+}
+
+function healthInbox(workspace, create) {
+  var current = workspace;
+  var parts = ['inbox', 'health'];
+  for (var i = 0; i < parts.length; i++) {
+    var found = current.getFoldersByName(parts[i]);
+    if (found.hasNext()) {
+      current = found.next();
+      if (found.hasNext()) throw new Error('找到多个 ' + parts[i] + ' 文件夹，请在工作区内确认并重命名重复项。');
+    } else {
+      if (!create) return null;
+      current = current.createFolder(parts[i]);
+    }
   }
   return current;
 }
