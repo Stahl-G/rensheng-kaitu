@@ -156,7 +156,7 @@ jobs:
             ctx=b.new_context(locale="en-US",viewport=dict(width=1280,height=900))
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(url+"/") else route.abort())
             pg=ctx.new_page()
-            pg.add_init_script("""window.h3={};document.addEventListener('pointerdown',()=>{if(window.h3.arm){window.h3.t=performance.now();window.h3.arm=false}},{capture:true});const f=window.fetch;window.fetch=async(...args)=>{const r=await f(...args);if(String(args[0]).endsWith('/health'))window.h3.headers=performance.now();return r};""")
+            pg.add_init_script("""window.h3={};document.addEventListener('pointerdown',()=>{if(window.h3.arm){window.h3.t=performance.now();window.h3.arm=false}},{capture:true});const f=window.fetch;window.fetch=async(...args)=>{const r=await f(...args);if(String(args[0]).endsWith('/health'))window.h3.headers=performance.now();return r};const json=Response.prototype.json;Response.prototype.json=async function(...args){const value=await json.apply(this,args);if(this.url.endsWith('/api/product/health'))window.h3.jsonAt=performance.now();return value};""")
             pg.goto(url)
             def api(method,args):
              class Response:
@@ -180,7 +180,7 @@ jobs:
              btn.wait_for()
              if btn.get_attribute("aria-current")!="page":btn.click()
              pg.get_by_role("heading",name="Body",exact=True).first.wait_for()
-             done=painted();v=pg.evaluate("window.h3");sample("open",ms=done-v["t"],feedback=(v.get("feedback",v["t"])-v["t"]) if "feedback" in v else None,headers_to_paint=done-v["headers"] if "headers" in v else None)
+             done=painted();v=pg.evaluate("window.h3");sample("open",ms=done-v["t"],feedback=(v.get("feedback",v["t"])-v["t"]) if "feedback" in v else None,headers_to_paint=done-v["headers"] if "headers" in v else None,json_to_paint=done-v["jsonAt"] if "jsonAt" in v else None)
             for i in range(10):
              go()
              period=pg.get_by_role("button",name="7 days",exact=True)
@@ -218,7 +218,7 @@ jobs:
               if bn.get_attribute("aria-current")!="page":bn.click()
               pg.get_by_role("heading",name=re.compile("^(Body|身体)$")).first.wait_for()
               pg.evaluate("window.scrollTo(0,0)");painted();pg.screenshot(path=str(out/f"{lang}-{w}.png"))
-            pg.goto(url+"/favicon.ico")
+            pg.goto(url,wait_until="domcontentloaded");nav("Today").wait_for()
             for i in range(10):
              log.write("H3_PROBE_BEGIN "+str(i)+"\n");res=api("health",[]);assert res.ok,res.text();time.sleep(.02);log.write("H3_PROBE_END\n")
             b.close()
@@ -302,7 +302,7 @@ jobs:
           if (out/"samples.jsonl").exists():
            v=[json.loads(l) for l in (out/"samples.jsonl").read_text().splitlines()]
            for name in dict.fromkeys(a['name'] for a in v):
-            for key in ['ms','feedback','headers_to_paint','write_to_visible']:
+            for key in ['ms','feedback','headers_to_paint','json_to_paint','write_to_visible']:
              x=sorted(a[key] for a in v if a['name']==name and isinstance(a.get(key),(int,float)))
              if x:print('TIMING',name,key,len(x),round(statistics.median(x),1),round(x[math.ceil(.95*len(x))-1],1))
           
