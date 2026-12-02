@@ -182,7 +182,7 @@ jobs:
                       nav=page.get_by_role('navigation',name=re.compile('主要导航|Main navigation'))
                       nav.wait_for()
                       if surface=='library':
-                        nav.get_by_role('button',name=re.compile('^(资料|Library)$')).click()
+                        nav.get_by_role('button',name=re.compile('^(资料|Library)(?:\\s|[0-9]|$)')).click()
                         box=page.get_by_role('searchbox')
                       else:
                         page.keyboard.press('Control+k');box=page.get_by_role('combobox')
