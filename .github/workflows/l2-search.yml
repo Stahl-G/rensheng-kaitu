@@ -151,6 +151,7 @@ jobs:
           python -c 'import json,sys; assert json.load(open(sys.argv[1]))["jsonl_sha256_path_nul_bytes_nul"]=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"' "$RUNNER_TEMP/l2/bench/seed-manifest.json"
       - name: Measure workbench search
         run: |
+          set -o pipefail
           python -m venv "$RUNNER_TEMP/l2/venv"
           "$RUNNER_TEMP/l2/venv/bin/pip" install playwright
           cat > "$RUNNER_TEMP/l2/probe.py" <<'PY'
@@ -192,13 +193,20 @@ jobs:
                               const now=performance.now();
                               if(e.target.value===q && feedback===undefined)feedback=now-start;
                               const list=surface==='palette'?document.querySelector('[role=listbox]'):document.querySelector('section[aria-label="搜索结果"],section[aria-label="Search results"]');
-                              const done=list&&(surface==='palette'?list.getAttribute('aria-busy')==='false':/(笔记|Notes) \\d+/.test(list.querySelector('output')?.textContent||''));
+                              if(list?.querySelector('[role=alert]')){document.body.dataset.l2done='error';throw new Error(list.innerText)}
+                              const done=list&&(surface==='palette'?list.getAttribute('aria-busy')==='false':/(笔记|Notes) [0-9]+/.test(list.querySelector('output')?.textContent||''));
                               if(done){window.l2={feedback,done:now-start,rows:[...list.querySelectorAll('button')].map(b=>b.innerText)};document.body.dataset.l2done='yes';return}
                               requestAnimationFrame(frame)
                             } requestAnimationFrame(frame)
                           },{once:true,capture:true})
                         }""",{'q':q,'surface':surface,'phase':phase})
-                        box.fill(q);page.locator('body[data-l2done=yes]').wait_for()
+                        box.fill(q)
+                        try:
+                          page.locator('body[data-l2done=yes]').wait_for(state='attached')
+                        except Exception:
+                          print('SEARCH DOM',page.locator('body').inner_text()[:6000],flush=True)
+                          print('SEARCH STATUS',page.locator('section[aria-label],input[type=search]').evaluate_all("els=>els.map(e=>[e.tagName,e.getAttribute('aria-label'),e.value,e.querySelector('output')?.textContent])"),flush=True)
+                          raise
                         sample=page.evaluate('window.l2')
                         if phase=='write':
                           receipt=page.evaluate('window.l2write');assert receipt['ok'],receipt
