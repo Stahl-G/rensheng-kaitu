@@ -22,7 +22,7 @@ import { readRecords } from "./records.js";
 import { redact } from "./redact.js";
 import { hasStatusResult } from "./results.js";
 import { type Task, deadlinePassed } from "./tasks.js";
-import { localDate } from "./time.js";
+import { displayLocalTime, localDate } from "./time.js";
 import type { Goal } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -302,7 +302,8 @@ function sections(
 ): HandoverSection[] {
   const plans = readPlans(data);
   const since = now.getTime() - 30 * 86400000;
-  const today = localDate(now, data.ws.timeZone());
+  const timeZone = data.ws.timeZone();
+  const today = localDate(now, timeZone);
   const tasks = (data.records.task ?? []) as Task[];
   const t = (zh: string, en: string) => pick(locale, zh, en);
   const origin = (id: string) => {
@@ -365,11 +366,12 @@ function sections(
     .slice(-8)
     .map((task) => {
       const goal = taskGoal(task, data.goals);
-      const due = !task.due
+      const localDue = task.due && displayLocalTime(task.due, timeZone);
+      const due = !localDue
         ? ""
         : deadlinePassed(task.due, today, now)
-          ? t(`（原定 ${task.due} 前，已过期）`, ` (was due ${task.due}; overdue)`)
-          : t(`（${task.due} 前）`, ` (by ${task.due})`);
+          ? t(`（原定 ${localDue} 前，已过期）`, ` (was due ${localDue}; overdue)`)
+          : t(`（${localDue} 前）`, ` (by ${localDue})`);
       const why = goal ? t(` · 为了：${goal.title}`, ` · for: ${goal.title}`) : "";
       return `- ${clip(`${clip(task.title, locale, Math.max(1, lineLimit - due.length))}${due}${why}`, locale)}`;
     });

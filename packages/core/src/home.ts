@@ -5,8 +5,8 @@ import { type PlanContext, planContext } from "./plans.js";
 import { readProjectsPage } from "./project-page.js";
 
 import type { ResultRow } from "./results.js";
-import type { Task } from "./tasks.js";
-import { localDate, shiftDate } from "./time.js";
+import { type Task, nextStepOrder } from "./tasks.js";
+import { displayLocalTime, localDate, shiftDate } from "./time.js";
 import { type NextItem, type WorkbenchData, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -115,6 +115,7 @@ function day(value: string | null | undefined, timeZone: string, today: string):
  */
 export function readHome(input: HomeSources): HomeData {
   const { overview, projects, statuses, records } = input;
+  const localDue = (due?: string | null) => (due ? displayLocalTime(due, overview.timeZone) : null);
   const statusByFile = new Map(statuses.map((item) => [item.file, item]));
   const projectTasks = new Map<string, WorkbenchData["records"][string]>();
   for (const task of records.task ?? []) {
@@ -141,7 +142,7 @@ export function readHome(input: HomeSources): HomeData {
       ? {
           id: goal.next.id,
           title: goal.next.title,
-          due: goal.next.due,
+          due: localDue(goal.next.due),
           file: "task",
           precondition: { kind: "task", expectedRev: goal.next.rev },
         }
@@ -178,7 +179,7 @@ export function readHome(input: HomeSources): HomeData {
             id: raw.id,
             file: unique ? (tasks.length ? "task" : project.file) : null,
             title: raw.title,
-            due: raw.due ?? null,
+            due: localDue(raw.due),
             precondition: unique
               ? tasks.length
                 ? typeof tasks[0]?.rev === "number" && Number.isInteger(tasks[0].rev) && tasks[0].rev >= 1
@@ -214,7 +215,7 @@ export function readHome(input: HomeSources): HomeData {
             id: next.id,
             file: status.file,
             title: next.title,
-            due: next.due ?? null,
+            due: localDue(next.due),
             precondition: { kind: "status", expectedNext: next },
           }
         : null,
@@ -326,16 +327,9 @@ export function readHome(input: HomeSources): HomeData {
               ["paused", "done", "archived"].includes(String((status.data as { stage?: string }).stage)),
           ),
       )
-      .sort((a, b) => {
-        const overdue = (item: typeof a) => (item.due && item.due < overview.today ? 0 : 1);
-        const priority = (item: typeof a) => (item.priority === "high" ? 0 : item.priority === "low" ? 2 : 1);
-        return (
-          overdue(a) - overdue(b) ||
-          priority(a) - priority(b) ||
-          (a.due ?? "9999").localeCompare(b.due ?? "9999")
-        );
-      })
-      .slice(0, 3),
+      .sort(nextStepOrder(overview.today, overview.timeZone, new Date(overview.cutoff)))
+      .slice(0, 3)
+      .map((step) => ({ ...step, due: localDue(step.due) })),
     threads,
     traces: recentTraces.slice(0, 3),
     pending: overview.proposedTasks.slice(0, 2).map(({ id, title, rev }) => ({ id, title, rev })),
