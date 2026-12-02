@@ -13,3 +13,6 @@ docs/reference/interview-transcript.*
 # dsh generated reflection and declarations
 packages/dsh-plugin/lib/
 
+
+# Built for the fixed Windows backup preflight (never a feature payload).
+/packages/desktop/native/process-snapshot.exe

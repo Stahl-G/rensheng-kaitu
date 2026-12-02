@@ -11,6 +11,7 @@ import { FilePicker } from "./DshFiles.js";
 import filesCss from "./DshFiles.module.css";
 import v2 from "./Prototype.module.css";
 import { askEvidence, toolFailed, toolIntent } from "./ask-evidence.js";
+import { type PortraitDraft, lifePortraitPrompt } from "./ask-handoff.js";
 import type { AskAutoSubmit, AskHandoffStatus } from "./ask-handoff.js";
 import { type Locale, useLocale, useT } from "./i18n.js";
 import { OpenmaicCard } from "./openmaic/OpenmaicCard.js";
@@ -263,6 +264,7 @@ function NativeApproval({
 export function AskPage({
   workspace,
   active = true,
+  portraitDraft,
   initialPrompt = "",
   initialPromptRequest = 0,
   initialPromptNewConversation = false,
@@ -276,6 +278,7 @@ export function AskPage({
 }: {
   workspace: string;
   active?: boolean;
+  portraitDraft?: PortraitDraft;
   initialPrompt?: string;
   initialPromptRequest?: number;
   initialPromptNewConversation?: boolean;
@@ -446,6 +449,14 @@ export function AskPage({
     busy ||
     readingFiles
   );
+  const handledPortrait = useRef<PortraitDraft>();
+  useEffect(() => {
+    if (!portraitDraft || portraitDraft === handledPortrait.current) return;
+    handledPortrait.current = portraitDraft;
+    if (portraitDraft.root !== workspace || selected || draft.length || draftOccupied) return;
+    setDraft(portraitDraft.text);
+    input.current?.focus();
+  }, [portraitDraft, workspace, selected, draft, draftOccupied]);
   useEffect(() => {
     const guard = (event: Event) => {
       if (draftOccupied) event.preventDefault();
@@ -466,6 +477,7 @@ export function AskPage({
   };
   const [threadMenu, setThreadMenu] = useState<{ id: string; confirm?: boolean } | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+  const cancelRename = useRef(false);
   const [showArchived, setShowArchived] = useState(false);
   const groups = new Map<string, Thread[]>();
   for (const thread of threads.filter((row) => row.pinned && !row.archived))
@@ -538,7 +550,7 @@ export function AskPage({
       setThreadMenu(null);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setThreadMenu(null);
+      if (event.key === "Escape" && !event.isComposing) setThreadMenu(null);
     };
     window.addEventListener("pointerdown", onPointer);
     window.addEventListener("keydown", onKey);
@@ -547,6 +559,28 @@ export function AskPage({
       window.removeEventListener("keydown", onKey);
     };
   }, [threadMenu]);
+  useEffect(() => {
+    if (!addMenu && !modelMenu) return;
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(`.${css.addWrap}`) || target.closest(`.${css.modelWrap}`)) return;
+      setAddMenu(false);
+      setModelMenu(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        setAddMenu(false);
+        setModelMenu(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [addMenu, modelMenu]);
   const threadRow = (thread: Thread) => (
     <div key={thread.id} className={css.threadRow}>
       {renaming?.id === thread.id ? (
@@ -555,11 +589,28 @@ export function AskPage({
           value={renaming.title}
           // biome-ignore lint/a11y/noAutofocus: 点了重命名就是要输入。
           autoFocus
+          onFocus={(event) => {
+            cancelRename.current = false;
+            event.currentTarget.select();
+          }}
           onChange={(event) => setRenaming({ id: thread.id, title: event.target.value })}
-          onBlur={() => organize(thread.id, { title: renaming.title })}
+          onBlur={() => {
+            if (cancelRename.current) {
+              cancelRename.current = false;
+              return;
+            }
+            organize(thread.id, { title: renaming.title });
+          }}
           onKeyDown={(event) => {
-            if (event.key === "Enter") organize(thread.id, { title: renaming.title });
-            if (event.key === "Escape") setRenaming(null);
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              organize(thread.id, { title: renaming.title });
+            }
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              cancelRename.current = true;
+              setRenaming(null);
+            }
           }}
         />
       ) : (
@@ -577,7 +628,6 @@ export function AskPage({
       <button
         type="button"
         className={css.threadMore}
-        disabled={!settings?.configured}
         aria-label={t("更多", "More")}
         aria-expanded={threadMenu?.id === thread.id}
         onClick={() => setThreadMenu(threadMenu?.id === thread.id ? null : { id: thread.id })}
@@ -1285,12 +1335,7 @@ export function AskPage({
                   disabled={draftOccupied}
                   onClick={() => {
                     if (draftOccupied) return;
-                    setDraft(
-                      t(
-                        "按 life-portrait 技能，为我生成人生开图",
-                        "Use the life-portrait skill to create my life portrait.",
-                      ),
-                    );
+                    setDraft(lifePortraitPrompt(t));
                     input.current?.focus();
                   }}
                 >
@@ -1506,7 +1551,12 @@ export function AskPage({
             void addFiles(Array.from(event.dataTransfer.files));
           }}
           onKeyDown={(event) => {
-            if (event.key === "Escape") {
+            if (
+              event.key === "Escape" &&
+              !event.nativeEvent.isComposing &&
+              (addMenu || modelMenu || references || atQuery !== undefined)
+            ) {
+              event.preventDefault();
               setModelMenu(false);
               setAddMenu(false);
               closeReferences();
@@ -1787,7 +1837,7 @@ export function AskPage({
                   className={`${v2["mode-pop"]} ${css.modelPopover}`}
                   aria-label={t("当前 AI", "Current AI")}
                   onKeyDown={(event) => {
-                    if (event.key === "Escape") {
+                    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       event.stopPropagation();
                       setModelMenu(false);

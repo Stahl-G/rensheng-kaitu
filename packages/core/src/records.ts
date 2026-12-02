@@ -301,7 +301,7 @@ export function recordLines(ws: Workspace, ref: RecordTypeRef): RecordLine[] {
 
 /** 读取已有追加历史，包含修正前的原始记录与删除标记。 */
 export function readRecordRevisions(ws: Workspace, type: string, opts: ReadOptions = {}): StoredRecord[] {
-  return revisionsFor(ws, findRecordType(ws, type), opts.onError);
+  return revisionFiles(ws, findRecordType(ws, type), opts.onError).flat();
 }
 
 /** 一个数据文件里的全部行：文件没变时不再读取、解析和校验。行对象已冻结，可以共用。 */
@@ -338,18 +338,18 @@ function fileRevisions(
   return parsed.rows;
 }
 
-function revisionsFor(
+function revisionFiles(
   ws: Workspace,
   ref: RecordTypeRef,
   onError?: (error: KaituError) => void,
-): StoredRecord[] {
+): (readonly StoredRecord[])[] {
   const { dir, match } = recordFilePattern(ref);
   const abs = resolveRecordPath(ws, ref, dir);
   if (!existsSync(abs)) return [];
   return readdirSync(abs)
     .filter((n) => match.test(n))
     .sort()
-    .flatMap((f) => {
+    .map((f) => {
       const file = `${dir}/${f}`;
       resolveRecordPath(ws, ref, file);
       return fileRevisions(ws, file, ref, onError);
@@ -362,11 +362,16 @@ function latestById(
   ref: RecordTypeRef,
   onError?: (error: KaituError) => void,
 ): Map<string, StoredRecord> {
+  return latestRows(revisionFiles(ws, ref, onError));
+}
+
+function latestRows(files: (readonly StoredRecord[])[]): Map<string, StoredRecord> {
   const latest = new Map<string, StoredRecord>();
-  for (const rec of revisionsFor(ws, ref, onError)) {
-    const prev = latest.get(rec.id);
-    if (!prev || (rec.rev ?? 1) >= (prev.rev ?? 1)) latest.set(rec.id, rec);
-  }
+  for (const rows of files)
+    for (const rec of rows) {
+      const prev = latest.get(rec.id);
+      if (!prev || (rec.rev ?? 1) >= (prev.rev ?? 1)) latest.set(rec.id, rec);
+    }
   return latest;
 }
 
@@ -379,6 +384,11 @@ export interface ReadOptions {
   to?: string;
 }
 
+// Every read resolves the type, lists the current files and checks their stamps and line errors.
+// Only reuse the sort/fold when every immutable parsed input is identical and in the same order.
+type RecordProjections = Map<string, { files: (readonly StoredRecord[])[]; rows: StoredRecord[] }>;
+const projections = new WeakMap<Workspace, { root: string; types: RecordProjections }>();
+
 /** A caller reading several types may share the type list resolved at that read's entry. */
 export function readRecords(
   ws: Workspace,
@@ -389,13 +399,24 @@ export function readRecords(
   const ref = findRecordType(ws, type, types);
   const tz = ws.timeZone();
   const day = (r: StoredRecord) => isoInZone(parseTs(r.ts), tz).slice(0, 10);
-  // 排序前把时间各解析一次，不在比较函数里反复解析。
-  return [...latestById(ws, ref, opts.onError).values()]
+  const files = revisionFiles(ws, ref, opts.onError);
+  let cache: RecordProjections | undefined;
+  if (!opts.from && !opts.to) {
+    const previous = projections.get(ws);
+    cache = previous?.root === ws.root ? previous.types : new Map();
+    if (previous?.types !== cache) projections.set(ws, { root: ws.root, types: cache });
+    const hit = cache.get(type);
+    if (hit && hit.files.length === files.length && files.every((rows, i) => hit.files[i] === rows))
+      return hit.rows.slice();
+  }
+  const rows = [...latestRows(files).values()]
     .filter((r) => !r.deleted)
     .filter((r) => (!opts.from || day(r) >= opts.from) && (!opts.to || day(r) <= opts.to))
     .map((record) => ({ record, at: parseTs(record.ts).getTime() }))
     .sort((a, b) => a.at - b.at || a.record.id.localeCompare(b.record.id))
     .map((item) => item.record);
+  if (cache) cache.set(type, { files, rows });
+  return cache ? rows.slice() : rows;
 }
 
 /** 已准备好 id 的跨类型批次：先统一校验，再追加。供需要互相关联 id 的导入使用。 */

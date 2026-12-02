@@ -82,7 +82,8 @@ export function summarizeStatus(data: WorkbenchData) {
       blocks,
       pending: blocks.filter((b) => b.kind === "proposal" && b.status === "pending").length,
     },
-    modules: data.statuses.map(({ file, module, data }) => ({ file, module, ...data })),
+    // 模块名以 module.json 为准；STATUS.md 里旧的 module 字段不覆盖它。
+    modules: data.statuses.map(({ file, module, data }) => ({ ...data, file, module })),
     projects: data.projects,
     recent7: {
       from,

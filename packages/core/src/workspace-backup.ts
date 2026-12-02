@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { writeAgentsMd } from "./agents-md.js";
 import { assetsRoot } from "./assets.js";
-import { rememberWorkspace } from "./drive.js";
+import { isKaituFolder, rememberWorkspace } from "./drive.js";
 import { KaituError } from "./errors.js";
 import {
   beginGithubCliLogin,
@@ -888,6 +888,14 @@ export async function workspaceBackupRequest(
         throw new Error(pick("请选择冲突文件和保留版本", "Choose a file and version"));
       return resolveWorkspaceBackup(ws, args.path, args.choice);
     }
+    case "inspect": {
+      if (!args.root || !isAbsolute(args.root))
+        throw new KaituError(
+          pick("请选择资料文件夹的完整路径", "Choose an absolute workspace folder path"),
+          "BAD_ARGS",
+        );
+      return { root: args.root, kaitu: isKaituFolder(args.root) };
+    }
     case "initialize":
     case "activate": {
       if (active.has(ws))
@@ -915,7 +923,12 @@ export async function workspaceBackupRequest(
         });
         return { root: initialized.root };
       }
-      const opened = new Workspace(args.root);
+      let opened = new Workspace(args.root);
+      // 按文件夹指南或纯 Git 模板建的共享记忆（根目录有 kaitu-backup.json）直接接管：只补缺的文件。
+      if (!opened.exists(".kaitu/config.json") && existsSync(join(args.root, manifest)))
+        opened = await initWorkspace(args.root, {
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        });
       if (!opened.exists(".kaitu/config.json"))
         throw new KaituError(
           pick(

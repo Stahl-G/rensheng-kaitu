@@ -157,6 +157,13 @@ function hasCompletionTime(at: string): boolean {
   }
 }
 
+/** Goal cards need membership/text, not the writer of an earlier revision. */
+export function completedTaskResult(task: StoredRecord) {
+  if (task.status !== "done") return null;
+  const result = taskResult(String(task.notes ?? ""));
+  return result?.text.trim() && hasCompletionTime(result.at) ? result : null;
+}
+
 export function hasStatusResult(next: NextItem): next is NextItem & { result: string; completed: string } {
   return (
     next.status === "done" &&
@@ -356,10 +363,9 @@ export function collectResults(
   }
   const results: ResultRow[] = [];
   for (const task of loaded?.records.task ?? (hasTasks ? readRecords(ws, "task") : [])) {
-    const result = taskResult(String(task.notes ?? ""));
-    if (task.status !== "done" || !result?.text.trim()) continue;
+    const result = completedTaskResult(task);
+    if (!result) continue;
     const at = result.at;
-    if (!hasCompletionTime(at)) continue;
     const history = (revisions.get(task.id) ?? [task]).sort((a, b) => rev(b) - rev(a));
     let completion = task;
     for (const previous of history) {

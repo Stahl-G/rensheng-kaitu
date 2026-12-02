@@ -2,8 +2,8 @@ import { type FSWatcher, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { history, readLifeAtlas } from "@kaitu/core";
-import { expect, it, vi } from "vitest";
-import { freshWorkspace } from "../../core/test/helpers.js";
+import { beforeEach, expect, it, vi } from "vitest";
+import { clonedWorkspace } from "../../core/test/helpers.js";
 import { startUi } from "../src/ui/server.js";
 
 const active = vi.hoisted(() => new Map<FSWatcher, string>());
@@ -31,8 +31,17 @@ vi.mock("node:fs", async (original) => {
   };
 });
 
+// A real initialized workspace (including Git history) per case, created before
+// starting the UI just as it is when an existing user opens the desktop app.
+let ws: Awaited<ReturnType<typeof clonedWorkspace>>;
+let fixtureStarted = 0;
+beforeEach(async () => {
+  fixtureStarted = performance.now();
+  ws = await clonedWorkspace();
+});
+
 function lifecycle(context: { onTestFailed: (callback: () => void) => void }) {
-  const started = performance.now();
+  const started = fixtureStarted;
   const stages: { stage: string; elapsedMs: number }[] = [];
   context.onTestFailed(() => console.error("Synthetic filesystem lifecycle:", JSON.stringify(stages)));
   return (stage: string) => {
@@ -44,13 +53,13 @@ function lifecycle(context: { onTestFailed: (callback: () => void) => void }) {
 
 it("closes old directory listeners before moving and observes real edits at the new root", async (context) => {
   const mark = lifecycle(context);
-  mark("setup.begin");
-  const ws = await freshWorkspace();
   mark("workspace.ready");
   const root = dirname(ws.root);
   const source = ws.root;
   const state = dirname(ws.resolve(".kaitu/cache", { internal: true }));
   let paused = false;
+  const file = "decisions/synthetic/STATUS.md";
+  ws.writeText(file, "---\ntitle: 合成决定\n---\n迁移前正文");
   const ui = await startUi(ws, {
     port: 0,
     open: false,
@@ -73,10 +82,8 @@ it("closes old directory listeners before moving and observes real edits at the 
     expect(response.status).toBe(200);
     return response.json();
   };
-  const file = "decisions/synthetic/STATUS.md";
   const failures: unknown[] = [];
   try {
-    ws.writeText(file, "---\ntitle: 合成决定\n---\n迁移前正文");
     mark("ui.search");
     expect(await search("迁移前")).toHaveLength(1);
     mark("ui.home.wait");
@@ -152,8 +159,6 @@ it("closes old directory listeners before moving and observes real edits at the 
 
 it("refreshes an already open atlas after restoring a version at the same root", async (context) => {
   const mark = lifecycle(context);
-  mark("setup.begin");
-  const ws = await freshWorkspace();
   mark("workspace.ready");
   const source = ws.root;
   const version = (await history(ws))[0]?.oid;

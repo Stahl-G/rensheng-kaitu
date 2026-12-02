@@ -151,12 +151,24 @@ function englishError(error: KaituError): string {
     USER_DECISION: "This change needs your confirmation in Kaitu.",
     BACKUP_BUSY: "Wait for the current sync to finish, then try again.",
     CLOUD_UNAVAILABLE: "Download the workspace files in your sync app, then try again.",
+    TARGET_EXISTS: "That folder already exists and was not overwritten. Choose a new folder.",
     READ_ONLY: "This workspace is read-only. Check its folder permissions.",
     INVALID_RECORD: "Check the record's required fields and values, then try again.",
     INVALID_CONFIG: "Check the settings and try again.",
     INVALID_IMPORT: "The import file could not be read. Check its format and export it again.",
+    INVALID_DOCUMENT: "This document could not be read. Check its format and try again.",
+    INVALID_AVATAR: "Choose a valid JPG, PNG or WebP image and try again.",
     BAD_ARGS: "Check the input and try again.",
     AI_CONNECTION: "The AI connection could not complete. Check AI & connections and try again.",
+    AI_NOT_CONFIGURED: "Connect an AI in AI & connections first.",
+    AI_START: "Could not start the local Agent. Check that it is installed and signed in.",
+    AI_TIMEOUT: "The AI request timed out. Try again.",
+    AI_RESULT: "The AI returned an incomplete response. Try again.",
+    AI_RESPONSE: "The AI response could not be read. Try again.",
+    AI_FAILED: "The AI request failed. Check your connection or quota and try again.",
+    AI_IMAGE: "The current model does not support images. Switch models or remove the image.",
+    AI_ATTACHMENT: "This attachment could not be sent to the current model.",
+    AI_APPROVAL_REQUIRED: "This action needs your approval before continuing.",
     PLUGIN_NETWORK: "The plugin catalog could not connect. Check the network and try again.",
   };
   return messages[error.code] ?? "This action could not be completed. Check the input and try again.";
@@ -325,8 +337,12 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       workspaceWriter()(operation).finally(notify),
     ),
   };
-  const request = (method: string, args: unknown[], write?: Parameters<typeof productRequest>[5]) =>
-    productRequest(ws, method, args, options.ask, calendarPush, write, services);
+  const request = (
+    method: string,
+    args: unknown[],
+    write?: Parameters<typeof productRequest>[5],
+    pendingVersionMessage?: string,
+  ) => productRequest(ws, method, args, options.ask, calendarPush, write, services, pendingVersionMessage);
   let atlasRoot = ws.root;
   const stopBackup = startWorkspaceBackup(ws, notify);
   const stopProjectSync = startProjectGithubSync(ws, notify);
@@ -651,6 +667,13 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
           );
         }
         if (method === "findWorkspaceFiles") return json(res, 200, await files.find(String(args[0] ?? "")));
+        if (method === "openLifePortrait") {
+          if (typeof args[0] !== "string" || typeof args[1] !== "string")
+            throw new KaituError("请选择人生展览 / Select a life exhibition", "BAD_ARGS");
+          const opened = await files.openPortrait(args[0], args[1]);
+          if (!opened.opened) home.invalidate();
+          return json(res, 200, opened);
+        }
         if (method === "openWorkspacePath") {
           if (typeof args[0] !== "string" || !["open", "reveal"].includes(String(args[1] ?? "open")))
             throw new KaituError("请选择要打开的资料", "BAD_ARGS");
@@ -687,7 +710,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
           return json(res, 200, result);
         }
         const backupRead =
-          method === "workspaceBackup" && ["status", "prompts", "gh-status"].includes(String(args[0]));
+          method === "workspaceBackup" &&
+          ["status", "prompts", "gh-status", "inspect"].includes(String(args[0]));
         const relocate = method === "moveStorage" || (method === "workspaceBackup" && args[0] === "activate");
         let draftId: string | undefined;
         if (method === "openAi" && typeof args[0] === "string" && args[0].trim()) {
@@ -700,6 +724,11 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
               { internal: true, mode: 0o600 },
             ),
           );
+        }
+        if (method === "overview") {
+          const body = await home.readFullOverview();
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(body);
         }
         if (method === "home") {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
@@ -715,7 +744,10 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                     withoutSnapshotTimer(async () => {
                       workspaceGeneration++;
                       await calendarQueue;
-                      await saveExternal();
+                      // moveStorage takes a full source checkpoint after the watchers stop. Wait for
+                      // an existing writer here, rather than do another scan of the same tree.
+                      if (method === "moveStorage") await versionQueue;
+                      else await saveExternal();
                       const opening = method === "workspaceBackup" && args[0] === "activate";
                       const target = opening ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
                       await options.ask?.prepareRelocation(typeof target === "string" ? target : undefined);
@@ -723,6 +755,16 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                       try {
                         await pauseWatching();
                         if (relocate) await options.onWorkspaceChanging?.();
+                        if (method === "moveStorage") {
+                          const oldRoot = ws.root;
+                          const pending = messages.splice(0);
+                          try {
+                            return await request(method, args, undefined, [...new Set(pending)].join("；"));
+                          } catch (error) {
+                            if (ws.root === oldRoot) messages.unshift(...pending);
+                            throw error;
+                          }
+                        }
                         return await request(method, args);
                       } finally {
                         try {
@@ -815,7 +857,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "接口不存在" });
         if (url.pathname === "/") {
           res.writeHead(200, { "Content-Type": MIME[".html"] });
-          return res.end(readFileSync(resolve(WEB_ROOT, "index.html")));
+          const html = readFileSync(resolve(WEB_ROOT, "index.html"), "utf8");
+          return res.end(options.plugins ? html.replace("<html ", "<html data-plugins ") : html);
         }
         const path = resolve(WEB_ROOT, `.${decodeURIComponent(url.pathname)}`);
         if (!path.startsWith(`${resolve(WEB_ROOT)}${sep}`) || !url.pathname.startsWith("/assets/")) {
@@ -1005,12 +1048,33 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       const locale =
         resolvePreferences(ws, options.systemLocale ?? req.headers["accept-language"]).locale ?? "zh-CN";
       // 独立引擎是另一个 bundle，按约定的错误名称保留它的可操作提示。
-      if (req.url === "/api/product/moveStorage" && (error as NodeJS.ErrnoException).code === "EBUSY")
-        return json(res, 400, {
+      const io = error as NodeJS.ErrnoException;
+      const relocating = [
+        "/api/product/moveStorage",
+        "/api/drive/enable",
+        "/api/drive/disable",
+        "/api/sync/enable",
+        "/api/sync/disable",
+      ].includes(req.url ?? "");
+      if (relocating && error instanceof AggregateError)
+        return json(res, 409, {
+          code: "RELOCATION_INCOMPLETE",
           error: pick(
             locale,
-            "资料文件夹正在被其他程序占用，请关闭占用它的窗口后重试",
-            "The Kaitu folder is open in another app. Close it there and try again.",
+            "资料搬移未完成，也未能完全撤销。请保留原目录、目标目录和本机状态，不要覆盖，先核对备份。",
+            "The move could not be fully undone. Keep the original folder, destination and local state; check your backup before overwriting anything.",
+          ),
+        });
+      if (
+        relocating &&
+        (io.code === "EBUSY" || (io.syscall === "rename" && (io.code === "EPERM" || io.code === "EACCES")))
+      )
+        return json(res, 409, {
+          code: "RELOCATION_BLOCKED",
+          error: pick(
+            locale,
+            "无法移动资料文件夹。请关闭正在使用它的程序，并检查源目录和目标目录的写入权限。",
+            "Kaitu could not move the folder. Close apps using it and check write access to the source and destination.",
           ),
         });
       const known =
