@@ -126,6 +126,46 @@ it("background phone computation publishes through the owner queue and discards 
   }
 });
 
+it("checks edits made to the same root while a phone snapshot waits in the owner queue", async () => {
+  const ws = await clonedWorkspace();
+  const task = addRecord(ws, "task", { title: "Before edit" });
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const status = vi.spyOn(backup, "workspaceBackupEnabled").mockReturnValue(true);
+  const writes = vi.spyOn(ws, "writeJson");
+  const errors: unknown[] = [];
+  const stop = startPhoneSnapshots(
+    ws,
+    (error) => errors.push(error),
+    async (operation) => {
+      entered.resolve();
+      await resume.promise;
+      return operation();
+    },
+  );
+  try {
+    await entered.promise;
+    const path = ws.resolve(task.file);
+    writeFileSync(path, readFileSync(path, "utf8").replace("Before edit", "After edit"));
+    resume.resolve();
+    await expect.poll(() => ws.exists("phone/today.json"), { timeout: 15000 }).toBe(true);
+    expect(writes.mock.calls.filter(([file]) => file === "phone/today.json")).toEqual([
+      [
+        "phone/today.json",
+        expect.objectContaining({
+          mobile: expect.objectContaining({ tasks: [expect.objectContaining({ title: "After edit" })] }),
+        }),
+      ],
+    ]);
+    expect(errors).toEqual([]);
+  } finally {
+    resume.resolve();
+    await stop();
+    writes.mockRestore();
+    status.mockRestore();
+  }
+});
+
 it("stopping a phone snapshot leaves an already queued owner write inert", async () => {
   const ws = await clonedWorkspace();
   addRecord(ws, "task", { title: "Must not publish after stop" });
