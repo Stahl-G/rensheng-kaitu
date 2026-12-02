@@ -457,7 +457,16 @@ async function syncGithubNow(ws: Workspace, slug: string, options: GithubOptions
 }
 
 export function projectGithub(ws: Workspace, slug: string, now = new Date(), opts: ReadOptions = {}) {
-  const repo = readProject(ws, slug).data.github?.repo;
+  return projectGithubForRepo(ws, slug, readProject(ws, slug).data.github?.repo, now, opts);
+}
+
+export function projectGithubForRepo(
+  ws: Workspace,
+  slug: string,
+  repo: string | undefined,
+  now: Date,
+  opts: ReadOptions,
+) {
   if (!repo) return null;
   const rows = snapshots(ws, slug, now, opts);
   const latest = rows.at(-1) ?? null;
