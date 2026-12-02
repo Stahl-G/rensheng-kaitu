@@ -90,6 +90,7 @@ import {
   updateRecord,
   upgradeWorkspace,
   validateWorkspace,
+  withSnapshotWrites,
   workspaceBackupRequest,
   workspaceBackupStatus,
   writeAgentsMd,
@@ -704,16 +705,18 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       const options = { by, actor: who(by) };
       const result =
         action === "add"
-          ? await addTask(
-              ws,
-              {
-                title: need(values.title, "--title"),
-                due: values.due,
-                remind_at: values["remind-at"],
-                project: values.project,
-                investment: values.investment,
-              },
-              options,
+          ? await withSnapshotWrites(ws, () =>
+              addTask(
+                ws,
+                {
+                  title: need(values.title, "--title"),
+                  due: values.due,
+                  remind_at: values["remind-at"],
+                  project: values.project,
+                  investment: values.investment,
+                },
+                options,
+              ),
             )
           : action === "done"
             ? await completeTask(ws, need(id, "id"), options)
@@ -765,12 +768,18 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       const by = parseBy(values.by);
       const ref = findRecordType(ws, t);
       const label = ref.def.label ?? t;
+      if (sub === "add") {
+        const message = `${who(by)}在${ref.module.def.name}模块记录了 1 条${label}`;
+        const result = await withSnapshotWrites(ws, async () => {
+          const entry = addRecord(ws, t, parseJson(values.json), { by });
+          return { ...entry, version: await snapshot(ws, message) };
+        });
+        out(values, result, `${message}（${result.file}）\nid: ${result.record.id}`);
+        return 0;
+      }
       let result: Awaited<ReturnType<typeof addRecord>>;
       let message: string;
-      if (sub === "add") {
-        result = addRecord(ws, t, parseJson(values.json), { by });
-        message = `${who(by)}在${ref.module.def.name}模块记录了 1 条${label}`;
-      } else if (sub === "update") {
+      if (sub === "update") {
         result = updateRecord(ws, t, need(id, "id"), parseJson(values.json), {
           by,
           expected_revision: values["expected-revision"] ? Number(values["expected-revision"]) : undefined,
@@ -814,16 +823,18 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       }
       const opts = { by: values.by ? parseBy(values.by) : undefined };
       if (sub === "add") {
-        const entry = await addMemory(
-          ws,
-          {
-            type: need(values.type, "--type") as MemoryInput["type"],
-            name: need(values.name, "--name"),
-            text: need(values.text, "--text"),
-            source: values.source,
-            sensitive: values.sensitive,
-          },
-          opts,
+        const entry = await withSnapshotWrites(ws, () =>
+          addMemory(
+            ws,
+            {
+              type: need(values.type, "--type") as MemoryInput["type"],
+              name: need(values.name, "--name"),
+              text: need(values.text, "--text"),
+              source: values.source,
+              sensitive: values.sensitive,
+            },
+            opts,
+          ),
         );
         out(values, entry, `已记住：${entry.name}（memory/${entry.file}）`);
       } else if (sub === "update") {

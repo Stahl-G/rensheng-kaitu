@@ -227,6 +227,42 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
   return { ...fs, promises: { ...base.promises, ...(ws.isICloud ? { readFile } : {}), lstat } };
 }
 
+// Git asks once per untracked sibling for the same ignore files. Only share outstanding
+// reads: a later batch must see any edited .gitignore or repository-specific info/exclude.
+function shareRead<T>(pending: Map<string, Promise<T>>, path: string, read: () => Promise<T>): Promise<T> {
+  const existing = pending.get(path);
+  if (existing) return existing;
+  const request = read().finally(() => pending.delete(path));
+  pending.set(path, request);
+  return request;
+}
+
+function firstSnapshotFs(io: ReturnType<typeof historyFs>, sizes?: Map<string, number>) {
+  const reads = new Map<string, Promise<string | Buffer>>();
+  const stats = new Map<string, Promise<fs.Stats>>();
+  const exclude = /[\\/]info[\\/]exclude$/;
+  const readFile = ((path, options) => {
+    const read = () => io.promises.readFile(path, options);
+    return typeof path === "string" &&
+      options === "utf8" &&
+      (basename(path) === ".gitignore" || exclude.test(path))
+      ? shareRead(reads, path, read)
+      : read();
+  }) as typeof fs.promises.readFile;
+  const stat = ((path, options) => {
+    const read = () => io.promises.stat(path, options);
+    return typeof path === "string" && options === undefined && exclude.test(path)
+      ? shareRead(stats, path, () => io.promises.stat(path))
+      : read();
+  }) as typeof fs.promises.stat;
+  const lstat = (async (...args: Parameters<typeof fs.promises.lstat>) => {
+    const value = await io.promises.lstat(...args);
+    if (typeof args[0] === "string" && !value.isDirectory()) sizes?.set(resolve(args[0]), Number(value.size));
+    return value;
+  }) as typeof fs.promises.lstat;
+  return { ...io, promises: { ...io.promises, readFile, stat, ...(sizes ? { lstat } : {}) } };
+}
+
 function snapshotFile(ws: Workspace, file: string): boolean {
   if (isUserProfile(file)) return false;
   return (!ws.isICloud || !placeholderOriginal(file)) && !ws.shouldSkipSyncFile(file, "download");
@@ -710,6 +746,7 @@ async function saveSnapshot(
         throw new KaituError("版本路径必须是文件", "BAD_ARGS");
     }
   }
+  const sizes = !head && !rename && !written ? new Map<string, number>() : undefined;
   const matrix = written
     ? written.length
       ? await git.statusMatrix({
@@ -725,7 +762,7 @@ async function saveSnapshot(
     : ((filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
       (await git.statusMatrix({
         cache,
-        fs: statusFs,
+        fs: sizes ? firstSnapshotFs(statusFs, sizes) : statusFs,
         ...(renameChanges && knownPaths
           ? { filepaths: [...new Set([...renameChanges, ...changedFiles.keys(), "OVERVIEW.md"])] }
           : {}),
@@ -771,9 +808,29 @@ async function saveSnapshot(
     return null;
   }
   if (removals.length) await git.remove({ fs, dir, gitdir: historyDirectory(ws), filepath: removals, cache });
-  // git.add 支持多路径，但会并行打开该数组里的文件；小批限制文件句柄，同时避免逐文件重写全索引。
-  for (let i = 0; i < additions.length; i += 32)
-    await git.add({ fs: io, dir, gitdir: historyDirectory(ws), filepath: additions.slice(i, i + 32), cache });
+  // Each add rewrites the complete index. A fresh index can group more small files,
+  // while large attachments keep their own batch and open file counts stay bounded.
+  const stageFs = sizes ? firstSnapshotFs(io) : io;
+  const maxFiles = sizes ? 128 : 32;
+  const maxBytes = 8 * 1024 * 1024;
+  for (let start = 0; start < additions.length; ) {
+    let end = start;
+    let bytes = 0;
+    while (end < additions.length && end - start < maxFiles) {
+      const size = sizes ? (sizes.get(resolve(dir, additions[end] as string)) ?? maxBytes) : 0;
+      if (end > start && bytes + size > maxBytes) break;
+      bytes += size;
+      end++;
+    }
+    await git.add({
+      fs: stageFs,
+      dir,
+      gitdir: historyDirectory(ws),
+      filepath: additions.slice(start, end),
+      cache,
+    });
+    start = end;
+  }
   const timestamp = Math.floor(now.getTime() / 1000);
   const oid = await git.commit({
     cache,
@@ -874,7 +931,7 @@ function observeHistoryReads(root: string, paths: Map<string, string>) {
 /** 版本列表，新的在前；给了 path 只列改动过它的版本。 */
 export async function history(
   ws: Workspace,
-  opts: { path?: string; limit?: number } = {},
+  opts: { path?: string; limit?: number; before?: string } = {},
 ): Promise<Version[]> {
   const directory = historyDirectory(ws);
   const paths = new Map([[directory, projectionAccessFingerprint(directory)]]);
@@ -885,7 +942,11 @@ export async function history(
     return [];
   }
   const filepath = opts.path?.replace(/\/+$/, "") || undefined;
-  const key = `${ws.root}\0${head}\0${opts.limit ?? ""}\0${filepath ?? ""}\0${ws.timeZone()}`;
+  // A page continues from its last returned commit, even if more versions arrive.
+  const before = opts.before;
+  if (before !== undefined && !/^[a-f0-9]{40}$/.test(before))
+    throw new KaituError("版本游标必须是完整的版本 ID", "BAD_ARGS");
+  const key = `${ws.root}\0${before ?? head}\0${before === undefined ? "first" : "before"}\0${opts.limit ?? ""}\0${filepath ?? ""}\0${ws.timeZone()}`;
   const cached = logs.get(ws)?.get(key);
   if (cached) {
     try {
@@ -897,7 +958,7 @@ export async function history(
       /* Re-run the established reader so permission/corruption errors are preserved. */
     }
   }
-  const versions = await readLog(ws, filepath, opts.limit, io);
+  const versions = await readLog(ws, filepath, opts.limit, io, before);
   const map =
     logs.get(ws) ?? new Map<string, { versions: readonly Version[]; manifest: ProjectionManifest }>();
   if (map.size > 20) map.clear();
@@ -913,10 +974,20 @@ async function readLog(
   filepath: string | undefined,
   limit: number | undefined,
   io = fs,
+  before?: string,
 ): Promise<Version[]> {
   let entries: Awaited<ReturnType<typeof git.log>>;
   try {
-    entries = await git.log({ fs: io, dir: ws.root, gitdir: historyDirectory(ws), depth: limit, filepath });
+    entries = await git.log({
+      fs: io,
+      dir: ws.root,
+      gitdir: historyDirectory(ws),
+      ref: before ?? "HEAD",
+      depth: before && limit !== undefined ? limit + 1 : limit,
+      filepath,
+    });
+    if (before && entries[0]?.oid === before) entries.shift();
+    if (limit !== undefined) entries = entries.slice(0, limit);
   } catch (e) {
     if ((e as { code?: string }).code === "NotFoundError") return [];
     throw e;
