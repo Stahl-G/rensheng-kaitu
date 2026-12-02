@@ -11,13 +11,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [en, zh]
+        language: [en, zh-CN]
+        phase: [before, after]
     env:
       E5_LANGUAGE: ${{ matrix.language }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ matrix.phase == 'before' && 'ee1a743b0e74712199b44b6cf1e1ed37f2996fa7' || github.sha }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -117,6 +119,22 @@ jobs:
           def inspect_page(page,folder,label):
            page.evaluate('() => document.fonts.ready')
            page.screenshot(path=str(folder/(label+'.png')),animations='disabled')
+           targets={
+            '07-library':[(1,'text=/提出了待办建议|Suggested task:|suggested a task/'),(10,'text=/挑邮件|pick email|Set up email selection/')],
+            '04-task':[(2,'text=Pack the E4 gym bag')],
+            '05-today':[(3,'text=/从 GitHub 恢复|Restore from GitHub/'),(13,'kbd'),(14,'button[aria-expanded][aria-label*="7"],button[aria-expanded][aria-label*="seven"]')],
+            'start-original':[(4,'fieldset button'),(16,'label[for="onboarding-original"]')],
+            'settings-index':[(6,'text=/Status unknown|尚未读取|e4-synthetic/')],
+            '03-meal':[(7,'aside summary')],
+            '08-ask':[(8,'button[aria-haspopup="dialog"][aria-label*="Add"],button[aria-haspopup="dialog"][aria-label*="添加"]'),(12,'button[aria-label="Choose model"],button[aria-label="选择模型"]'),(17,'form:has(textarea)')],
+            'start-goal':[(9,'text=/就是它|Continue|That.s it/')],
+            'daily-automation':[(11,'text=/3:00/')]
+           }
+           for n,selector in targets.get(label,[]):
+            node=page.locator(selector).filter(visible=True)
+            if node.count():
+             node.last.scroll_into_view_if_needed()
+             page.screenshot(path=str(folder/('issue-%02d.png'%n)),animations='disabled')
            layout=page.evaluate("""() => {
            const items=[], add=(e,txt,role)=>{
             if(!txt || items.length>=450)return;
@@ -150,8 +168,8 @@ jobs:
              snapnames.append(item['txt'])
             except Exception: pass
           lang=os.environ['E5_LANGUAGE']
-          labels={"Main navigation":"主要导航","Settings":"设置","Language and time zone":"语言与时区","Today":"今天","Set a goal":"设定目标","Open setup guide":"重新打开引导","Settings sections":"设置分类","Overview":"总览","That's it":"就是它","Continue":"就是它","Just save the text":"只保存原文","Ask":"问问","Message Kaitu":"给开图发消息","Daily automation":"每天自动整理","Skip all":"都不要","Send":"发送","Approve once":"批准这一次","Adopt":"采纳","Explore":"开图","Library":"资料","Health":"健康","Training":"训练","Meals":"饮食"}
-          def label(en): return labels.get(en,en) if lang=='zh' else en
+          labels={"Main navigation":"主要导航","Settings":"设置","Language and time zone":"语言与时区","Today":"今天","Set a goal":"设定目标","Open setup guide":"重新打开引导","Settings sections":"设置分类","Overview":"概览","That's it":"就是它","Continue":"就是它","Just save the text":"只保存原文","Ask":"问问","Message Kaitu":"给开图发消息","Daily automation":"每天自动整理","Skip all":"都不要","Send":"发送","Approve once":"批准这一次","Adopt":"采纳","Explore":"开图","Library":"资料","Health":"健康","Training":"训练","Meals":"饮食"}
+          def label(en): return labels.get(en,en) if lang=='zh-CN' else en
           def session(browser,width,port):
            start=time.monotonic()
            d=TMP/('e4-live-'+str(width));d.mkdir()
@@ -160,7 +178,7 @@ jobs:
            folder=OUT/str(width);folder.mkdir(exist_ok=True)
            env={'PATH':os.environ['PATH'],'HOME':str(home),'XDG_CONFIG_HOME':str(home/'config'),'XDG_CACHE_HOME':str(home/'cache'),'XDG_DATA_HOME':str(home/'data'),'LANG':'en_US.UTF-8','LC_ALL':'C.UTF-8','TZ':'UTC','KAITU_LOCAL_STATE_DIR':str(state),'KAITU_DIR':str(ws),'GIT_CONFIG_NOSYSTEM':'1','GIT_TERMINAL_PROMPT':'0','TMPDIR':str(d)}
            server=provider()
-           ctx=browser.new_context(viewport={'width':width,'height':900 if width==1280 else 844},locale=('zh-CN' if lang=='zh' else 'en-US'),timezone_id='UTC',device_scale_factor=1)
+           ctx=browser.new_context(viewport={'width':width,'height':900 if width==1280 else 844},locale=('zh-CN' if lang=='zh-CN' else 'en-US'),timezone_id='UTC',device_scale_factor=1)
            ctx.route(re.compile('^https?://'),lambda route:route.continue_() if re.match(r'^http://(127\.0\.0\.1|localhost):',route.request.url) else route.abort())
            pg=ctx.new_page(); pg.set_default_timeout(6500)
            stderr=open(folder/'app.log','w'); app=None
@@ -335,6 +353,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e5-${{ matrix.language }}-evidence
+          name: e5-${{ matrix.phase }}-${{ matrix.language }}-evidence
           path: ${{ runner.temp }}/e4-evidence
           retention-days: 7

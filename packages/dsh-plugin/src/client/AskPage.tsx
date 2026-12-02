@@ -1234,7 +1234,7 @@ export function AskPage({
             setError("");
           }}
         >
-          {t("＋ 新对话", "+ New conversation")}
+          {t("+ 新对话", "+ New conversation")}
         </button>
         {[...groups].map(([label, rows]) => (
           <Fragment key={label}>
@@ -1271,7 +1271,7 @@ export function AskPage({
               selectThread(null);
             }}
           >
-            {t("＋ 新对话", "+ New conversation")}
+            {t("+ 新对话", "+ New conversation")}
           </button>
         </div>
         <div
@@ -1740,7 +1740,7 @@ export function AskPage({
               <button
                 type="button"
                 className={css.add}
-                aria-label={t("添加", "Add")}
+                aria-label={t("添加附件或引用", "Add attachments or references")}
                 aria-haspopup="dialog"
                 aria-expanded={addMenu}
                 disabled={busy || readingFiles || !settings?.configured}
@@ -1749,7 +1749,7 @@ export function AskPage({
                   setModelMenu(false);
                 }}
               >
-                ＋
+                +
               </button>
               {addMenu && (
                 <dialog
@@ -1804,7 +1804,7 @@ export function AskPage({
               >
                 <span className={css.modelName}>
                   {settings?.configured
-                    ? `${localRuntime ? `${runtimeLabel} · ` : ""}${providerName} · ${modelName}${settings.reasoningEffort ? ` · ${settings.reasoningEffort}` : ""}`
+                    ? `${modelName} · ${providerName}${localRuntime ? ` · ${runtimeLabel}` : ""}${settings.reasoningEffort ? ` · ${settings.reasoningEffort}` : ""}`
                     : t("连接 AI", "Connect AI")}
                 </span>
                 <span aria-hidden="true">⌄</span>
@@ -2069,13 +2069,6 @@ export function AskPage({
             )}
           </div>
         </form>
-        {settings?.configured && (
-          <p className={css.scope}>
-            {localRuntime
-              ? t("本机 Agent 按已批准的权限操作", "Local Agent uses the permissions you approve")
-              : t("资料范围：已允许的开图资料", "Data scope: allowed Kaitu files")}
-          </p>
-        )}
       </section>
       <AskEvidence items={evidence} onToday={onToday} />
       <dialog
@@ -2114,9 +2107,9 @@ export function AskPage({
             <h2 id="ask-connect-title">{t("每天自动整理", "Daily automation")}</h2>
             {(
               [
-                ["morning", t("每天早上 7:30 排好今天", "Plan today at 7:30 every morning")],
-                ["organizer", t("每晚 3:00 整理一遍", "Organize at 3:00 every night")],
-                ["news", t("每天早上 8:00 搜索资讯", "Find news at 8:00 every morning")],
+                ["morning", t("每天早上 7:30 排好今天", "Plan my day at 7:30 AM")],
+                ["organizer", t("每晚 3:00 整理一遍", "Organize my notes at 3:00 AM")],
+                ["news", t("每天早上 8:00 搜索资讯", "Find news at 8:00 AM")],
               ] as const
             ).map(([id, label]) => (
               <label className={css.toggle} key={id}>

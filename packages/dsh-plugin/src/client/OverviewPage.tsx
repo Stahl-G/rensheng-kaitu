@@ -1553,7 +1553,7 @@ function Overview({
           >
             <span aria-hidden="true">⌕</span>
             <span>{t("搜索", "Search")}</span>
-            <kbd>⌘K</kbd>
+            <kbd>{/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? "⌘K" : "Ctrl+K"}</kbd>
           </button>
           <button
             type="button"
