@@ -1,7 +1,13 @@
 import { createRequire, findPackageJSON } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { extendProviders, fetchModels, providers, validateConnection } from "./sdk-providers.mjs";
+import {
+  credentialRef,
+  extendProviders,
+  fetchModels,
+  providers,
+  validateConnection,
+} from "./sdk-providers.mjs";
 import { searchProviders } from "./sdk-search-settings.mjs";
 
 const resolveModule = createRequire(join(process.env.KAITU_DSH_MODULES, "package.json")).resolve;
@@ -30,6 +36,45 @@ async function providerDirectory() {
     })),
   );
   return providers;
+}
+// ConfigEditor reads the last explicit profile override for each active adapter.
+// Let a nonstandard profile or a changed route go through ConfigEditor itself.
+async function confirmedCustomRoute(settings) {
+  try {
+    const anchor = resolveModule("@deepseek-ai/dsh/package.json");
+    const boot = createRequire(anchor).resolve("@deepseek-ai/dsh-app-boot");
+    const { readProfileManifest, loadProfileDirectory, composeEntries } = await import(
+      pathToFileURL(boot).href
+    );
+    const dir = join(process.env.DSH_HOME, "profiles/sdk");
+    const bundles = readProfileManifest("dsh", dir).dsh?.profile?.bundles;
+    if (bundles?.join(" ") !== "@deepseek-ai/dsh-base @deepseek-ai/dsh-sdk-app") return;
+    const profile = loadProfileDirectory("dsh", dir, anchor);
+    if (
+      profile.skippedBundles.length ||
+      !profile.patches.every(
+        (patch) =>
+          ["llm-pi-ai", "llm-deepseek"].includes(patch.id) &&
+          Object.keys(patch).every((key) => ["id", "name", "config"].includes(key)),
+      )
+    )
+      return;
+    const entries = composeEntries([...profile.layers.map((layer) => layer.patches), profile.patches]);
+    const adapter = entries.find((entry) => entry.id === "llm-pi-ai");
+    if (adapter?.name !== "@deepseek-ai/dsh-llm-pi-ai" || adapter.disabled) return;
+    const route = adapter.config?.providers?.[settings.provider];
+    if (
+      !route ||
+      route.baseURL !== settings.baseURL ||
+      route.api !== settings.api ||
+      route.apiKeyEnv !== credentialRef(settings.provider) ||
+      !route.models?.some((model) => model.id === settings.model)
+    )
+      return;
+    return { provider: settings.provider, baseURL: route.baseURL, api: route.api };
+  } catch {
+    return;
+  }
 }
 async function knownModels(settings) {
   if (!settings || settings.provider.startsWith("kaitu-")) return [];
@@ -116,6 +161,9 @@ try {
       process.stdout.write(
         JSON.stringify({
           configured: info.configured,
+          ...(input.customRoute && info.configured
+            ? { route: await confirmedCustomRoute(input.settings) }
+            : {}),
           ...(model ? { supportsImages: model.image } : {}),
           ...(search ? { search } : {}),
         }),

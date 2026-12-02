@@ -545,12 +545,36 @@ export function createSdkRuntime({
       const siwcEpoch = siwcGeneration;
       if (!["scoped", "full"].includes(mode)) throw new Error("无效模式");
       // 能力进程只用来读写服务商和登录，不需要当前选中的模型。
-      const settings = capabilities ? {} : await loadSettings();
+      let settings = {};
+      let route;
       if (!capabilities) {
-        const info =
-          settings.provider === "chatgpt-siwc"
-            ? await siwcReady()
-            : await credential("model-status", { ref: credentialRef(settings.provider), settings });
+        const stored = readSettings();
+        let info;
+        if (
+          stored.choice === "builtin" &&
+          stored.provider?.startsWith("custom-") &&
+          stored.baseURL &&
+          stored.api &&
+          stored.auth !== "dsh"
+        ) {
+          info = await credential("model-status", {
+            ref: credentialRef(stored.provider),
+            settings: stored,
+            customRoute: true,
+          });
+          if (!info.configured) throw new KaituError("请先连接内置 AI", "AI_CONNECTION");
+          const row =
+            info.route ?? (await savedProviders()).find((item) => item.provider === stored.provider);
+          if (!row?.baseURL) throw new KaituError("找不到已保存的 AI 服务，请检查连接设置", "AI_CONNECTION");
+          route = { id: row.provider, baseURL: row.baseURL, api: row.api };
+          settings = { choice: stored.choice, ...selection(stored, {}, route) };
+        } else {
+          settings = await loadSettings();
+          info =
+            settings.provider === "chatgpt-siwc"
+              ? await siwcReady()
+              : await credential("model-status", { ref: credentialRef(settings.provider), settings });
+        }
         settings.supportsImages ??= info.supportsImages;
         if (settings.choice !== "builtin" || !info.configured)
           throw new KaituError("请先连接内置 AI", "AI_CONNECTION");
@@ -563,7 +587,7 @@ export function createSdkRuntime({
       writeFileSync(
         profile,
         JSON.stringify([
-          ...(capabilities ? [] : providerPatch(settings)),
+          ...(capabilities ? [] : providerPatch(settings, route)),
           ...sdkRuntimePatch({ workspace, plugin, hostPlugin, mode, connection, textOnly, capabilities }),
         ]),
         {

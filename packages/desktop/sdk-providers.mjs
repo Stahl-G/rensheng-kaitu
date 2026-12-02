@@ -147,9 +147,9 @@ export function credentialRef(provider) {
     ? "DEEPSEEK_API_KEY"
     : `KAITU_${provider.replace(/[^a-zA-Z0-9_]/g, "_").toUpperCase()}_API_KEY`;
 }
-export function selection(input, previous = {}) {
+export function selection(input, previous = {}, route = null) {
   const provider = input.provider ?? previous.provider ?? providers[0].id;
-  const entry = providers.find((item) => item.id === provider);
+  const entry = route ?? providers.find((item) => item.id === provider);
   if (!entry) throw new Error("请选择支持的 AI 服务");
   const model = input.model ?? (previous.provider === provider ? previous.model : undefined) ?? "";
   if (typeof model !== "string" || (model && !/^[\w./:@+-]{1,180}$/.test(model)))
@@ -212,8 +212,8 @@ export function connectionInfo(settings) {
     protocols,
   };
 }
-export function providerPatch(settings) {
-  const entry = providers.find((item) => item.id === settings.provider) ?? providers[0];
+export function providerPatch(settings, route) {
+  const entry = route ?? providers.find((item) => item.id === settings.provider) ?? providers[0];
   const apiKeyEnv = credentialRef(entry.id);
   if (entry.id === "chatgpt-siwc") return [];
   if (entry.id === "deepseek-official")

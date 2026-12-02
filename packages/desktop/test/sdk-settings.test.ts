@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 // @ts-expect-error Desktop entry points are shipped as native ESM.
 const { createSdkRuntime } = await import("../sdk-runtime.mjs");
@@ -52,5 +53,78 @@ process.stdout.write(process.argv[2] === 'catalog' ? '[]' : process.argv[2] === 
   } finally {
     await sdk.closeSupport();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("已保存的自定义路由每次核对实际 SDK 配置和本机凭据", () => {
+  const home = mkdtempSync(join(tmpdir(), "kaitu-sdk-route-"));
+  const profile = join(home, "profiles", "sdk");
+  const modules = resolve("packages/cli/node_modules");
+  const helper = resolve("packages/desktop/sdk-credentials.mjs");
+  const settings = {
+    provider: "custom-localhost",
+    model: "example",
+    baseURL: "http://localhost:10001/v1",
+    api: "openai-completions",
+    supportsImages: false,
+  };
+  const ref = "KAITU_CUSTOM_LOCALHOST_API_KEY";
+  const run = (command: string, input: object) =>
+    JSON.parse(
+      execFileSync(process.execPath, [helper, command], {
+        env: { ...process.env, DSH_HOME: home, KAITU_DSH_MODULES: modules },
+        input: JSON.stringify(input),
+        encoding: "utf8",
+      }),
+    );
+  const inspect = () => run("model-status", { settings, ref, customRoute: true });
+  const write = (route?: object) =>
+    writeFileSync(
+      join(profile, "cordis.patch.yml"),
+      JSON.stringify([
+        {
+          id: "llm-pi-ai",
+          name: "@deepseek-ai/dsh-llm-pi-ai",
+          config: { providers: route ? { [settings.provider]: route } : {} },
+        },
+      ]),
+    );
+  try {
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(
+      join(profile, "package.json"),
+      JSON.stringify({
+        name: "dsh-profile-sdk",
+        private: true,
+        dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"] } },
+      }),
+    );
+    const current = {
+      baseURL: settings.baseURL,
+      api: settings.api,
+      apiKeyEnv: ref,
+      models: [{ id: settings.model }],
+    };
+    write(current);
+    expect(inspect()).toMatchObject({ configured: false });
+    run("save", { ref, apiKey: "synthetic-loopback-key" });
+    expect(inspect().route).toEqual({
+      provider: settings.provider,
+      api: current.api,
+      baseURL: current.baseURL,
+    });
+    for (const update of [
+      { baseURL: "http://localhost:10002/v1" },
+      { api: "openai-responses" },
+      { apiKeyEnv: "OTHER_KEY" },
+      { models: [] },
+    ]) {
+      write({ ...current, ...update });
+      expect(inspect().route).toBeUndefined();
+    }
+    write();
+    expect(inspect().route).toBeUndefined();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
