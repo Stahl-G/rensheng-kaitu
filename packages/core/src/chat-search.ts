@@ -125,9 +125,72 @@ export function reindexChats(ws: Workspace): number {
   }
 }
 
+const hanWordBoundary = /(?<=\p{Script=Han})\s+(?=\p{Script=Han})/u;
+let chineseSegmenter: Intl.Segmenter | undefined;
+
+function searchTerms(query: string): string[] {
+  if (/^\p{Script=Han}{4,}$/u.test(query)) {
+    chineseSegmenter ??= new Intl.Segmenter("zh", { granularity: "word" });
+    return Array.from(chineseSegmenter.segment(query), (part) => part.segment);
+  }
+  return query.split(hanWordBoundary);
+}
+
+export function querySearchIndex(db: DatabaseSync, kind: "notes" | "chats", query: string, limit: number) {
+  const table = kind === "notes" ? "notes" : "chats";
+  const columns = table === "notes" ? "file, title, text" : "id, title, date, file, text";
+  const tieBreak = table === "notes" ? "file" : "julianday(date) DESC, file";
+  // Prefer existing literal-phrase matches. Use Chinese word boundaries when a
+  // continuous phrase has no hits or the user entered separate Chinese words.
+  let terms = query.split(hanWordBoundary);
+  if (terms.every((term) => [...term].length >= 3)) {
+    const phrase = terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(" AND ");
+    const order = table === "notes" ? "rank" : `rank, ${tieBreak}`;
+    const rows = db
+      .prepare(`SELECT ${columns} FROM ${table} WHERE ${table} MATCH ? ORDER BY ${order} LIMIT ?`)
+      .all(phrase, limit);
+    if (rows.length || terms.length > 1) return rows;
+    terms = searchTerms(query);
+    if (terms.length === 1) return rows;
+  }
+
+  // Trigram MATCH cannot see one- or two-character words. Rank the complete
+  // candidate set before taking the limit, with the title weighted as in chat search.
+  const order = `ORDER BY relevance DESC, ${tieBreak} LIMIT ?`;
+  if (terms.length === 1) {
+    const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
+    return db
+      .prepare(`SELECT ${columns},
+        (length(lower(title)) - length(replace(lower(title), lower(?), ''))) * 3
+          + length(lower(text)) - length(replace(lower(text), lower(?), '')) AS relevance
+        FROM ${table}
+        WHERE title LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\' ${order}`)
+      .all(query, query, pattern, pattern, limit);
+  }
+
+  // Bind the word list once so a long segmented query does not grow the SQL expression tree.
+  const words = JSON.stringify(terms);
+  return db
+    .prepare(`WITH words(word) AS (SELECT lower(value) FROM json_each(?))
+      SELECT ${columns}, (SELECT sum(
+        (length(lower(title)) - length(replace(lower(title), word, ''))) * 3
+          + length(lower(text)) - length(replace(lower(text), word, ''))) FROM words) AS relevance
+      FROM ${table} WHERE NOT EXISTS (
+        SELECT 1 FROM words WHERE instr(lower(title), word) = 0 AND instr(lower(text), word) = 0
+      ) ${order}`)
+    .all(words, limit);
+}
+
 export function excerpt(text: string, query: string): string {
   const normalized = text.replace(/\s+/gu, " ");
-  const at = normalized.toLowerCase().indexOf(query.toLowerCase());
+  const folded = normalized.toLowerCase();
+  let at = folded.indexOf(query.toLowerCase());
+  if (at < 0) {
+    for (const term of searchTerms(query)) {
+      at = folded.indexOf(term.toLowerCase());
+      if (at >= 0) break;
+    }
+  }
   const start = Math.max(0, at - 35);
   const end = Math.min(normalized.length, start + 140);
   return `${start ? "…" : ""}${normalized.slice(start, end)}${end < normalized.length ? "…" : ""}`;
@@ -143,25 +206,7 @@ export function searchChats(ws: Workspace, query: string, opts: { limit?: number
   const db = openIndex(ws);
   try {
     syncIndex(db, ws);
-    const columns = "id, title, date, file, text";
-    let rows: Record<string, unknown>[];
-    if ([...term].length < 3) {
-      const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
-      rows = db
-        .prepare(`SELECT ${columns},
-          (length(lower(title)) - length(replace(lower(title), lower(?), ''))) * 3
-            + length(lower(text)) - length(replace(lower(text), lower(?), '')) AS relevance
-          FROM chats
-          WHERE title LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\'
-          ORDER BY relevance DESC, julianday(date) DESC, file LIMIT ?`)
-        .all(term, term, pattern, pattern, limit);
-    } else {
-      const phrase = `"${term.replace(/"/g, '""')}"`;
-      rows = db
-        .prepare(`SELECT ${columns} FROM chats WHERE chats MATCH ?
-          ORDER BY bm25(chats), julianday(date) DESC, file LIMIT ?`)
-        .all(phrase, limit);
-    }
+    const rows = querySearchIndex(db, "chats", term, limit);
     const unavailable = ws.unavailableFiles("chats");
     return rows
       .filter(
