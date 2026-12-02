@@ -320,6 +320,7 @@ test("contextual Ask keeps Today and the same conversation mounted across close 
   browserGlobals();
   const ws = await freshWorkspace();
   const sources = await readHomeSources(ws);
+  const initialOverview = Promise.withResolvers<typeof sources.overview>();
   const requests: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     const method = url.split("/").at(-1) ?? "";
@@ -356,20 +357,20 @@ test("contextual Ask keeps Today and the same conversation mounted across close 
   vi.stubGlobal("removeEventListener", vi.fn());
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
-  const renderAsk = vi.fn<NonNullable<OverviewPageProps["renderAsk"]>>(
-    (prompt, _configureRequest, _configureBuiltin, _connections, promptRequest, active) =>
-      createElement(AskPage, {
-        workspace: ws.root,
-        initialPrompt: prompt,
-        initialPromptRequest: promptRequest,
-        active,
-      }),
+  const renderAsk = vi.fn<NonNullable<OverviewPageProps["renderAsk"]>>((...args) =>
+    createElement(AskPage, {
+      key: args[11]?.workspace,
+      workspace: args[11]?.workspace ?? "",
+      initialPrompt: args[0],
+      initialPromptRequest: args[4],
+      active: args[5],
+    }),
   );
   const captureOnce = vi.fn();
   const props = {
     hosted: true,
     loadPreferences: async () => ({ locale: "zh-CN", followSystem: false }),
-    load: async () => sources.overview,
+    load: () => initialOverview.promise,
     loadHome: async () => ({
       data: readHome(sources),
       presentation: sources.overview,
@@ -406,6 +407,9 @@ test("contextual Ask keeps Today and the same conversation mounted across close 
         ?.props.onClick(),
     );
     await act(async () => composer().props.onChange({ target: { value: "unsent draft" } }));
+    expect(app.root.findByType(AskPage).props.workspace).toBe(ws.root);
+    await act(async () => initialOverview.resolve(sources.overview));
+    expect(composer().props.value).toBe("unsent draft");
     await act(async () => app.root.findByProps({ "aria-label": "关闭问问" }).props.onClick());
     await act(async () => app.root.findByProps({ "aria-label": "就地问问" }).props.onClick());
     expect(composer().props.value).toBe("unsent draft");
@@ -427,6 +431,24 @@ test("contextual Ask keeps Today and the same conversation mounted across close 
     expect(closeStream).not.toHaveBeenCalled();
     expect(requests).not.toContain("askCreate");
     expect(requests).not.toContain("askSend");
+    const nextRoot = `${ws.root}-moved`;
+    const nextHome = readHome(sources);
+    await act(async () => {
+      app.update(
+        createElement(OverviewPage, {
+          ...props,
+          load: async () => ({ ...sources.overview, root: nextRoot }),
+          loadHome: async () => ({
+            data: { ...nextHome, portrait: { root: nextRoot, file: null } },
+            loading: false,
+            error: null,
+          }),
+        }),
+      );
+    });
+    await vi.waitFor(() => expect(app.root.findByType(AskPage).props.workspace).toBe(nextRoot));
+    expect(closeStream).toHaveBeenCalledOnce();
+    expect(composer().props.value).toBe("");
   } finally {
     if (app) await act(async () => app.unmount());
     rmSync(ws.root, { recursive: true, force: true });

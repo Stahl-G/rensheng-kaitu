@@ -320,6 +320,11 @@ function Overview({
   const [data, setData] = useState<OverviewData | null>(null);
   const [homeState, setHomeState] = useState<import("@kaitu/core").HomeState | null>(null);
   const workspaceRoot = data?.root;
+  const homeRoot = homeState?.data?.portrait?.root;
+  // Today can identify the workspace before the full overview. During a move,
+  // wait for the two projections to agree before opening the next conversation.
+  const askRoot =
+    workspaceRoot && homeRoot && workspaceRoot !== homeRoot ? undefined : (workspaceRoot ?? homeRoot);
   const [memoryReceipt, setMemoryReceipt] = useState<
     ({ root?: string; view: View } & MemoryImportReceipt) | null
   >(null);
@@ -689,14 +694,19 @@ function Overview({
     setInlineAsk(false);
     setPortraitDraft(undefined);
   }, [view]);
-  const askWorkspace = useRef(workspaceRoot);
-  useEffect(() => {
-    if (askWorkspace.current && askWorkspace.current !== workspaceRoot) {
+  const askWorkspace = useRef(askRoot);
+  const switchingAskRoot = !!askWorkspace.current && askWorkspace.current !== askRoot;
+  useLayoutEffect(() => {
+    if (switchingAskRoot) {
+      setPromptDraft("");
+      setPromptRequest(0);
+      setPromptNewConversation(false);
+      setAskPluginOrigin(undefined);
       setInlineAsk(false);
       setPortraitDraft(undefined);
     }
-    askWorkspace.current = workspaceRoot;
-  }, [workspaceRoot]);
+    askWorkspace.current = askRoot;
+  }, [askRoot, switchingAskRoot]);
   const [configureRequest, setConfigureRequest] = useState(0);
   const [configureBuiltin, setConfigureBuiltin] = useState(false);
   const [theme, setTheme] = useState(() =>
@@ -2215,7 +2225,10 @@ function Overview({
             {t("问问", "Ask")}
           </button>
         )}
-        {(view === "ask" || askVisited) && props.renderAsk && (
+        {(view === "ask" || inlineAsk) && props.renderAsk && !askRoot && (
+          <output>{t("正在读取工作区…", "Loading workspace…")}</output>
+        )}
+        {(view === "ask" || askVisited) && props.renderAsk && askRoot && (
           <div
             ref={askPanel}
             tabIndex={-1}
@@ -2276,7 +2289,7 @@ function Overview({
               </nav>
             )}
             {props.renderAsk(
-              promptDraft,
+              switchingAskRoot ? "" : promptDraft,
               configureRequest,
               configureBuiltin,
               () => setView("connections"),
@@ -2312,8 +2325,8 @@ function Overview({
                 setReviewMatter(matter);
               },
               {
-                workspace: workspaceRoot ?? "",
-                portrait: inlineAsk && portraitDraft?.root === workspaceRoot ? portraitDraft : undefined,
+                workspace: askRoot,
+                portrait: inlineAsk && portraitDraft?.root === askRoot ? portraitDraft : undefined,
               },
             )}
           </div>
