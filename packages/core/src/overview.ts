@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, posix, sep } from "node:path";
 import { agentPathResolver } from "./agent-file-policy.js";
 import { AI_NETWORK_RULES } from "./ai-instructions.js";
 import { templateDir } from "./assets.js";
@@ -22,6 +22,7 @@ import { schemas } from "./schema.js";
 import { readStatus, summarizeStatus } from "./status.js";
 import { syncMode } from "./sync-location.js";
 import { deadlinePassed } from "./tasks.js";
+import { templateOutdated } from "./template-version.js";
 import { displayLocalTime, localDate, shiftDate, timeZoneNotice } from "./time.js";
 import { readWorkbench } from "./workbench.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
@@ -307,26 +308,35 @@ function overviewStatus(ws: Workspace, now: Date) {
     return readStatus(ws, now, true);
   const input = { root: ws.root, state: dirname(ws.resolve(".kaitu/cache", { internal: true })) };
   const zone = ws.timeZone();
-  type Cached = { status: ReturnType<typeof readStatus>; since: number };
+  const outdated = templateOutdated(ws);
+  type Cached = { status: ReturnType<typeof readStatus>; since: number; outdated: boolean };
   const hit = readProjection<Cached>(input, "overview-status-v1", now);
-  if (hit && hit.timeZone === zone && hit.value.since <= now.getTime()) return hit.value.status;
+  if (hit && hit.value.outdated === outdated && hit.timeZone === zone && hit.value.since <= now.getTime())
+    return hit.value.status;
   let before: ReturnType<typeof projectionManifest> | undefined;
   try {
-    before = projectionManifest(input);
+    // The summary reader omits memories and chats; the live USER.md check still validates its cited paths.
+    // A linked directory could expose those files via a module, so skip caching linked layouts.
+    const skipped = ["memory", "chats"].map((name) => join(ws.root, name));
+    const manifest = projectionManifest(input).filter(
+      ([path]) => !skipped.some((dir) => path === dir || path.startsWith(dir + sep)),
+    );
+    if (!manifest.some(([path]) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()))
+      before = manifest;
   } catch {
     // Unavailable cache metadata must not prevent reading the source documents.
   }
   const source = readWorkbench(ws, now, true, true);
   const status = summarizeStatus(source);
   try {
-    if (before && !status.warnings.length && projectionUnchanged(input, before)) {
+    if (before && status.warnings.length === Number(outdated) && projectionUnchanged(input, before)) {
       // Include the input rows: future project metrics have already been filtered out of status.
       const expires = projectionExpiry(
         [source.records.project_metric, source.records.task, status.modules, status.projects],
         new Date(now.getTime() - 1),
       );
       writeProjection(input, "overview-status-v1", {
-        value: { status, since: now.getTime() },
+        value: { status, since: now.getTime(), outdated },
         manifest: before,
         timeZone: zone,
         day: projectionDay(now, zone),
