@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { join, posix } from "node:path";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, posix, sep } from "node:path";
 import { agentPathResolver } from "./agent-file-policy.js";
 import { AI_NETWORK_RULES } from "./ai-instructions.js";
 import { templateDir } from "./assets.js";
@@ -7,13 +7,24 @@ import { normalizeNow } from "./doc-input.js";
 import { agentReadFilter } from "./exposure.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { readHandoffs } from "./handoffs.js";
+import { historyNeedsRetry } from "./history.js";
 import { listRecordTypes, recordFilePattern } from "./modules.js";
+import {
+  projectionDay,
+  projectionExpiry,
+  projectionManifest,
+  projectionUnchanged,
+  readProjection,
+  writeProjection,
+} from "./projection-cache.js";
 import { containsKey } from "./redact.js";
 import { schemas } from "./schema.js";
-import { readStatus } from "./status.js";
+import { readStatus, summarizeStatus } from "./status.js";
 import { syncMode } from "./sync-location.js";
 import { deadlinePassed } from "./tasks.js";
+import { templateOutdated } from "./template-version.js";
 import { displayLocalTime, localDate, shiftDate, timeZoneNotice } from "./time.js";
+import { readWorkbench } from "./workbench.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
@@ -291,6 +302,53 @@ export async function batchOverview<T>(ws: Workspace, operation: () => Promise<T
   }
 }
 
+/** Reuse the expensive status section only while its local source files and time window still match. */
+function overviewStatus(ws: Workspace, now: Date) {
+  if (syncMode(ws.root) !== "local" || historyNeedsRetry(ws) || ws.pendingDownloads().length)
+    return readStatus(ws, now, true);
+  const input = { root: ws.root, state: dirname(ws.resolve(".kaitu/cache", { internal: true })) };
+  const zone = ws.timeZone();
+  const outdated = templateOutdated(ws);
+  type Cached = { status: ReturnType<typeof readStatus>; since: number; outdated: boolean };
+  const hit = readProjection<Cached>(input, "overview-status-v1", now);
+  if (hit && hit.value.outdated === outdated && hit.timeZone === zone && hit.value.since <= now.getTime())
+    return hit.value.status;
+  let before: ReturnType<typeof projectionManifest> | undefined;
+  try {
+    // The summary reader omits memories and chats; the live USER.md check still validates its cited paths.
+    // A linked directory could expose those files via a module, so skip caching linked layouts.
+    const skipped = ["memory", "chats"].map((name) => join(ws.root, name));
+    const manifest = projectionManifest(input).filter(
+      ([path]) => !skipped.some((dir) => path === dir || path.startsWith(dir + sep)),
+    );
+    if (!manifest.some(([path]) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()))
+      before = manifest;
+  } catch {
+    // Unavailable cache metadata must not prevent reading the source documents.
+  }
+  const source = readWorkbench(ws, now, true, true);
+  const status = summarizeStatus(source);
+  try {
+    if (before && status.warnings.length === Number(outdated) && projectionUnchanged(input, before)) {
+      // Include the input rows: future project metrics have already been filtered out of status.
+      const expires = projectionExpiry(
+        [source.records.project_metric, source.records.task, status.modules, status.projects],
+        new Date(now.getTime() - 1),
+      );
+      writeProjection(input, "overview-status-v1", {
+        value: { status, since: now.getTime(), outdated },
+        manifest: before,
+        timeZone: zone,
+        day: projectionDay(now, zone),
+        expires,
+      });
+    }
+  } catch {
+    // The status remains usable when the optional local cache cannot be published.
+  }
+  return status;
+}
+
 export function prepareOverview(ws: Workspace, now = new Date()) {
   const documents: { file: string; text: string; previous: string | undefined }[] = [];
   const result = { root: ws.root, documents };
@@ -303,7 +361,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   if (!ws.exists(".kaitu/config.json") || !ws.exists("NOW.md") || !ws.exists("me/rules.md")) return result;
   if ([".kaitu/config.json", "NOW.md", "me/rules.md"].some((file) => ws.scanText(file) === undefined))
     return result;
-  const data = readStatus(ws, now, true);
+  const data = overviewStatus(ws, now);
   const timeZone = ws.timeZone();
   const display = (value: string) => displayLocalTime(value, timeZone);
   const lines = [
@@ -427,6 +485,7 @@ export function publishOverview(ws: Workspace, prepared: ReturnType<typeof prepa
   return true;
 }
 
-export function refreshOverview(ws: Workspace, now = new Date()): void {
-  publishOverview(ws, prepareOverview(ws, now));
+export function refreshOverview(ws: Workspace, now = new Date()): string[] {
+  const prepared = prepareOverview(ws, now);
+  return publishOverview(ws, prepared) ? prepared.documents.map(({ file }) => file) : [];
 }
