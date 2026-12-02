@@ -77,12 +77,16 @@ it("四种收件箱各一个带来源版本，混合记录保留合法行与错�
         .join("\n")}\n`,
     };
     for (const [name, text] of Object.entries(files)) ws.writeText(`inbox/agents/${name}`, text);
+    const outside = "me/separate-note.md";
+    ws.writeText(outside, "合成的其他改动");
     const before = await history(ws);
     const result = await processInbox(ws, { stableMs: 30 });
     expect(result.processed).toHaveLength(4);
     expect(result.notes).toHaveLength(1);
     const versions = await history(ws);
     expect(versions.length).toBe(before.length + 5);
+    expect(await history(ws, { path: outside })).toEqual([]);
+    expect(ws.readText(outside)).toBe("合成的其他改动");
     for (const source of ["digest-source", "records-source", "memory-source", "proposal-source"]) {
       expect(versions.slice(0, 5).filter((v) => v.message.includes(source))).toHaveLength(1);
     }
