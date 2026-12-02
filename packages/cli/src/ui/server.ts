@@ -432,19 +432,46 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       scheduleSave(snapshotDelay);
     } else watchError = "";
   }
+  let inboxCount = 0;
+  let activeInbox: number | undefined;
+  let inboxAgain = false;
   function scheduleInbox() {
-    clearTimeout(inboxTimer);
+    if (activeInbox === workspaceGeneration) {
+      inboxAgain = true;
+      return;
+    }
+    if (inboxTimer) return;
     inboxTimer = setTimeout(() => {
+      inboxTimer = undefined;
       if (closed) return;
       const generation = workspaceGeneration;
-      void processInbox(ws, { stableMs: options.inboxStableMs, write: workspaceWriter() })
+      activeInbox = generation;
+      inboxCount = 0;
+      inboxAgain = false;
+      void processInbox(ws, {
+        stableMs: options.inboxStableMs,
+        write: workspaceWriter(),
+        onProgress: (count) => {
+          inboxCount = count;
+          notify();
+        },
+      })
         .then((result) => {
           if (closed || generation !== workspaceGeneration) return;
           if (result.processed.length || result.notes.length) notify();
-          if (result.pending.length) scheduleInbox();
+          if (result.pending.length) inboxAgain = true;
         })
         .catch(() => {
           if (!closed && generation === workspaceGeneration) reportError();
+        })
+        .finally(() => {
+          if (activeInbox !== generation) return;
+          activeInbox = undefined;
+          const displayed = inboxCount > 0;
+          inboxCount = 0;
+          if (closed || generation !== workspaceGeneration) return;
+          if (displayed) notify();
+          if (inboxAgain) scheduleInbox();
         });
     }, options.refreshDelayMs ?? 300);
   }
@@ -749,6 +776,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         }
         if (method === "home") {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          if (activeInbox === workspaceGeneration && inboxCount)
+            return res.end(JSON.stringify({ ...home.read(), inboxCount }));
           return res.end(home.readSerialized());
         }
         const result =
@@ -1146,6 +1175,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     stopWatching();
     unwatchFile(backupState, backupChanged);
     clearTimeout(inboxTimer);
+    inboxTimer = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(saveTimer);
     clearInterval(heartbeat);
@@ -1211,6 +1241,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     clearInterval(heartbeat);
     stopPolling();
     clearTimeout(inboxTimer);
+    inboxTimer = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(saveTimer);
     throw error;

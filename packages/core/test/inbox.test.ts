@@ -491,6 +491,36 @@ it("只在写队列外等待稳定，等待中新到或改写的原件留到下�
   }
 });
 
+it("在两份文件之间让工作台写入，等待稳定时已报出数量", async () => {
+  const ws = await clonedWorkspace();
+  try {
+    const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
+    for (const file of files) ws.writeText(file, file);
+    let count = 0;
+    let interleaved = false;
+    const pending = processInbox(ws, {
+      stableMs: 0,
+      onProgress: (size) => {
+        count = size;
+      },
+      write: async (operation) => {
+        const result = await operation();
+        if (files.filter((file) => ws.exists(file)).length === 1) {
+          ws.writeText("me/interleaved.md", "记一条");
+          interleaved = true;
+        }
+        return result;
+      },
+    });
+    expect(count).toBe(2);
+    expect((await pending).notes).toHaveLength(2);
+    expect(interleaved).toBe(true);
+    expect(ws.readText("me/interleaved.md")).toBe("记一条");
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
 it("原件归档后保留不同内容的冲突副本，不覆盖同一来源的简报", async () => {
   const ws = await clonedWorkspace();
   try {

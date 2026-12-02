@@ -325,7 +325,9 @@ function Overview({
       );
   }, [exploreEntries, firstExplore, pluginModules, setExplore]);
   const [data, setData] = useState<OverviewData | null>(null);
-  const [homeState, setHomeState] = useState<import("@kaitu/core").HomeState | null>(null);
+  const [homeState, setHomeState] = useState<
+    (import("@kaitu/core").HomeState & { inboxCount?: number }) | null
+  >(null);
   const workspaceRoot = data?.root;
   const homeRoot = homeState?.data?.portrait?.root;
   // Today can identify the workspace before the full overview. During a move,
@@ -1619,8 +1621,17 @@ function Overview({
             ))}
           </details>
         ) : null}
-        {guide === undefined && !homeState?.data && !error && (view !== "overview" || !homeState?.error) && (
-          <output className={css.small}>{t("正在读取开图…", "Loading Kaitu…")}</output>
+        {homeState?.inboxCount ? (
+          <output className={css.small}>
+            {t(`正在收进 ${homeState.inboxCount} 份`, `Receiving ${homeState.inboxCount} files`)}
+          </output>
+        ) : (
+          guide === undefined &&
+          !homeState?.data &&
+          !error &&
+          (view !== "overview" || !homeState?.error) && (
+            <output className={css.small}>{t("正在读取开图…", "Loading Kaitu…")}</output>
+          )
         )}
         {guideVisible && view !== "overview" && (
           <div className={css["sec-head"]}>
