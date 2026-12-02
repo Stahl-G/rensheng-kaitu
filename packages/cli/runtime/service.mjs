@@ -15,6 +15,7 @@ export function createWebAsk(ws, state) {
       entry: createRequire(import.meta.url).resolve("@deepseek-ai/dsh/lib/bin.js"),
       home: state,
       workspace: ws.root,
+      hostSavesRecordVersions: true,
       plugin: join(directory, "sdk-plugin.mjs"),
       hostPlugin: join(directory, "sdk-host.mjs"),
       helper: join(directory, "sdk-credentials.mjs"),
