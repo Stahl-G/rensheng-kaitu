@@ -1,4 +1,4 @@
-import { copyFileSync } from "node:fs";
+import { copyFileSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readAgentFile } from "../src/agent-tools.js";
@@ -17,14 +17,52 @@ import {
   pendingMemoryReplacements,
   removeMemory,
   replaceMemory,
+  searchMemories,
   updateMemory,
 } from "../src/memory.js";
 import { readOverviewPage } from "../src/overview-page.js";
 import { buildPhoneLibrary } from "../src/phone-projections.js";
 import { validateWorkspace } from "../src/validate.js";
+import { Workspace } from "../src/workspace.js";
 import { clonedWorkspace } from "./helpers.js";
 
 describe("记忆", () => {
+  it("新进程复用大文件夹索引后，立即读到外部改写、敏感标记和已删除条目", async () => {
+    const ws = await clonedWorkspace();
+    const old = new Date("2025-01-01T12:00:00Z");
+    for (let i = 0; i < 256; i++) {
+      const path = `memory/fact_${i}.md`;
+      ws.writeText(path, `# Synthetic ${i}\n\nsource ${i}`);
+      utimesSync(ws.resolve(path), old, old);
+    }
+    expect(listMemories(ws)).toHaveLength(256);
+    const fresh = new Workspace(ws.root);
+    expect(listMemories(fresh)).toHaveLength(256);
+    ws.writeText("memory/fact_0.md", "---\nsensitive: true\n---\nchanged privately");
+    expect(normalizedMemory(fresh, "fact_0.md")).toMatchObject({
+      sensitive: true,
+      text: "changed privately",
+    });
+    rmSync(ws.resolve("memory/fact_1.md"));
+    expect(listMemories(fresh).map((entry) => entry.file)).not.toContain("fact_1.md");
+    expect(searchMemories(fresh, "changed privately")[0]?.sensitive).toBe(true);
+  });
+
+  it.each(["ai-estimate", "ai-suggestion"] as const)(
+    "搜索手写 %s 记忆时保留来源标记和原文件",
+    async (origin) => {
+      const ws = await clonedWorkspace();
+      const text = `---\norigin: ${origin}\n---\nsynthetic claim`;
+      ws.writeText("memory/context_synthetic.md", text);
+      const [result] = searchMemories(ws, "synthetic claim");
+      expect(result?.origin).toBe(origin);
+      expect(result?.text).toContain(
+        origin === "ai-estimate" ? "AI estimate · 未核实" : "AI suggestion · 尚未采纳",
+      );
+      expect(ws.readText("memory/context_synthetic.md")).toBe(text);
+    },
+  );
+
   it.each([undefined, false])("替换敏感记忆时候选 sensitive=%j 仍保留敏感标记", async (sensitive) => {
     const ws = await clonedWorkspace();
     const old = await addMemory(ws, {
