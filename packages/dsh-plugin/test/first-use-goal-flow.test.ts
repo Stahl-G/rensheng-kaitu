@@ -394,8 +394,10 @@ test("多个其他同步盘都有资料时，必须选定路径才能打开已�
     const driveChoice = PROVIDERS.findIndex((item) => item.id === "google-drive");
     expect(app.root.findAllByProps({ type: "radio" })[driveChoice]?.props.checked).toBe(true);
     await act(async () => app.root.findByType("select").props.onChange({ target: { value: folders[1] } }));
+    await act(async () => app.root.findAllByProps({ type: "radio" })[driveChoice]?.props.onChange());
+    expect(app.root.findByProps({ required: true }).props.value).toBe(folders[2]);
     await act(async () => app.root.findByType("form").props.onSubmit({ preventDefault() {} }));
-    expect(workspaceBackup).toHaveBeenCalledWith("activate", { root: folders[1] });
+    expect(workspaceBackup).toHaveBeenCalledWith("activate", { root: folders[2] });
     expect(moveStorage).not.toHaveBeenCalled();
   } finally {
     if (app) await act(async () => app.unmount());
