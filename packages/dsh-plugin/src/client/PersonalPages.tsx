@@ -30,6 +30,7 @@ function VersionList(props: {
   versions: SettingsData["versions"];
   locale: Locale;
   onRestore: (oid: string) => void;
+  onMore: () => void;
 }) {
   const t = useT();
   const rowHeight = 108;
@@ -50,7 +51,11 @@ function VersionList(props: {
       ref={viewport}
       aria-label={t("版本历史", "Version history")}
       style={{ maxHeight: "min(60vh, 540px)", overflowY: "auto" }}
-      onScroll={(event) => setStart(Math.max(0, Math.floor(event.currentTarget.scrollTop / rowHeight) - 1))}
+      onScroll={(event) => {
+        const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+        setStart(Math.max(0, Math.floor(scrollTop / rowHeight) - 1));
+        if (scrollHeight - scrollTop - clientHeight < rowHeight * 3) props.onMore();
+      }}
     >
       <div
         style={{
@@ -103,7 +108,7 @@ export interface PersonalServices
   plugins?: PluginRequest;
   pluginOpenLabel?: readonly [string, string];
   phoneChannels?: boolean;
-  loadSettings: () => Promise<SettingsData>;
+  loadSettings: (limit: number) => Promise<SettingsData>;
   selectPhoneConsumer?: (deviceId: string) => Promise<OrganizerStatus>;
   organizerSeen?: () => Promise<OrganizerStatus>;
   workspaceBackup?: WorkspaceBackupRequest;
@@ -178,6 +183,7 @@ export function PersonalPages(
   const [workspacePath, setWorkspacePath] = useState("");
   const [ai, setAi] = useState<SettingsData["ai"]>(null);
   const [calendarError, setCalendarError] = useState("");
+  const versionLimit = useRef(40);
   const loadAttempt = useRef(0);
   const refresh = useCallback(async () => {
     const attempt = ++loadAttempt.current;
@@ -201,7 +207,7 @@ export function PersonalPages(
     const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
     setError("");
     setCalendarError("");
-    const base = read(props.loadSettings())
+    const base = read(props.loadSettings(versionLimit.current))
       .then((settings) => {
         if (current()) setData(settings);
       })
@@ -720,7 +726,16 @@ export function PersonalPages(
                 {history && (
                   <section className={css.sec}>
                     <h2 className={css.eyebrow}>{t("版本历史", "Version history")}</h2>
-                    <VersionList versions={data.versions} locale={props.locale} onRestore={setRestore} />
+                    <VersionList
+                      versions={data.versions}
+                      locale={props.locale}
+                      onRestore={setRestore}
+                      onMore={() => {
+                        if (data.versions.length < versionLimit.current) return;
+                        versionLimit.current *= 2;
+                        void refresh();
+                      }}
+                    />
                   </section>
                 )}
                 {restore && (

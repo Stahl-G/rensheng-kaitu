@@ -624,8 +624,8 @@ export class KaituOverviewService extends TypertRemoteService {
   }
 
   @Remote("settings")
-  async settings(): Promise<SettingsData> {
-    return readSettings(this.workspace);
+  async settings(limit?: number): Promise<SettingsData> {
+    return readSettings(this.workspace, limit);
   }
 
   @Remote("setFinanceAccess")
