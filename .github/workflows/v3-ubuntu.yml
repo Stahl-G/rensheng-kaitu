@@ -257,7 +257,8 @@ jobs:
             row.scroll_into_view_if_needed()
             if i<=4:
              page.screenshot(path=str(base/f"{phase}-{width}-{locale}.png"))
-            (root/target).write_bytes(b"V3 unsaved safety check\\n")
+            marker=b"V3 synthetic pending content."
+            (root/target).write_bytes(marker)
             row.locator("..").get_by_role("button").evaluate("e=>e.click()")
             confirm=page.get_by_role("button",name=re.compile("^(Restore|确认恢复)$"))
             offset=logfile.stat().st_size
@@ -271,9 +272,9 @@ jobs:
             done=page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(performance.now()-window.v1Restore))))")
             assert sha((root/target).read_bytes())==expected
             candidates=git(root,"rev-list","HEAD","^"+original).decode().splitlines()
-            safe=next((oid for oid in candidates if git(root,"show",oid+":"+target)==b"V3 unsaved safety check\n"),None)
+            safe=next((oid for oid in candidates if git(root,"show",oid+":"+target)==marker),None)
             print("SAFETY",phase,i,safe,"restored",result,git(root,"log","-5","--format=%h %s").decode(),flush=True)
-            assert git(root,"show",safe+":"+target)==b"V3 unsaved safety check\\n"
+            assert safe is not None
             out(dict(phase=phase,i=i,feedback=page.evaluate("window.feedback"),done=done,opened=opened,scroll=scroll,api=api_ms,safety=safe,hash=expected))
            except:
             try:print("UI_STATE",page.locator("body").inner_text()[:1700],logfile.read_text()[-1500:],flush=True)
