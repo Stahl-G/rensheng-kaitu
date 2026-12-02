@@ -89,13 +89,19 @@ test("first data tool opens the selected workspace once and preserves file and c
   }
 });
 
-test("hosted records survive a stopped SDK and are versioned in the source workspace on activation", async () => {
+test("hosted records survive a stopped SDK and are versioned in the source workspace on activation", async ({
+  onTestFailed,
+}) => {
+  const steps = ["clone source workspace"];
+  onTestFailed(() => console.error("Test steps in order:", steps));
   const source = await clonedWorkspace();
+  steps.push("clone destination workspace");
   const next = await clonedWorkspace();
   const record = async (date: string) => {
     const { ctx, tools } = context();
     try {
       apply(ctx, { workspace: source.root, hostSavesRecordVersions: true });
+      steps.push(`execute synthetic SDK record ${date}`);
       return (await tools.get("kaitu_add_record")?.execute(
         {
           type: "workout",
@@ -111,28 +117,36 @@ test("hosted records survive a stopped SDK and are versioned in the source works
         { signal: new AbortController().signal },
       )) as { ok: boolean; id: string; file: string; version: string | null; versionPending?: boolean };
     } finally {
+      steps.push(`dispose SDK for record ${date}`);
       await ctx.fiber.dispose();
     }
   };
   // The original survives even if the previous host exited before its scheduled snapshot.
+  steps.push("record before SDK stop");
   const first = await record("2031-03-03T10:00:00+08:00");
   expect(first).toMatchObject({ ok: true, version: null, versionPending: true });
   expect(source.readText(first.file)).toContain(first.id);
+  steps.push("check initial unversioned record");
   expect(await core.isTracked(source, first.file)).toBe(false);
   const active = new core.Workspace(source.root);
   let finalRecord: Promise<Awaited<ReturnType<typeof record>>> | undefined;
   const ask = {
     // Simulate the last accepted tool finishing while its SDK is being stopped.
     prepareRelocation: async () => {
+      steps.push("finish accepted record during SDK stop");
       finalRecord = record("2031-04-04T10:00:00+08:00");
       await finalRecord;
+      steps.push("complete workspace activation after SDK shutdown");
     },
     relocate: () => {},
     close: async () => {},
   } as AskService;
+  steps.push("start host for source");
   const ui = await startUi(active, { port: 0, open: false, ask, snapshotDelayMs: 20 });
   try {
-    await expect.poll(() => core.isTracked(source, first.file)).toBe(true);
+    steps.push("track first record in source history");
+    await expect.poll(() => core.isTracked(source, first.file), { message: steps.at(-1) }).toBe(true);
+    steps.push("activate destination workspace");
     const activate = await fetch(`${ui.url}/api/product/workspaceBackup`, {
       method: "POST",
       headers: { "X-Kaitu": "1", Origin: ui.url },
@@ -141,12 +155,15 @@ test("hosted records survive a stopped SDK and are versioned in the source works
     expect(activate.status).toBe(200);
     expect(active.root).toBe(next.root);
     if (!finalRecord) throw new Error("SDK shutdown did not finish the accepted tool");
+    steps.push("read final SDK record");
     const second = await finalRecord;
     expect(second).toMatchObject({ ok: true, version: null, versionPending: true });
+    steps.push("check final record in source history");
     expect(await core.isTracked(source, second.file)).toBe(true);
     expect(source.readText(second.file)).toContain(second.id);
     expect(next.exists(second.file)).toBe(false);
   } finally {
+    steps.push("close host");
     await ui.close();
   }
 });

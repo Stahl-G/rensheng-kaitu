@@ -11,7 +11,11 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-it("keeps non-today, invalid and conflicting proposal dates as original notes without changing the plan", async () => {
+it("keeps non-today, invalid and conflicting proposal dates as original notes without changing the plan", async ({
+  onTestFailed,
+}) => {
+  const steps = ["clone proposal workspace"];
+  onTestFailed(() => console.error("Test steps in order:", steps));
   const ws = await clonedWorkspace("Asia/Shanghai");
   roots.push(ws.root);
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -33,6 +37,7 @@ it("keeps non-today, invalid and conflicting proposal dates as original notes wi
   for (const [i, input] of inputs.entries()) {
     const original = JSON.stringify({ ...input, start: "11:00", end: "12:00", agent: "synthetic" });
     ws.writeText(`inbox/agents/date-${i}.proposal.json`, original);
+    steps.push(`process date-${i}.proposal.json (${input.title})`);
     const result = await processInbox(ws, { stableMs: 0 });
     expect(result.processed).toEqual([]);
     expect(result.notes).toHaveLength(1);

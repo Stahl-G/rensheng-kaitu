@@ -34,12 +34,17 @@ async function latestText(ws: Workspace) {
   return Buffer.from(blob).toString("utf8");
 }
 
-it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容可读回，退出保存删除且排除敏感状态", async () => {
+it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容可读回，退出保存删除且排除敏感状态", async ({
+  onTestFailed,
+}) => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-ui-continuous-"));
   let ui: Awaited<ReturnType<typeof startUi>> | undefined;
   let editing: ReturnType<typeof setInterval> | undefined;
+  const steps = ["initialize synthetic workspace"];
+  onTestFailed(() => console.error("Test steps in order:", steps));
   try {
     const ws = await initWorkspace(root);
+    steps.push("read initial history");
     const before = (await history(ws))[0]?.oid;
     const written = new Set<string>();
     let sequence = 0;
@@ -49,15 +54,21 @@ it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容
       writeFileSync(join(root, "me/synthetic.md"), value);
     };
     edit();
+    steps.push("start fallback watcher");
     ui = await startUi(ws, {
       port: 0,
       open: false,
       snapshotDelayMs: 500,
       refreshDelayMs: 30,
     });
+    steps.push("fetch UI");
     expect((await fetch(ui.url)).status).toBe(200);
     editing = setInterval(edit, 100);
-    await expect.poll(async () => (await history(ws))[0]?.oid, { timeout: 1800 }).not.toBe(before);
+    steps.push("publish version during continuous editing");
+    await expect
+      .poll(async () => (await history(ws))[0]?.oid, { message: steps.at(-1), timeout: 1800 })
+      .not.toBe(before);
+    steps.push("read continuous-edit version");
     expect(written.has(await latestText(ws))).toBe(true);
     clearInterval(editing);
     editing = undefined;
@@ -65,17 +76,25 @@ it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容
     const beforeEdit = statSync(join(root, "me/synthetic.md"));
     writeFileSync(join(root, "me/synthetic.md"), final);
     utimesSync(join(root, "me/synthetic.md"), beforeEdit.atimeMs / 1000, beforeEdit.mtimeMs / 1000);
-    await expect.poll(() => latestText(ws)).toBe(final);
+    steps.push("read final text after preserved-mtime edit");
+    await expect.poll(() => latestText(ws), { message: steps.at(-1) }).toBe(final);
     ws.writeJson(".kaitu/secrets.json", { synthetic: "never-version-this" }, { internal: true });
     rmSync(join(root, "me/synthetic.md"));
+    steps.push("flush deletion on shutdown");
     await ui.close();
     ui = undefined;
+    steps.push("check deleted file in history");
     expect(await isTracked(ws, "me/synthetic.md")).toBe(false);
+    steps.push("check excluded secrets in history");
     expect(await isTracked(ws, ".kaitu/secrets.json")).toBe(false);
+    steps.push("check pending files after shutdown");
     expect(await pendingWorkspaceFiles(ws)).toEqual([]);
   } finally {
     clearInterval(editing);
-    await ui?.close();
+    if (ui) {
+      steps.push("finish watcher cleanup");
+      await ui.close();
+    }
     rmSync(root, { recursive: true, force: true });
   }
 });

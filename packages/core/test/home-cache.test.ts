@@ -83,7 +83,11 @@ it("invalidates home data when external bad rows appear in custom health file re
   }
 });
 
-it("publishes background data, retains it during refresh, and discards obsolete loads", async () => {
+it("publishes background data, retains it during refresh, and discards obsolete loads", async ({
+  onTestFailed,
+}) => {
+  const steps = ["create initial workspace"];
+  onTestFailed(() => console.error("Test steps in order:", steps));
   const ws = await freshWorkspace();
   let notifications = 0;
   let cache = createHomeCache(ws, () => notifications++);
@@ -95,7 +99,8 @@ it("publishes background data, retains it during refresh, and discards obsolete 
   let other: Awaited<ReturnType<typeof freshWorkspace>> | undefined;
   try {
     expect(cache.read()).toMatchObject({ data: null, loading: true });
-    await expect.poll(() => cache.read().loading, { timeout: 15000 }).toBe(false);
+    steps.push("publish initial home");
+    await expect.poll(() => cache.read().loading, { message: steps.at(-1), timeout: 15000 }).toBe(false);
     expect(cache.read().error).toBeNull();
     const original = cache.read().data;
     ws.writeJson("me/goals.json", [{ id: "a", title: "first", status: "active" }]);
@@ -103,10 +108,14 @@ it("publishes background data, retains it during refresh, and discards obsolete 
     expect(cache.read().data).toBe(original);
     ws.writeJson("me/goals.json", [{ id: "b", title: "latest", status: "active" }]);
     cache.invalidate();
-    await expect.poll(() => cache.read().data?.threads[0]?.title, { timeout: 15000 }).toBe("latest");
+    steps.push("publish latest goal after consecutive invalidations");
+    await expect
+      .poll(() => cache.read().data?.threads[0]?.title, { message: steps.at(-1), timeout: 15000 })
+      .toBe("latest");
     expect(cache.read().loading).toBe(false);
     expect(JSON.parse(cache.readSerialized())).toEqual(cache.read());
     expect(notifications).toBeGreaterThanOrEqual(2);
+    steps.push("close initial home worker");
     await cache.close();
     const count = notifications;
     cache.invalidate();
@@ -131,30 +140,44 @@ it("publishes background data, retains it during refresh, and discards obsolete 
     const path = ws.resolve(task.file);
     const changed = readFileSync(path, "utf8").replace("Original candidate", "External change");
     writeFileSync(path, changed);
-    await expect.poll(() => cache.read().data?.pending[0]?.title, { timeout: 15000 }).toBe("External change");
-    writeFileSync(path, `${changed.trimEnd()}\n{broken\n`);
+    steps.push("observe external task edit");
     await expect
-      .poll(() => cache.read().presentation?.warnings, { timeout: 15000 })
+      .poll(() => cache.read().data?.pending[0]?.title, { message: steps.at(-1), timeout: 15000 })
+      .toBe("External change");
+    writeFileSync(path, `${changed.trimEnd()}\n{broken\n`);
+    steps.push("publish warning for malformed row");
+    await expect
+      .poll(() => cache.read().presentation?.warnings, { message: steps.at(-1), timeout: 15000 })
       .toContainEqual(expect.objectContaining({ code: "invalid_record", location: `${task.file}:2` }));
     expect(cache.read().data?.pending[0]?.title).toBe("External change");
     if (process.platform !== "win32") {
       try {
         chmodSync(path, 0);
-        await expect.poll(() => cache.read().error, { timeout: 15000 }).toBe("首页读取失败");
+        steps.push("publish read error after chmod");
+        await expect.poll(() => cache.read().error, { message: steps.at(-1), timeout: 15000 }).toBe("首页读取失败");
         expect(cache.read().data).toBeNull();
       } finally {
         chmodSync(path, 0o600);
       }
     }
     writeFileSync(path, changed);
-    await expect.poll(() => cache.read().presentation?.warnings, { timeout: 15000 }).toEqual([]);
+    steps.push("clear warning after file repair");
+    await expect
+      .poll(() => cache.read().presentation?.warnings, { message: steps.at(-1), timeout: 15000 })
+      .toEqual([]);
+    steps.push("close repaired home worker");
     await cache.close();
     rmSync(directory, { recursive: true, force: true });
     cache = createHomeCache(ws, () => notifications++);
     expect(cache.read()).toMatchObject({ loading: true, data: null });
     expect(JSON.parse(cache.readSerialized())).toEqual(cache.read());
-    await expect.poll(() => cache.read().data?.pending[0]?.title, { timeout: 15000 }).toBe("External change");
+    steps.push("rebuild deleted projection");
+    await expect
+      .poll(() => cache.read().data?.pending[0]?.title, { message: steps.at(-1), timeout: 15000 })
+      .toBe("External change");
+    steps.push("close rebuilt home worker");
     await cache.close();
+    steps.push("read version history");
     const head = (await history(ws))[0]?.oid;
     if (!head) throw new Error("Expected history");
     const commit = join(historyDirectory(ws), "objects", head.slice(0, 2), head.slice(2));
@@ -165,6 +188,7 @@ it("publishes background data, retains it during refresh, and discards obsolete 
       cache = createHomeCache(ws, () => notifications++);
       expect(cache.read()).toMatchObject({ loading: false, error: null });
       expect(cache.read().data?.pending[0]?.title).toBe("External change");
+      steps.push("close home with unrelated history blob");
       await cache.close();
     } finally {
       rmSync(unrelated, { force: true });
@@ -173,17 +197,24 @@ it("publishes background data, retains it during refresh, and discards obsolete 
       writeFileSync(commit, "corrupt commit object");
       cache = createHomeCache(ws, () => notifications++);
       expect(cache.read().loading).toBe(true);
-      await expect.poll(() => cache.read().error, { timeout: 15000 }).toBe("首页读取失败");
+      steps.push("publish corrupted commit error");
+      await expect.poll(() => cache.read().error, { message: steps.at(-1), timeout: 15000 }).toBe("首页读取失败");
       expect(cache.read().data).toBeNull();
     } finally {
       writeFileSync(commit, savedCommit);
     }
-    await expect.poll(() => cache.read().data?.pending[0]?.title, { timeout: 15000 }).toBe("External change");
+    steps.push("observe restored commit");
+    await expect
+      .poll(() => cache.read().data?.pending[0]?.title, { message: steps.at(-1), timeout: 15000 })
+      .toBe("External change");
+    steps.push("create replacement workspace");
     other = await freshWorkspace();
     ws.root = other.root;
     expect(cache.read()).toMatchObject({ loading: true, data: null });
-    await expect.poll(() => cache.read().data?.threads, { timeout: 15000 }).toEqual([]);
+    steps.push("publish replacement workspace");
+    await expect.poll(() => cache.read().data?.threads, { message: steps.at(-1), timeout: 15000 }).toEqual([]);
   } finally {
+    steps.push("close final home worker");
     await cache.close();
     rmSync(originalRoot, { recursive: true, force: true });
     if (other) rmSync(other.root, { recursive: true, force: true });
