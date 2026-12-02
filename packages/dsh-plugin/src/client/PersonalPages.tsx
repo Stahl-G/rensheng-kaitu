@@ -228,7 +228,8 @@ export function PersonalPages(
       .then((settings) => {
         if (!current()) return;
         setData((previous) =>
-          previous && previous.versions.length > settings.versions.length &&
+          previous &&
+          previous.versions.length > settings.versions.length &&
           previous.versions[0]?.oid === settings.versions[0]?.oid
             ? { ...settings, versions: previous.versions }
             : settings,
@@ -253,16 +254,16 @@ export function PersonalPages(
   }, [refresh]);
   useEffect(() => props.subscribe?.(() => void refresh()), [props.subscribe, refresh]);
   const loadMoreVersions = async () => {
-    const before = data?.versions.at(-1)?.oid;
-    if (!before || data.versions.length < 40 || pendingPage.current === before || lastPage.current === before)
-      return;
+    if (!data || data.versions.length < 40) return;
+    const before = data.versions.at(-1)?.oid;
+    if (!before || pendingPage.current === before || lastPage.current === before) return;
     pendingPage.current = before;
     try {
       const { versions } = await props.loadSettings(256, before);
       if (versions.length < 256) lastPage.current = versions.at(-1)?.oid ?? before;
       if (versions.length)
         setData((current) =>
-          current?.versions.at(-1)?.oid === before
+          current && current.versions.at(-1)?.oid === before
             ? { ...current, versions: [...current.versions, ...versions] }
             : current,
         );
