@@ -71,6 +71,39 @@ it("按当前语言显示搬移错误和未知错误的操作提示", () => {
   }
 });
 
+it("保留产品的输入纠正和版本冲突原话", () => {
+  for (const [code, message] of [
+    ["BAD_ARGS", "缺少有效参数：file"],
+    ["BAD_REFERENCE", "尝试不属于这个方向"],
+    ["CONFLICT", "记录已更新，请刷新 / Record changed; refresh"],
+    ["INVALID_DOCUMENT", "项目状态格式不合法"],
+    ["INVALID_MEMORY", "记忆没有正文 text"],
+    ["INVALID_MEMORY", "记忆不合法：/ 缺少字段 text"],
+    ["INVALID_RECORD", "「sleep」记录不合法：/ 缺少字段 start；/ 缺少字段 end"],
+    ["INVALID_RECORD", "睡眠阶段须在记录起止时间内且结束晚于开始"],
+  ] as const) {
+    for (const locale of ["zh-CN", "en"] as const) {
+      expect(uiErrorMessage(new KaituError(message, code), locale)).toBe(message);
+    }
+  }
+});
+
+it("同一业务码下的底层详情与内层异常使用当前语言的固定提示", () => {
+  const authored = "缺少有效参数：file";
+  const errors = [
+    new KaituError("synthetic storage detail", "BAD_ARGS"),
+    new KaituError("合成位置 /synthetic/example.txt", "BAD_ARGS"),
+    new KaituError(String.raw`Synthetic location C:\synthetic\example.txt`, "BAD_ARGS"),
+    Object.assign(new Error(authored), { code: "BAD_ARGS" }),
+    Object.assign(new KaituError(authored, "BAD_ARGS"), { cause: new Error("synthetic detail") }),
+    Object.assign(new KaituError(authored, "BAD_ARGS"), { errors: [new Error("synthetic detail")] }),
+  ];
+  for (const error of errors) {
+    expect(uiErrorMessage(error, "zh-CN")).toBe("输入内容有误，请检查后重试。");
+    expect(uiErrorMessage(error, "en")).toBe("Check the input and try again.");
+  }
+});
+
 it("日历附件预览与确认使用同一份内容并返回导入回执", async () => {
   const { ws, ui } = await setup();
   const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
