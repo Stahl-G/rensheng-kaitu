@@ -16,7 +16,9 @@ import {
   FRAME_CSP,
   type ImportSource,
   KaituError,
+  type Locale,
   MAX_PHOTO_BYTES,
+  MAX_UPLOAD_BYTES,
   type Pose,
   type Workspace,
   addCalendarSubscription,
@@ -67,6 +69,7 @@ import {
   syncProject,
   syncProjects,
   syncStatus,
+  withImportUpload,
   workspaceFileStampsAsync,
 } from "@kaitu/core";
 import { KaituFinanceService, KaituOverviewService } from "@kaitu/dsh-plugin/service";
@@ -106,7 +109,6 @@ const MIME: Record<string, string> = {
   ".css": "text/css",
   ".svg": "image/svg+xml",
 };
-const MAX_UPLOAD = 512 * 1024 * 1024;
 const MAX_JSON = 16 * 1024;
 
 async function body(req: IncomingMessage, limit: number): Promise<Buffer> {
@@ -140,39 +142,142 @@ function json(res: ServerResponse, status: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
-function englishError(error: KaituError): string {
-  if (!/[\u3400-\u9fff]/.test(error.message)) return error.message;
-  const messages: Record<string, string> = {
-    NOT_EMPTY: "Choose an empty folder to create a blank workspace.",
-    NOT_INITIALIZED: "This folder has no Kaitu workspace. Use Create a blank workspace.",
-    CONFLICT: "This item has changed. Refresh, review it and try again.",
-    TOO_LARGE: "The file or request is too large.",
-    NOT_FOUND: "This item could not be found. Refresh and try again.",
-    USER_DECISION: "This change needs your confirmation in Kaitu.",
-    BACKUP_BUSY: "Wait for the current sync to finish, then try again.",
-    CLOUD_UNAVAILABLE: "Download the workspace files in your sync app, then try again.",
-    TARGET_EXISTS: "That folder already exists and was not overwritten. Choose a new folder.",
-    READ_ONLY: "This workspace is read-only. Check its folder permissions.",
-    INVALID_RECORD: "Check the record's required fields and values, then try again.",
-    INVALID_CONFIG: "Check the settings and try again.",
-    INVALID_IMPORT: "The import file could not be read. Check its format and export it again.",
-    INVALID_DOCUMENT: "This document could not be read. Check its format and try again.",
-    INVALID_AVATAR: "Choose a valid JPG, PNG or WebP image and try again.",
-    BAD_ARGS: "Check the input and try again.",
-    AI_CONNECTION: "The AI connection could not complete. Check AI & connections and try again.",
-    AI_NOT_CONFIGURED: "Connect an AI in AI & connections first.",
-    AI_START: "Could not start the local Agent. Check that it is installed and signed in.",
-    AI_TIMEOUT: "The AI request timed out. Try again.",
-    AI_RESULT: "The AI returned an incomplete response. Try again.",
-    AI_RESPONSE: "The AI response could not be read. Try again.",
-    AI_FAILED: "The AI request failed. Check your connection or quota and try again.",
-    AI_IMAGE: "The current model does not support images. Switch models or remove the image.",
-    AI_ATTACHMENT: "This attachment could not be sent to the current model.",
-    AI_APPROVAL_REQUIRED: "This action needs your approval before continuing.",
-    PLUGIN_NETWORK: "The plugin catalog could not connect. Check the network and try again.",
-  };
-  return messages[error.code] ?? "This action could not be completed. Check the input and try again.";
+const errorMessages: Record<string, [string, string]> = {
+  NOT_EMPTY: [
+    "文件夹已有内容，请选择空文件夹创建工作区。",
+    "Choose an empty folder to create a blank workspace.",
+  ],
+  NOT_INITIALIZED: [
+    "这个文件夹还没有开图资料，请选择「新建空白工作区」。",
+    "This folder has no Kaitu workspace. Use Create a blank workspace.",
+  ],
+  CONFLICT: ["资料已变化，请刷新并核对后重试。", "This item has changed. Refresh, review it and try again."],
+  TOO_LARGE: ["文件或请求过大，请分批提交。", "The file or request is too large."],
+  NOT_FOUND: ["找不到这项资料，请刷新后重试。", "This item could not be found. Refresh and try again."],
+  USER_DECISION: ["这项更改需要确认，请在开图中确认。", "This change needs your confirmation in Kaitu."],
+  BACKUP_BUSY: ["同步正在进行，请等同步完成后重试。", "Wait for the current sync to finish, then try again."],
+  CLOUD_UNAVAILABLE: [
+    "资料尚未下载，请在同步应用中下载后重试。",
+    "Download the workspace files in your sync app, then try again.",
+  ],
+  TARGET_EXISTS: [
+    "目标文件夹已存在，请打开已有工作区或选择新文件夹。",
+    "That folder already exists and was not overwritten. Choose a new folder.",
+  ],
+  READ_ONLY: [
+    "工作区只读，请检查文件夹的写入权限。",
+    "This workspace is read-only. Check its folder permissions.",
+  ],
+  INVALID_RECORD: [
+    "记录格式有误，请检查必填项和内容后重试。",
+    "Check the record's required fields and values, then try again.",
+  ],
+  INVALID_CONFIG: ["设置无效，请检查后重试。", "Check the settings and try again."],
+  INVALID_IMPORT: [
+    "导入文件无法读取，请检查格式或重新导出。",
+    "The import file could not be read. Check its format and export it again.",
+  ],
+  INVALID_DOCUMENT: [
+    "文档格式有误，请修正后重试。",
+    "This document could not be read. Check its format and try again.",
+  ],
+  INVALID_AVATAR: [
+    "头像格式无效，请选择 JPG、PNG 或 WebP 图片。",
+    "Choose a valid JPG, PNG or WebP image and try again.",
+  ],
+  BAD_ARGS: ["输入内容有误，请检查后重试。", "Check the input and try again."],
+  AI_CONNECTION: [
+    "AI 连接未完成，请检查连接设置后重试。",
+    "The AI connection could not complete. Check AI & connections and try again.",
+  ],
+  AI_NOT_CONFIGURED: ["尚未连接 AI，请先在「AI 与连接」中设置。", "Connect an AI in AI & connections first."],
+  AI_START: [
+    "本机 Agent 启动失败，请检查安装和登录状态。",
+    "Could not start the local Agent. Check that it is installed and signed in.",
+  ],
+  AI_TIMEOUT: ["AI 请求超时，请重试。", "The AI request timed out. Try again."],
+  AI_RESULT: ["AI 返回的内容不完整，请重试。", "The AI returned an incomplete response. Try again."],
+  AI_RESPONSE: ["AI 回复无法读取，请重试。", "The AI response could not be read. Try again."],
+  AI_FAILED: [
+    "AI 请求失败，请检查连接或额度后重试。",
+    "The AI request failed. Check your connection or quota and try again.",
+  ],
+  AI_IMAGE: [
+    "当前模型不支持图片，请更换模型或移除图片。",
+    "The current model does not support images. Switch models or remove the image.",
+  ],
+  AI_ATTACHMENT: [
+    "附件发送失败，请更换附件后重试。",
+    "This attachment could not be sent to the current model.",
+  ],
+  AI_APPROVAL_REQUIRED: [
+    "这项操作需要批准，请确认后继续。",
+    "This action needs your approval before continuing.",
+  ],
+  PLUGIN_NETWORK: [
+    "插件目录连接失败，请检查网络后重试。",
+    "The plugin catalog could not connect. Check the network and try again.",
+  ],
+  MIGRATION_CHECK: [
+    "资料搬移检查未通过，请核对资料位置和备份。",
+    "The folder move check failed. Review the workspace location and backup.",
+  ],
+  OUT_OF_SCOPE: ["文件位置无效，请重新选择文件。", "The file location is invalid. Select the file again."],
+  INVALID_ATTACHMENT: [
+    "附件无法读取，请选择普通文件。",
+    "The attachment could not be read. Select a regular file.",
+  ],
+  INVALID_PHOTO: [
+    "照片无法读取，请导出为 JPG、PNG 或 WebP 后重试。",
+    "The photo could not be read. Export a JPG, PNG or WebP and try again.",
+  ],
+  NO_TEXT: [
+    "简历没有可读取的文字，请上传清晰的简历截图。",
+    "The résumé has no readable text. Upload a clear screenshot.",
+  ],
+  IMPORT_LIMIT: [
+    "导入文件超过限制，请分批导入。",
+    "The import exceeds the limit. Split it into smaller files.",
+  ],
+  DRIVE_DIRECTORY: [
+    "无法确定云盘位置，请选择「我的云端硬盘」文件夹。",
+    "The Drive location could not be determined. Choose your My Drive folder.",
+  ],
+  ICLOUD_DIRECTORY: [
+    "iCloud 云盘不可用，请在系统设置中打开 iCloud 云盘。",
+    "iCloud Drive is unavailable. Enable it in System Settings.",
+  ],
+  NUTSTORE_DIRECTORY: [
+    "找不到坚果云目录，请选择同步文件夹。",
+    "The Nutstore folder could not be found. Choose the sync folder.",
+  ],
+  UNSUPPORTED_PLATFORM: [
+    "此系统不支持所选同步方式，请选择其他方式。",
+    "This sync method is unavailable on this system. Select another method.",
+  ],
+};
+export function uiErrorMessage({ code }: KaituError, locale: Locale, statusFile?: string): string {
+  if (code === "INVALID_DOCUMENT" && statusFile) {
+    return pick(
+      locale,
+      `${statusFile} 格式有误，请检查 YAML 后重试。`,
+      `Check the YAML in ${statusFile} and try again.`,
+    );
+  }
+  const messages = Object.hasOwn(errorMessages, code) ? errorMessages[code] : undefined;
+  return messages
+    ? pick(locale, ...messages)
+    : pick(
+        locale,
+        "操作未完成，请检查输入后重试。",
+        "The action could not be completed. Check the input and try again.",
+      );
 }
+
+function relativeStatusFile(input: unknown): string | undefined {
+  return typeof input === "string" && /^(?:[\p{L}\p{N}_-]+\/)+STATUS\.md$/u.test(input) ? input : undefined;
+}
+
 function field(data: Record<string, unknown>, key: string): string {
   if (typeof data[key] !== "string" || !data[key]) throw new KaituError(`缺少${key}`, "BAD_ARGS");
   return data[key];
@@ -608,6 +713,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     ) {
       return json(res, 403, { error: "写操作必须来自本机工作台" });
     }
+    let statusFile: string | undefined;
     try {
       const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
       if (url.pathname.startsWith("/api/channels/") && req.method === "POST") {
@@ -645,6 +751,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             : 3 * 1024 * 1024,
         );
         if (!Array.isArray(args)) throw new KaituError("参数必须是数组", "BAD_ARGS");
+        if (method === "completeNext") statusFile = relativeStatusFile(args[0]);
         if (method === "speech") {
           const action = String(args[0] ?? "status");
           if (!["status", "start", "stop", "cancel"].includes(action))
@@ -906,7 +1013,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       }
       if (url.pathname === "/api/import/preview") {
         const source = url.searchParams.get("source") as ImportSource;
-        const bytes = await body(req, MAX_UPLOAD);
+        const bytes = await body(req, MAX_UPLOAD_BYTES);
         const result = await exclusive(async () => {
           const name = url.searchParams.get("name") ?? "";
           const file = stageUpload(ws, source, name, bytes);
@@ -1005,6 +1112,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
           case "/api/tasks/done":
             return completeTask(ws, field(data, "id"), { by: "user" });
           case "/api/next":
+            statusFile = relativeStatusFile(data.file);
             return completeNext(ws, field(data, "file"), field(data, "id"));
           case "/api/memory/delete":
             return removeMemory(ws, field(data, "file"), { by: "user" });
@@ -1037,20 +1145,23 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
               if (!upload || upload.expires < Date.now())
                 throw new KaituError("预览已过期，请重新选择文件", "CONFLICT");
               try {
-                if (createHash("sha256").update(ws.readBytes(upload.file)).digest("hex") !== upload.digest)
-                  throw new KaituError("文件已变化，请重新预览", "CONFLICT");
-                const preview = await importUpload(ws, upload.source, upload.file, true, upload.name);
-                if (JSON.stringify(preview) !== JSON.stringify(upload.preview)) {
-                  throw new KaituError("文件夹已变化，请重新预览后确认", "CONFLICT");
-                }
-                const before = (await history(ws, { limit: 1 }))[0]?.oid;
-                return {
-                  result: await importUpload(ws, upload.source, upload.file, false, upload.name),
-                  before,
-                };
+                return await withImportUpload(
+                  ws,
+                  upload.source,
+                  upload.file,
+                  upload.name,
+                  upload.digest,
+                  async (run) => {
+                    const preview = await run(true);
+                    if (JSON.stringify(preview) !== JSON.stringify(upload.preview))
+                      throw new KaituError("文件夹已变化，请重新预览后确认", "CONFLICT");
+                    const before = (await history(ws, { limit: 1 }))[0]?.oid;
+                    return { result: await run(false), before };
+                  },
+                );
               } finally {
-                discardUpload(ws, upload.file);
                 uploads.delete(token);
+                discardUpload(ws, upload.file);
               }
             });
           }
@@ -1064,7 +1175,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     } catch (error) {
       const locale =
         resolvePreferences(ws, options.systemLocale ?? req.headers["accept-language"]).locale ?? "zh-CN";
-      // 独立引擎是另一个 bundle，按约定的错误名称保留它的可操作提示。
+      // 独立引擎来自另一个 bundle，使用共同的名称和错误码。
       const io = error as NodeJS.ErrnoException;
       const relocating = [
         "/api/product/moveStorage",
@@ -1098,7 +1209,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         error instanceof KaituError || (error instanceof Error && error.name === "KaituError")
           ? (error as KaituError)
           : null;
-      const code = known?.code ?? "BAD_REQUEST";
+      const code = known && /^[A-Z][A-Z0-9_]{0,63}$/.test(known.code) ? known.code : "BAD_REQUEST";
       const status =
         code === "CONFLICT" ? 409 : code === "TOO_LARGE" ? 413 : code === "NOT_FOUND" ? 404 : 400;
       json(res, status, {
@@ -1108,9 +1219,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
           ? { code }
           : {}),
         error: known
-          ? locale === "en"
-            ? englishError(known)
-            : known.message
+          ? uiErrorMessage(known, locale, statusFile)
           : req.url?.startsWith("/api/product/ask")
             ? pick(
                 locale,

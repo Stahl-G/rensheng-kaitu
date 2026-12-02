@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   addPhotoBytes,
   history,
+  readPhoto,
   readRecords,
   removePhoto,
   restore,
@@ -30,6 +31,7 @@ it("添加照片复制原件、写合法记录和一个版本，删除后可从�
   const file = `health/${added.record.file}`;
   expect(file.startsWith("health/files/photos/2026-10-14-")).toBe(true);
   expect(readFileSync(ws.resolve(file))).toEqual(png);
+  expect(readPhoto(ws, added.record.id)).toEqual({ bytes: png, contentType: "image/png" });
   expect(readRecords(ws, "photo")).toEqual([added.record]);
   expect(validateWorkspace(ws)).toEqual([]);
   expect((await history(ws)).length).toBe(before + 1);

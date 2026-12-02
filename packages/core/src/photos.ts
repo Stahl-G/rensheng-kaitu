@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { realpathSync, rmSync } from "node:fs";
 import { promisify } from "node:util";
 import { KaituError } from "./errors.js";
 import { invalidateHistoryFile, snapshot } from "./history.js";
 import { type By, addRecord, addRecords, deleteRecord, readRecords } from "./records.js";
 import { schemas } from "./schema.js";
 import { isoInZone, localDate, parseTs } from "./time.js";
+import { attachmentPath, readAttachmentFile } from "./ui-imports.js";
 import { ulid } from "./ulid.js";
 import type { Workspace } from "./workspace.js";
 
@@ -34,8 +34,7 @@ function imageFormat(bytes: Buffer): "jpg" | "png" | "webp" | "heic" {
 }
 
 export function addPhoto(ws: Workspace, sourcePath: string, options: PhotoOptions) {
-  if (statSync(sourcePath).size > MAX_PHOTO_BYTES) throw new KaituError("照片不能超过 25MB", "TOO_LARGE");
-  return addPhotoBytes(ws, readFileSync(sourcePath), options);
+  return addPhotoBytes(ws, readAttachmentFile(realpathSync(sourcePath), MAX_PHOTO_BYTES), options);
 }
 
 export async function addPhotoBytes(ws: Workspace, input: Uint8Array, options: PhotoOptions) {
@@ -46,23 +45,24 @@ export async function addPhotoBytes(ws: Workspace, input: Uint8Array, options: P
     if (process.platform !== "darwin") throw new KaituError("请先导出为 JPG", "INVALID_PHOTO");
     const source = `.kaitu/cache/photos/${ulid()}.heic`;
     const target = source.replace(/heic$/, "jpg");
+    attachmentPath(ws, source, true);
     ws.writeText(source, bytes, { internal: true, mode: 0o600 });
     try {
       await promisify(execFile)("/usr/bin/sips", [
         "-s",
         "format",
         "jpeg",
-        ws.resolve(source, { internal: true }),
+        attachmentPath(ws, source),
         "--out",
-        ws.resolve(target, { internal: true }),
+        attachmentPath(ws, target),
       ]);
-      bytes = readFileSync(ws.resolve(target, { internal: true }));
+      bytes = readAttachmentFile(attachmentPath(ws, target), MAX_PHOTO_BYTES);
       if (imageFormat(bytes) !== "jpg") throw new Error("转换没有生成 JPEG");
       format = "jpg";
     } catch {
       throw new KaituError("HEIC 转换失败，请先导出为 JPG", "INVALID_PHOTO");
     } finally {
-      for (const file of [source, target]) rmSync(ws.resolve(file, { internal: true }), { force: true });
+      for (const file of [source, target]) rmSync(attachmentPath(ws, file), { force: true });
     }
   }
   const ts = options.ts ?? isoInZone(new Date(), ws.timeZone());
@@ -74,6 +74,7 @@ export async function addPhotoBytes(ws: Workspace, input: Uint8Array, options: P
     ...(options.notes === undefined ? {} : { notes: options.notes }),
   };
   addRecords(ws, "photo", [data], { by: options.by, dryRun: true });
+  attachmentPath(ws, `health/${file}`, true);
   ws.writeText(`health/${file}`, bytes);
   // 所有字段与路径先校验，图片复制成功后才追加记录。
   const written = addRecord(ws, "photo", data, { by: options.by });
@@ -89,18 +90,12 @@ function photoRecord(ws: Workspace, id: string) {
   return record;
 }
 
-function photoPath(ws: Workspace, file: string): string {
-  const path = ws.resolve(`health/${file}`);
-  if (!realpathSync(path).startsWith(`${join(realpathSync(ws.root), "health/files/photos")}${sep}`)) {
-    throw new KaituError("照片路径不合法", "INVALID_PHOTO");
-  }
-  return path;
-}
-
 export function readPhoto(ws: Workspace, id: string) {
   const record = photoRecord(ws, id);
-  photoPath(ws, String(record.file));
-  const bytes = ws.readBytes(`health/${record.file}`);
+  const file = `health/${record.file}`;
+  const path = attachmentPath(ws, file);
+  if (ws.isUnavailable(file)) throw new KaituError("请先从云盘下载照片", "CLOUD_UNAVAILABLE");
+  const bytes = readAttachmentFile(path, MAX_PHOTO_BYTES);
   const format = imageFormat(bytes);
   if (format === "heic") throw new KaituError("请先导出为 JPG", "INVALID_PHOTO");
   return { bytes, contentType: { jpg: "image/jpeg", png: "image/png", webp: "image/webp" }[format] };
@@ -110,7 +105,8 @@ export async function removePhoto(ws: Workspace, id: string, options: { by?: By;
   ws.assertDownloaded("health");
   const record = photoRecord(ws, id);
   const path = `health/${record.file}`;
-  if (ws.exists(path)) rmSync(photoPath(ws, String(record.file)));
+  const target = attachmentPath(ws, path);
+  if (ws.exists(path)) rmSync(target);
   invalidateHistoryFile(ws, path);
   const result = deleteRecord(ws, "photo", id, options);
   const version = await snapshot(ws, `${options.actor ?? "你"}删除了一张体态照片`);

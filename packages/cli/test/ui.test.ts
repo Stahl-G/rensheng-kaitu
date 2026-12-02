@@ -3,6 +3,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  KaituError,
   createHomeCache,
   history,
   localDate,
@@ -13,7 +14,7 @@ import {
 } from "@kaitu/core";
 import { afterEach, expect, it } from "vitest";
 import { appleHealthZip, clonedWorkspace } from "../../core/test/helpers.js";
-import { startUi } from "../src/ui/server.js";
+import { startUi, uiErrorMessage } from "../src/ui/server.js";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -55,6 +56,55 @@ async function setup(prepareHome = false) {
   cleanup.push(ui.close);
   return { ws, ui };
 }
+it("按当前语言显示搬移错误和未知错误的操作提示", () => {
+  for (const raw of ["合成的底层错误详情", "Synthetic filesystem detail"]) {
+    const known = new KaituError(raw, "MIGRATION_CHECK");
+    expect(uiErrorMessage(known, "zh-CN")).toBe("资料搬移检查未通过，请核对资料位置和备份。");
+    expect(uiErrorMessage(known, "en")).toBe(
+      "The folder move check failed. Review the workspace location and backup.",
+    );
+    const unknown = new KaituError(raw, "NEW_BUSINESS_ERROR");
+    expect(uiErrorMessage(unknown, "zh-CN")).toBe("操作未完成，请检查输入后重试。");
+    expect(uiErrorMessage(unknown, "en")).toBe(
+      "The action could not be completed. Check the input and try again.",
+    );
+  }
+});
+
+it("日历附件预览与确认使用同一份内容并返回导入回执", async () => {
+  const { ws, ui } = await setup();
+  const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+  const calendar = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN:VEVENT",
+    "UID:synthetic-attachment",
+    `DTSTART:${day}T090000Z`,
+    `DTEND:${day}T100000Z`,
+    "SUMMARY:合成日程",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const headers = { "X-Kaitu": "1", Origin: ui.url };
+  const preview = await fetch(`${ui.url}/api/import/preview?source=ics&name=Example.ics`, {
+    method: "POST",
+    headers,
+    body: calendar,
+  });
+  expect(preview.status).toBe(200);
+  const body = await preview.json();
+  expect(body.preview).toMatchObject({ added: 1 });
+  const response = await fetch(`${ui.url}/api/import/confirm`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ token: body.token }),
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ before: expect.any(String), result: { added: 1 } });
+  expect(readRecords(ws, "event")).toContainEqual(
+    expect.objectContaining({ title: "合成日程", calendar: "Example" }),
+  );
+});
 it("拒绝错误 Host、缺少 X-Kaitu 或非本机 Origin 的写操作", async () => {
   const { ws, ui } = await setup(true);
   const home = await fetch(`${ui.url}/api/product/home`, {
