@@ -465,3 +465,57 @@ it("Agent 收件箱不能冒充用户或直接写目标，日程仍待确认并�
     rmSync(ws.root, { recursive: true, force: true });
   }
 });
+
+it("只在写队列外等待稳定，等待中新到或改写的原件留到下一轮", async () => {
+  const ws = await clonedWorkspace();
+  try {
+    const first = "inbox/agents/first.note.md";
+    const second = "inbox/agents/second.note.md";
+    ws.writeText(first, "first part");
+    let entered = false;
+    const scan = processInbox(ws, {
+      stableMs: 40,
+      write: (operation) => {
+        entered = true;
+        return operation();
+      },
+    });
+    expect(entered).toBe(false);
+    ws.writeText(first, "complete original");
+    ws.writeText(second, "arrived during observation");
+    expect((await scan).pending.sort()).toEqual([first, second]);
+    expect(entered).toBe(true);
+    expect((await processInbox(ws, { stableMs: 0 })).notes).toHaveLength(2);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("原件归档后保留不同内容的冲突副本，不覆盖同一来源的简报", async () => {
+  const ws = await clonedWorkspace();
+  try {
+    const original = "inbox/agents/day.digest.md";
+    const copy = "inbox/agents/day (conflicted copy).digest.md";
+    const identical = "inbox/agents/day (2).digest.md";
+    const independent = "inbox/agents/independent 2.md";
+    const date = "2031-01-04";
+    const header = `---\ndate: ${date}\nagent: synthetic\n---\n`;
+    ws.writeText(original, `${header}original\n`);
+    ws.writeText(identical, `${header}original\n`);
+    ws.writeText(copy, `${header}different copy\n`);
+    expect((await processInbox(ws, { stableMs: 0 })).processed).toEqual([original]);
+    ws.writeText(independent, "independent numbered note");
+    const second = await processInbox(ws, { stableMs: 0 });
+    expect(second.processed).toEqual([]);
+    expect(second.notes).toHaveLength(1);
+    expect(second.notes.map((path) => ws.readText(path))).toEqual(["independent numbered note"]);
+    expect(ws.exists(independent)).toBe(false);
+    expect(ws.readText(identical)).toBe(`${header}original\n`);
+    expect(ws.readText(copy)).toBe(`${header}different copy\n`);
+    const digest = ws.readText(`feed/digests/${date}.md`);
+    expect(digest).toContain("original");
+    expect(digest).not.toContain("different copy");
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});

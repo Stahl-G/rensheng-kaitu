@@ -454,7 +454,60 @@ function pullExternalHealthInbox(ws: Workspace) {
   }
 }
 
-export async function processInbox(ws: Workspace, options: { stableMs?: number } = {}) {
+type InboxResult = { processed: string[]; notes: string[]; pending: string[] };
+
+function* incomingFiles(ws: Workspace) {
+  for (const dir of ["inbox/agents", "inbox/health"]) {
+    if (!ws.exists(dir)) continue;
+    for (const entry of readdirSync(ws.resolve(dir), { withFileTypes: true })) {
+      // 隐藏文件（.DS_Store、占位用的 .gitkeep）不是交来的资料。
+      if (!entry.isFile() || entry.name.endsWith(".tmp") || entry.name.startsWith(".")) continue;
+      yield `${dir}/${entry.name}`;
+    }
+  }
+}
+
+const INBOX_STATE = ".kaitu/inbox-state.json";
+type InboxState = { lastProcessed?: string; conflicts?: string[] };
+
+function readInboxState(ws: Workspace): InboxState {
+  if (!ws.exists(INBOX_STATE)) return {};
+  try {
+    const state = ws.readJson<InboxState>(INBOX_STATE);
+    return state && typeof state === "object" && !Array.isArray(state) ? state : {};
+  } catch (error) {
+    if (error instanceof SyntaxError) return {};
+    throw error;
+  }
+}
+
+function stabilityDelay(newestChange: number, stableMs?: number) {
+  return stableMs ?? Math.min(1500, Math.max(0, newestChange + 1500 - Date.now()));
+}
+
+export async function processInbox(
+  ws: Workspace,
+  options: {
+    stableMs?: number;
+    write?: (operation: () => Promise<InboxResult>) => Promise<InboxResult>;
+  } = {},
+): Promise<InboxResult> {
+  if (!options.write) return processStableInbox(ws, options.stableMs);
+
+  // 工作台在队列外只记指纹；加锁、写入、存版本均由同一个工作区写队列执行。
+  const witness = new Map<string, string>();
+  let newestChange = 0;
+  for (const file of incomingFiles(ws)) {
+    const stat = statSync(ws.resolve(file), { throwIfNoEntry: false });
+    if (!stat) continue;
+    newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
+    witness.set(file, stamp(ws, file, stat));
+  }
+  if (witness.size) await setTimeout(stabilityDelay(newestChange, options.stableMs));
+  return options.write(() => processStableInbox(ws, options.stableMs, witness));
+}
+
+async function processStableInbox(ws: Workspace, stableMs?: number, witness?: ReadonlyMap<string, string>) {
   const result = { processed: [] as string[], notes: [] as string[], pending: [] as string[] };
   observePhoneConsumer(ws, ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined);
   if (phoneConsumerStatus(ws).paused) return result;
@@ -504,29 +557,47 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
     const unavailable = ws.unavailableFiles("inbox");
     const observed = new Map<string, string>();
     let newestChange = 0;
-    for (const dir of ["inbox/agents", "inbox/health"]) {
-      if (!ws.exists(dir)) continue;
-      for (const entry of readdirSync(ws.resolve(dir), { withFileTypes: true })) {
-        // 隐藏文件（.DS_Store、占位用的 .gitkeep）不是交来的资料。
-        if (!entry.isFile() || entry.name.endsWith(".tmp") || entry.name.startsWith(".")) continue;
-        const file = `${dir}/${entry.name}`;
-        if (ws.conflictCopy(file) || placeholderOriginal(file)) continue;
-        if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) {
-          result.pending.push(file);
-          continue;
-        }
-        if (file.startsWith("inbox/agents/") && ws.scanText(file) === undefined) continue;
-        const stat = statSync(ws.resolve(file));
-        newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
-        observed.set(file, stamp(ws, file, stat));
+    const state = readInboxState(ws);
+    const previousConflicts = new Set(
+      Array.isArray(state.conflicts) ? state.conflicts.filter((file) => typeof file === "string") : [],
+    );
+    const conflicts = new Set<string>();
+    for (const file of incomingFiles(ws)) {
+      if (ws.conflictCopy(file) || previousConflicts.has(file)) {
+        conflicts.add(file);
+        continue;
       }
+      if (placeholderOriginal(file)) continue;
+      if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) {
+        result.pending.push(file);
+        continue;
+      }
+      if (file.startsWith("inbox/agents/") && ws.scanText(file) === undefined) continue;
+      const stat = statSync(ws.resolve(file));
+      newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
+      const current = stamp(ws, file, stat);
+      if (witness && witness.get(file) !== current) {
+        result.pending.push(file);
+        continue;
+      }
+      observed.set(file, current);
+    }
+    // 先记住确实伴随原件出现的副本，再移走原件；普通编号文件只按本轮实际关联判定。
+    for (const file of previousConflicts) {
+      if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) conflicts.add(file);
+    }
+    if (
+      previousConflicts.size !== conflicts.size ||
+      [...conflicts].some((file) => !previousConflicts.has(file))
+    ) {
+      state.conflicts = conflicts.size ? [...conflicts] : undefined;
+      ws.writeJson(INBOX_STATE, state, { internal: true });
     }
     if (!observed.size) return result;
     // 已静置满观察窗口的文件直接复核指纹；新文件只等剩下的时间。
-    const remaining = Math.min(1500, Math.max(0, newestChange + 1500 - Date.now()));
-    await setTimeout(options.stableMs ?? remaining);
+    if (!witness) await setTimeout(stabilityDelay(newestChange, stableMs));
     await applyObserved(ws, observed, result);
-    ws.writeJson(".kaitu/inbox-state.json", { lastProcessed: new Date().toISOString() }, { internal: true });
+    ws.writeJson(INBOX_STATE, { ...state, lastProcessed: new Date().toISOString() }, { internal: true });
     return result;
   } finally {
     closeSync(fd);
@@ -535,11 +606,7 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
   }
 }
 
-async function applyObserved(
-  ws: Workspace,
-  observed: ReadonlyMap<string, string>,
-  result: { processed: string[]; notes: string[]; pending: string[] },
-) {
+async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string>, result: InboxResult) {
   const ledger = inboxReceipts(ws);
   // 每份文件的 CLI 快照都会重建现状，批内不再为同一份文件额外重建一次。
   await batchOverview(ws, async () => {
