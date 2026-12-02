@@ -90,7 +90,9 @@ test("first data tool opens the selected workspace once and preserves file and c
   }
 });
 
-test("hosted records survive a stopped SDK and are versioned in the source workspace on activation", async ({ signal }) => {
+test("hosted records survive a stopped SDK and are versioned in the source workspace on activation", async ({
+  signal,
+}) => {
   const source = await clonedWorkspace();
   const next = await clonedWorkspace();
   const record = async (date: string) => {

@@ -34,7 +34,9 @@ async function latestText(ws: Workspace, oid: string) {
   return Buffer.from(blob).toString("utf8");
 }
 
-it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容可读回，退出保存删除且排除敏感状态", async ({ signal }) => {
+it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容可读回，退出保存删除且排除敏感状态", async ({
+  signal,
+}) => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-ui-continuous-"));
   let ui: Awaited<ReturnType<typeof startUi>> | undefined;
   let commits: ReturnType<typeof observeSnapshots> | undefined;
