@@ -6,6 +6,7 @@ import {
   addExperiences,
   addMemory,
   agentCanRead,
+  agentReadFilter,
   agentReadingPack,
   cancelOnboardingPreview,
   captureMemory,
@@ -13,6 +14,7 @@ import {
   confirmOnboardingMemory,
   deferSnapshots,
   dismissNews,
+  disposeNoteIndex,
   explorationCommandSchema,
   inboxNoteDone,
   inboxNotes,
@@ -50,6 +52,7 @@ import {
   resolvePlace,
   saveLearningCheckin,
   searchChats,
+  searchLibraryNotes,
   searchMemories,
   snapshot,
   snapshotNow,
@@ -380,6 +383,43 @@ export function createMcpServer(
   register("memory_search", "按关键词查找记忆，无需确认。", { query: text }, ({ query }) =>
     visible(searchMemories(ws, query)),
   );
+  // Stdio owns its workspace. HTTP sessions share one and close independently.
+  if (connection !== "remote-mcp") {
+    let searched = false;
+    const dispose = () => disposeNoteIndex(ws);
+    const onExit = () => {
+      void dispose().catch((error) => console.error(mcpErrorMessage(error)));
+    };
+    const closeStdio = server.close.bind(server);
+    server.close = async () => {
+      try {
+        await closeStdio();
+      } finally {
+        if (searched) {
+          process.off("beforeExit", onExit);
+          await dispose();
+        }
+      }
+    };
+    register(
+      "search_notes",
+      "按关键词搜索笔记和决定，返回相对路径与摘录。",
+      { query: text },
+      async ({ query }) => {
+        if (!searched) {
+          searched = true;
+          process.once("beforeExit", onExit);
+        }
+        const rows = await searchLibraryNotes(ws, query);
+        const readable = agentReadFilter(ws, connection);
+        return rows.filter(
+          ({ file }) =>
+            readable(file) &&
+            (!file.startsWith("learning/") || readable(file.replace(/\/STATUS\.md$/, "/notes.md"))),
+        );
+      },
+    );
+  }
   register(
     "search_chats",
     "检索历史对话，无需确认；结果包含来源路径。",

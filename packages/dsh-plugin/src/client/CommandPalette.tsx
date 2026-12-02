@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./CommandPalette.module.css";
 import { useT } from "./i18n.js";
 export interface KaituCommand {
@@ -64,34 +64,45 @@ export function CommandPalette({
     request.current++;
     close();
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const origin = document.activeElement as HTMLElement | null;
     dialog.current?.showModal?.();
     input.current?.focus();
     live.current = true;
-    refresh();
     return () => {
       live.current = false;
       pending.current = false;
       request.current++;
       if (origin?.isConnected) origin.focus();
     };
+  }, []);
+  useEffect(() => {
+    refresh();
   }, [refresh]);
   const needle = query.trim().toLocaleLowerCase();
-  const results = [...actions, ...items]
-    .filter((item) => `${item.label} ${item.detail ?? ""}`.toLocaleLowerCase().includes(needle))
-    .slice(0, 60);
+  const results = useMemo(() => {
+    const matches: KaituCommand[] = [];
+    for (const source of [actions, items]) {
+      for (const item of source) {
+        if (!needle || `${item.label} ${item.detail ?? ""}`.toLocaleLowerCase().includes(needle)) {
+          matches.push(item);
+          if (matches.length === 60) return matches;
+        }
+      }
+    }
+    return matches;
+  }, [actions, items, needle]);
   const active = Math.min(selected, Math.max(0, results.length - 1));
   useLayoutEffect(() => {
     const option = activeOption.current;
     const list = option?.parentElement;
-    if (!option || !list) return;
+    if (!results[active] || !option || !list) return;
     const bounds = option.getBoundingClientRect();
     const top = list.getBoundingClientRect().top + list.clientTop;
     const bottom = top + list.clientHeight;
     if (bounds.top < top) list.scrollTop -= top - bounds.top;
     else if (bounds.bottom > bottom) list.scrollTop += bounds.bottom - bottom;
-  });
+  }, [active, results]);
   const incomplete = failed || failedSources.length > 0;
   const activate = (item: KaituCommand) => {
     dismiss();
@@ -190,7 +201,7 @@ export function CommandPalette({
         aria-label={t("动作与资料", "Actions and records")}
         aria-busy={loading}
       >
-        {results.slice(0, 60).map((item, index) => (
+        {results.map((item, index) => (
           <button
             key={item.id}
             ref={index === active ? activeOption : null}
