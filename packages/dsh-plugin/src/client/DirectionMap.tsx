@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import css from "./DirectionMap.module.css";
 import { type GoalPlanActions, useGoalPlanning } from "./Plans.js";
 import { ReadWarnings } from "./ReadWarnings.js";
+import { directionMessage } from "./direction-i18n.js";
 import { type Locale, useLocale, useT } from "./i18n.js";
 import { plainStamp } from "./next-presentation.js";
 
@@ -166,12 +167,7 @@ export function DirectionMap({
             : kind === "d"
               ? t("你在探索的方向", "a direction you're exploring")
               : t(`项目「${title(id)}」`, `project “${title(id)}”`);
-    return (
-      <span className={css.meta}>
-        {" "}
-        {t("依据", "From")} {place}：「{quote}」
-      </span>
-    );
+    return <span className={css.meta}> {t(`依据 ${place}：「${quote}」`, `From ${place}: “${quote}”`)}</span>;
   };
   return (
     <section className={css.map} aria-label={t("我在推进什么", "What I'm moving forward")}>
@@ -189,14 +185,14 @@ export function DirectionMap({
       {state?.stale && (
         <output className={css.stale}>
           {t(
-            "这之后你的目标或项目有变化：卡片已按现在的资料画，对不上的看法已撤下。想更新就点「重新看一遍」。",
-            "Your goals or projects changed since then. Cards show your current notes and views that no longer match were removed. Choose “Look again” to refresh.",
+            "目标或项目已更新，开图的看法待更新。",
+            "Goals or projects have changed. Kaitu’s view is out of date.",
           )}
         </output>
       )}
       {failure && (
         <p className={css.error} role="alert">
-          {failure}{" "}
+          {directionMessage(failure, locale)}{" "}
           {/连上 AI|AI 与连接|Connect AI|AI & Connections/.test(failure) && onConnect && (
             <button type="button" className={css.link} onClick={onConnect}>
               {t("去连接 AI", "Connect AI")}
@@ -280,21 +276,23 @@ export function DirectionMap({
                   ) : (
                     <p className={css.meta}>{t("最近 30 天没有记录", "No log in the last 30 days")}</p>
                   )}
-                  {own.map((link) => (
-                    <p key={link.goal} className={css.why}>
-                      {t("开图觉得它在帮", "Kaitu thinks it helps")}「
-                      {goals.find((g) => g.id === link.goal)?.title}」：
-                      {link.reason}
-                      {from(link)}
-                      <button
-                        type="button"
-                        className={css.link}
-                        onClick={() => void dismiss(link.goal, link.project).then(setState)}
-                      >
-                        {t("不对", "Not right")}
-                      </button>
-                    </p>
-                  ))}
+                  {own.map((link) => {
+                    const goalTitle = goals.find((goal) => goal.id === link.goal)?.title ?? "";
+                    return (
+                      <p key={link.goal} className={css.why}>
+                        {t(`开图觉得它在帮「${goalTitle}」：`, `Kaitu thinks it supports “${goalTitle}”: `)}
+                        {link.reason}
+                        {from(link)}
+                        <button
+                          type="button"
+                          className={css.link}
+                          onClick={() => void dismiss(link.goal, link.project).then(setState)}
+                        >
+                          {t("不对", "Not right")}
+                        </button>
+                      </p>
+                    );
+                  })}
                   {!own.length && loose && <p className={css.why}>{loose.note}</p>}
                 </div>
               );
@@ -322,10 +320,7 @@ export function DirectionMap({
                             `开图建议 · ${title(step.project)}`,
                             `Suggested by Kaitu · ${title(step.project)}`,
                           )
-                        : t(
-                            `给「${title(step.project)}」定一个小动作`,
-                            `Pick a small step for “${title(step.project)}”`,
-                          )}
+                        : title(step.project)}
                 </p>
               </div>
             ))}

@@ -673,35 +673,47 @@ export function PaperMap({
   return (
     <section className={css.mapPane} aria-label={t("足迹地图", "Footprint map")}>
       <div ref={container} className={css.map} />
-      {!empty && (
+      {!empty && !failure && (
         <div className={css.stateCaption}>
-          <h1>
-            {mode === "now"
-              ? t("我在这里。", "I am here.")
-              : mode === "history"
-                ? t("这些经历组成了我。", "These places shaped me.")
-                : t("还有许多生活等待探索。", "There is more life to explore.")}
-          </h1>
-          <p>
-            {t(
-              `住过 ${data.lived.length} 个城市 · 去过 ${data.travelled.length} 个`,
-              `Lived in ${data.lived.length} cities · Visited ${data.travelled.length}`,
-            )}
-          </p>
-          {showAllPlaces && <p>{t("已叠加全部城市", "All city records overlaid")}</p>}
           {mode === "now" && data.me && (
             <p>
-              {t(cityNames[String(data.me.geonameid)] ?? data.me.name, data.me.name)} ·{" "}
-              {t("最近的居住记录", "Latest residence record")}
+              {t("最近居住记录（城市）", "Latest recorded city")} ·{" "}
+              {t(cityNames[String(data.me.geonameid)] ?? data.me.name, data.me.name)}
+            </p>
+          )}
+          {mode !== "possible" && (
+            <p>
+              {t(
+                `住过 ${data.lived.length} 个城市 · 去过 ${data.travelled.length} 个`,
+                `Lived in ${data.lived.length} ${data.lived.length === 1 ? "city" : "cities"} · Visited ${data.travelled.length}`,
+              )}
+            </p>
+          )}
+          {mode === "possible" && (
+            <p>
+              {t(
+                `${data.possible.length} 个目的地`,
+                `${data.possible.length} ${data.possible.length === 1 ? "destination" : "destinations"}`,
+              )}
             </p>
           )}
           {mode === "history" && data.undated > 0 && (
             <p>
               {t(
                 `另有 ${data.undated} 段居住记录未注明时间`,
-                `${data.undated} residences with unspecified dates`,
+                `${data.undated} undated residence ${data.undated === 1 ? "record" : "records"}`,
               )}
             </p>
+          )}
+          {mode === "possible" && showRoutes && (
+            <ul className={css.routeLegend} aria-label={t("经历连线", "Routes")}>
+              {data.routes.features.some((route) => route.properties.kind === "planned") && (
+                <li>{t("计划", "Planned")}</li>
+              )}
+              {data.routes.features.some((route) => route.properties.kind === "suggested") && (
+                <li className={css.suggestedRoute}>{t("AI 建议", "AI suggestion")}</li>
+              )}
+            </ul>
           )}
         </div>
       )}
@@ -709,17 +721,14 @@ export function PaperMap({
         <div className={css.stateEmpty}>
           <p>
             {failure
-              ? t(
-                  "底图暂时无法显示，城市记录仍可查看。",
-                  "The map is unavailable. Your city records are still accessible.",
-                )
+              ? t("底图加载失败", "Map failed to load")
               : mode === "now"
-                ? t("还没有确定此刻的城市。", "Your current city is not yet known.")
+                ? t("现居城市待确认", "Current city unconfirmed")
                 : mode === "history"
-                  ? t("还没有有时间依据的居住记录。", "No dated residence records yet.")
+                  ? t("暂无有日期的居住记录", "No dated residences")
                   : !data.me
-                    ? t("先确定从哪里出发。", "Choose a starting city first.")
-                    : t("还没有想去的地方。", "No places to explore yet.")}
+                    ? t("出发城市待确认", "Starting city unconfirmed")
+                    : t("暂无目的地", "No destinations yet")}
           </p>
           <button
             type="button"
@@ -730,7 +739,9 @@ export function PaperMap({
               ? t("显示城市列表", "Show city list")
               : mode === "history"
                 ? t("从照片或记忆里找", "Find in photos or memories")
-                : t("加一个", "Add one")}
+                : mode === "now" || !data.me
+                  ? t("设置现居城市", "Set current city")
+                  : t("添加目的地", "Add destination")}
           </button>
         </div>
       )}
@@ -785,18 +796,9 @@ export function PaperMap({
           −
         </button>
         <button type="button" className={css.listToggle} onClick={onShowList}>
-          {t("城市与工具", "Cities and tools")}
+          {t("城市列表", "City list")}
         </button>
       </fieldset>
-      {!empty && (
-        <span className={css.routeKey}>
-          {mode === "now"
-            ? t("城市级位置 · 现居记录", "City-level record · Current residence")
-            : mode === "possible"
-              ? t("虚线 计划 · 点线 AI 建议", "Dashed: planned · Dotted: AI suggestions")
-              : t("居住来路 · 连线表示居住经历顺序", "Residence history · Lines follow residence records")}
-        </span>
-      )}
     </section>
   );
 }
