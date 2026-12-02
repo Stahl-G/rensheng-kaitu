@@ -460,7 +460,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     refreshTimer = setTimeout(() => {
       home.refreshDerived();
       syncCalendar();
-    }, options.refreshDelayMs ?? 300);
+    }, options.refreshDelayMs ?? 32);
     scheduleSave(messages.length ? versionDelay : snapshotDelay);
   }
   let watcher: FSWatcher | undefined;
