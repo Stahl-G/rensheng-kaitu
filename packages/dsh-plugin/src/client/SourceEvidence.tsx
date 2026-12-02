@@ -126,6 +126,7 @@ export function SourceEvidence({
           {source?.kind === "local" && (
             <>
               <p className={css.source}>
+                {source.truncated && <>{t("原文片段", "Source excerpt")} · </>}
                 {source.file} · {t(`从第 ${source.firstLine} 行显示`, `From line ${source.firstLine}`)}
                 {source.focusLine
                   ? t(` · 定位第 ${source.focusLine} 行`, ` · Highlighting line ${source.focusLine}`)
@@ -144,7 +145,6 @@ export function SourceEvidence({
                   source.text
                 )}
               </pre>
-              {source.truncated && <p className={css.secondary}>{t("原文片段", "Source excerpt")}</p>}
             </>
           )}
           {source?.kind === "external" && (

@@ -1,8 +1,9 @@
 import { createElement } from "react";
 import { act, create } from "react-test-renderer";
 import { expect, test, vi } from "vitest";
-import { emptyLearningDraft } from "../src/client/LearningPage.js";
+import { LearningPage, emptyLearningDraft, learningPrompt } from "../src/client/LearningPage.js";
 import { NotesPage } from "../src/client/LibraryPage.js";
+import { LocaleContext } from "../src/client/i18n.js";
 import type { LibraryData } from "../src/types.js";
 
 test("switching documents retains the list, ignores an old read, and retries the selected document", async () => {
@@ -77,5 +78,58 @@ test("switching documents retains the list, ignores an old read, and retries the
   } finally {
     await act(async () => app?.unmount());
     expect(context).toHaveBeenLastCalledWith(null);
+  }
+});
+
+test("news summaries use the interface language and keep their stored identity and quoted text", async () => {
+  const marker = "已有资讯摘要（非原文）：";
+  const summary = `A quote follows.\n\n${marker}\nQuoted words.`;
+  const source = { title: "Example", url: "https://example.org/news", summary };
+  const raw = `# Example\n\n来源：${source.url}\n\n保存于 2026-10-01T12:00:00Z\n\n${marker}\n${summary}\n`;
+  const topic = {
+    topic: "example",
+    title: source.title,
+    sources: [{ file: "sources/example.md", title: source.title, text: raw }],
+    notes: "",
+    next: [],
+  };
+  const props = {
+    source,
+    data: null,
+    topic: "",
+    draft: emptyLearningDraft,
+    startLearning: vi.fn().mockResolvedValue(topic),
+    loadLearning: vi.fn(),
+    saveLearning: vi.fn(),
+    onDraft: vi.fn(),
+    onPrompt: vi.fn(),
+    onSaved: vi.fn(),
+    onTopic: vi.fn(),
+    onSourceConsumed: vi.fn(),
+  };
+  let app!: ReturnType<typeof create>;
+  try {
+    await act(async () => {
+      app = create(
+        createElement(LocaleContext.Provider, { value: "en" }, createElement(LearningPage, props)),
+      );
+    });
+    const material = app.root.findByType("textarea");
+    expect(material.parent?.children[0]).toBe("News summary");
+    expect(material.props.value).toBe(summary);
+    await act(async () => material.props.onChange({ target: { value: "My own words." } }));
+    expect(material.parent?.children[0]).toBe("Existing summary or pasted material (optional)");
+    await act(async () => material.props.onChange({ target: { value: summary } }));
+    await act(async () => app.root.findByType("form").props.onSubmit({ preventDefault() {} }));
+    expect(props.startLearning).toHaveBeenCalledWith({
+      title: source.title,
+      source: { title: source.title, url: source.url, text: `${marker}\n${summary}` },
+    });
+    const paragraphs = app.root.findAllByType("p").map((p) => p.children.join("").trimEnd());
+    expect(paragraphs).toContain("News summary:\nA quote follows.");
+    expect(paragraphs).toContain(`${marker}\nQuoted words.`);
+    expect(learningPrompt(topic)).toContain(`资讯摘要：\n${summary}`);
+  } finally {
+    await act(async () => app?.unmount());
   }
 });
