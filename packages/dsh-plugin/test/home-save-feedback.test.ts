@@ -269,11 +269,11 @@ test("home shows actual traces, hides empty traces and keeps genuine pending dec
     unit: "kg",
     sourceFiles: ["health/data/metric/2026-10.jsonl"],
   };
-  const pending = [{ id: "proposal", title: "Synthetic user decision" }];
+  const pending = ["First", "Second", "Third"].map((title) => ({ id: title, title, rev: 1 }));
   let update!: (state: import("@kaitu/core").HomeState) => void;
   const state = (traces: import("@kaitu/core").HomeTrace[], decisions = pending) => ({
-    data: { ...home, traces, pending: decisions },
-    presentation: sources.overview,
+    data: { ...home, traces, pending: decisions.slice(0, 2) },
+    presentation: { ...sources.overview, proposedTasks: decisions },
     loading: false,
     error: null,
   });
@@ -303,6 +303,15 @@ test("home shows actual traces, hides empty traces and keeps genuine pending dec
     expect(content()).toContain(project.label);
     expect(content()).toContain(weight.label);
     expect(content()).toContain(pending[0]?.title);
+    expect(content()).not.toContain(pending[2]?.title);
+    const toggle = () =>
+      app?.root
+        .findByProps({ "aria-label": "接下来" })
+        .find((node) => node.type === "button" && typeof node.props["aria-expanded"] === "boolean");
+    await act(async () => toggle()?.props.onClick());
+    expect(content()).toContain(pending[2]?.title);
+    await act(async () => toggle()?.props.onClick());
+    expect(content()).not.toContain(pending[2]?.title);
     await act(async () => update(state([])));
     expect(app?.root.findAllByType("ol")).toHaveLength(0);
     expect(content()).toContain(pending[0]?.title);

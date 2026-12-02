@@ -71,6 +71,10 @@ export function TodayBoard({
   const setError = (value: string) => board.set("error", value);
   const setReceipt = () => board.expire();
   const [review, setReview] = useState(false);
+  const [showAllSuggestions, setShowAllSuggestions] = useState(false);
+  const preview = data.data?.pending ?? [];
+  const suggestions = data.presentation?.proposedTasks ?? preview;
+  const hasMoreSuggestions = suggestions.length > preview.length;
   const field = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const operation = board.operation;
@@ -399,7 +403,19 @@ export function TodayBoard({
                 {step.due && <time data-overdue={step.due < today}>{step.due}</time>}
               </div>
             ))}
-          {data.data?.pending.map((item) => (
+          {hasMoreSuggestions && (
+            <button
+              type="button"
+              className={css.link}
+              aria-expanded={showAllSuggestions}
+              onClick={() => setShowAllSuggestions(!showAllSuggestions)}
+            >
+              {showAllSuggestions
+                ? t("收起建议", "Show fewer suggestions")
+                : t(`全部建议（${suggestions.length}）`, `All suggestions (${suggestions.length})`)}
+            </button>
+          )}
+          {(showAllSuggestions && hasMoreSuggestions ? suggestions : preview).map((item) => (
             <div className={styles.stepRow} key={item.id}>
               <span aria-hidden="true">✎</span>
               <span className={styles.stepTitle}>{item.title}</span>
