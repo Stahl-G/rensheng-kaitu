@@ -235,14 +235,7 @@ jobs:
              if page=="projects":
               f=ws/"projects/project-0/STATUS.md"
               doc=f.read_text()
-              changed=re.sub(r'^title:.*          PY
-          "$RUNNER_TEMP/pw/bin/python" "$RUNNER_TEMP/check.py"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: r2-external-change
-          path: ${{ runner.temp }}/evidence
-,"title: "+json.dumps(marker),doc,flags=re.M)
+              changed=re.sub(r'^title:.*$',"title: "+json.dumps(marker),doc,flags=re.M)
               assert changed!=doc
               f.write_text(changed)
              else:
@@ -279,7 +272,6 @@ jobs:
            browser.close()
           rows=[json.loads(x) for x in (tmp/"evidence/samples.jsonl").read_text().splitlines()]
           assert len(rows)==180 and all(any(x[0]=="paint" for x in r["points"]) for r in rows)
-          
           PY
           "$RUNNER_TEMP/pw/bin/python" "$RUNNER_TEMP/check.py"
       - uses: actions/upload-artifact@v4
