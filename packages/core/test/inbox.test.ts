@@ -1,17 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { expect, it } from "vitest";
 import * as packaged from "../dist/index.js";
 import {
+  buildPhoneToday,
   history,
   inboxNotes,
   listMemories,
   localDate,
+  observePhoneConsumer,
   parseFrontmatter,
+  phoneConsumerStatus,
   processInbox,
+  readOverviewPage,
   readRecords,
   readStatus,
+  selectPhoneConsumer,
   validateWorkspace,
 } from "../src/index.js";
 import { clonedWorkspace, tmp, workout } from "./helpers.js";
@@ -547,17 +553,16 @@ it("轮前或两份之间暂停消费时将尚未收取的原件列入 pending",
   const ws = await clonedWorkspace();
   const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
   try {
+    const other = JSON.stringify({
+      ...buildPhoneToday(await readOverviewPage(ws), new Date().toISOString(), ws),
+      generator: { kind: "computer", device_id: randomUUID() },
+    });
     for (const file of files) ws.writeText(file, file);
     const result = await processInbox(ws, {
       stableMs: 0,
       write: async (operation) => {
         const value = await operation();
-        if (files.filter((file) => ws.exists(file)).length === 1)
-          ws.writeJson(
-            ".kaitu/organizer.json",
-            { consumer: { deviceId: "local", otherDeviceId: "other" } },
-            { internal: true },
-          );
+        if (files.filter((file) => ws.exists(file)).length === 1) observePhoneConsumer(ws, other);
         return value;
       },
     });
@@ -565,6 +570,10 @@ it("轮前或两份之间暂停消费时将尚未收取的原件列入 pending",
     expect(result.pending).toEqual(files.filter((file) => ws.exists(file)));
     expect(result.pending).toHaveLength(1);
     expect((await processInbox(ws, { stableMs: 0 })).pending).toEqual(result.pending);
+    const local = phoneConsumerStatus(ws).deviceId;
+    if (!local) throw new Error("缺少本机消费者标识");
+    selectPhoneConsumer(ws, local);
+    expect((await processInbox(ws, { stableMs: 0 })).notes).toHaveLength(1);
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
   }
