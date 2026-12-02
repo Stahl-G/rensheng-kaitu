@@ -147,6 +147,13 @@ export function askEvidence(events: AskEvent[], busy: boolean): AskEvidenceItem[
         args.file ??
         object(args.task).title ??
         fields.title ??
+        fields.exercise ??
+        (Array.isArray(fields.items)
+          ? fields.items
+              .map((item) => object(item).name)
+              .filter(Boolean)
+              .join(", ") || undefined
+          : undefined) ??
         commandData.title ??
         args.query ??
         args.slug ??

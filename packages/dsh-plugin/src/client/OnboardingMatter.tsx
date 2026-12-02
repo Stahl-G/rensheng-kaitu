@@ -302,7 +302,7 @@ export function OnboardingMatter(
             ))}
           </fieldset>
           <label htmlFor="onboarding-original">
-            {t("想改变的事或 AI 对话", "What you want to change, or an AI conversation")}
+            {t("想改变的事或 AI 对话", "Your notes or AI conversation")}
           </label>
           <textarea
             ref={input}
