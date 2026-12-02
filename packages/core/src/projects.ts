@@ -580,6 +580,24 @@ function wordCount(text: string, markdown: boolean): number {
   );
 }
 
+interface ChapterCount {
+  stamp: string;
+  words: number;
+}
+const chapterCounts = new WeakMap<Workspace, Map<string, Map<string, ChapterCount>>>();
+
+function countChapter(path: string, previous?: ChapterCount): ChapterCount {
+  const stat = fs.statSync(path, { bigint: true });
+  const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  if (previous?.stamp === stamp) return previous;
+  const ext = extname(path).toLowerCase();
+  const words =
+    ext === ".docx"
+      ? wordCount(docxText(fs.readFileSync(path)), false)
+      : wordCount(fs.readFileSync(path, "utf8"), ext === ".md");
+  return { stamp, words };
+}
+
 export async function syncProject(ws: Workspace, slug: string, options: GithubOptions = {}) {
   const write: WorkspaceWrite = options.write ?? ((operation) => operation());
   const local = await write(() => syncProjectLocal(ws, slug, options));
@@ -627,24 +645,29 @@ async function syncProjectLocal(ws: Workspace, slug: string, options: GithubOpti
     const manuscripts = project.data.links.filter((l) => l.role === "manuscript");
     let words = 0;
     let wordsOk = manuscripts.length > 0;
-    const seenFiles = new Set<string>();
+    let projects = chapterCounts.get(ws);
+    if (!projects) {
+      projects = new Map();
+      chapterCounts.set(ws, projects);
+    }
+    const previousChapters = projects.get(slug);
+    const chapters = new Map<string, ChapterCount>();
     for (const link of manuscripts) {
       try {
         const root = linkedPath(link);
         for (const path of manuscriptFiles(root, link.include)) {
           const real = fs.realpathSync(path);
-          if (seenFiles.has(real)) continue;
-          seenFiles.add(real);
-          words +=
-            extname(path).toLowerCase() === ".docx"
-              ? wordCount(docxText(fs.readFileSync(path)), false)
-              : wordCount(fs.readFileSync(path, "utf8"), extname(path).toLowerCase() === ".md");
+          if (chapters.has(real)) continue;
+          const chapter = countChapter(path, previousChapters?.get(real));
+          chapters.set(real, chapter);
+          words += chapter.words;
         }
       } catch (error) {
         wordsOk = false;
         issues.push({ path: link.path, message: (error as Error).message });
       }
     }
+    projects.set(slug, chapters);
     if (wordsOk) {
       const wordMetrics = existing.filter((r) => r.kind === "words" && String(r.ts).slice(0, 10) <= today);
       const previous =
@@ -676,6 +699,7 @@ async function syncProjectLocal(ws: Workspace, slug: string, options: GithubOpti
         const shallow = new Set(
           fs.existsSync(shallowFile) ? fs.readFileSync(shallowFile, "utf8").trim().split(/\s+/) : [],
         );
+        const cache = {};
         const expanded = new Set<string>();
         const pending: string[] = [];
         for (const namespace of ["refs/heads", "refs/remotes"]) {
@@ -688,7 +712,7 @@ async function syncProjectLocal(ws: Workspace, slug: string, options: GithubOpti
         while (pending.length) {
           const oid = pending.pop() as string;
           if (expanded.has(oid)) continue;
-          const { commit } = await git.readCommit({ fs, dir, oid });
+          const { commit } = await git.readCommit({ fs, dir, oid, cache });
           expanded.add(oid);
           if (!shallow.has(oid)) pending.push(...commit.parent);
           // 跨库只去重计数；浅库见过的 oid 不能截断完整库中的父链。
