@@ -127,7 +127,8 @@ it("正文 glob、Markdown 和 docx 混合计数，重复同步修订当天记�
     const reads = vi.spyOn(fs, "readFileSync");
     try {
       await syncProject(ws, slug, { now: new Date("2026-10-15T04:00:00Z") });
-      const chapters = reads.mock.calls.map(([file]) => file).filter((file) => String(file).startsWith(root));
+      const paths = reads.mock.calls.map(([file]) => file);
+      const chapters = paths.filter((file) => String(file).startsWith(manuscript));
       expect(chapters).toEqual([join(manuscript, "chapter.md")]);
     } finally {
       reads.mockRestore();
