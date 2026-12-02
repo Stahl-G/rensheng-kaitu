@@ -221,6 +221,29 @@ jobs:
            print('RESULT',side,k,json.dumps([[round(statistics.median(a),1),round(max(a),1)] for a in zip(*rr)]))
           PY
           python "$d/paired.py"
+          cat > "$d/bundle.mjs" <<'JS'
+          import {createRequire} from 'node:module';
+          import {readFileSync} from 'node:fs';
+          import {resolve,join} from 'node:path';
+          const src=readFileSync('packages/desktop/package-payload.mjs','utf8');
+          const banner=src.slice(src.indexOf('const nodeBanner'),src.indexOf('export async function writePayload'));
+          const from=src.indexOf('  await build({\n    entryPoints: [join(root, "packages/cli/dist/main.js")]');
+          if(from<0)throw Error('Missing production CLI bundling step');
+          const snippet=src.slice(from,src.indexOf('  });',from)+5);
+          const {build}=createRequire(resolve('packages/dsh-plugin/package.json'))('esbuild');
+          for(const side of ['before','after']){
+           const root=process.cwd(); const payload=join(root,'packages/cli'); const code=snippet.replace('packages/cli/dist/main.js','packages/cli/dist/c3-'+side+'.js').replace('dist/cli.mjs','dist/c3-bundle-'+side+'.mjs');
+           await (new Function('root','payload','join','build',banner+'return(async()=>{'+code+'})()'))(root,payload,join,build);
+          }
+          JS
+          node "$d/bundle.mjs"
+          sed -n '/^rows={}/,$p' "$d/paired.py" > "$d/sample-bundle.tmp"
+          python - "$d" <<'PY'
+          import pathlib,sys
+          d=pathlib.Path(sys.argv[1]);s=(d/'paired.py').read_text();s=s[:s.index("for side in ['before','after']:\n s=")]+s[s.index('rows={}'):];s=s.replace('c3-{side}.js','c3-bundle-{side}.mjs').replace("ws=d/side","ws=d/('bundle-'+side)").replace("d/side,","d/('bundle-'+side),").replace("'RESULT'","'BUNDLE'");(d/'bundle.py').write_text(s)
+          PY
+          echo 'globalThis.c3mark=()=>{}' > "$d/noop.mjs"
+          NODE_OPTIONS="--import=$d/noop.mjs" python "$d/bundle.py"
           for side in before after; do
             NODE_OPTIONS="--import=$d/time.mjs" NODE_DEBUG=esm KAITU_DIR="$d/$side" node "packages/cli/dist/c3-$side.js" record list workout --from 2026-12-02 >/dev/null 2>"$d/modules-$side"
           done
