@@ -106,12 +106,8 @@ export function ExperienceEditor({
             />
           </label>
           <label>
-            {t("结束时间", "End date")}
-            <input
-              name="end"
-              defaultValue={item.end}
-              placeholder={t("留空表示未记录结束", "Leave empty if no end date is recorded")}
-            />
+            {t("结束时间（可选）", "End date (optional)")}
+            <input name="end" defaultValue={item.end} />
           </label>
         </div>
         <label>

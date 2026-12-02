@@ -47,7 +47,7 @@ import {
   exploreModules,
   undoLifeMapFirst,
 } from "./explore-modules.js";
-import { type Locale, LocaleContext, browserLocale, useT } from "./i18n.js";
+import { type Locale, LocaleContext, browserLocale, useLocale, useT } from "./i18n.js";
 import { cityKey } from "./life-map-visuals.js";
 import { englishUnit } from "./next-presentation.js";
 import type { OnboardingServices } from "./onboarding-services.js";
@@ -129,6 +129,10 @@ const modules = [
   ["notes", "笔记与决策", "Notes and decisions"],
   ["inbox", "收件箱", "Inbox"],
 ];
+function systemLocale(): Locale {
+  return browserLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+}
+
 /** 先读本机语言偏好（第一次打开时由服务端决定一次），再用它渲染整个应用。 */
 export function OverviewPage(props: OverviewPageProps) {
   const [locale, setLocale] = useState<Locale | null>(null);
@@ -152,12 +156,18 @@ export function OverviewPage(props: OverviewPageProps) {
         : [];
       if (!active) return null;
       setPluginModules(modules);
-      const value = await props.loadPreferences(browserLocale());
+      const value = await props.loadPreferences(browserLocale()).catch(() => null);
+      if (!active) return null;
+      setLocale(value?.locale ?? systemLocale());
+      setFollowSystem(value ? (value.followSystem ?? false) : true);
+      if (!value) {
+        setPreferencesFailed(true);
+        return null;
+      }
       const fresh = modules.filter(({ id }) => !value.explorePlugins?.includes(id)).map(({ id }) => id);
       const migration = undoLifeMapFirst(value);
-      if (!active) return value;
       if (!fresh.length && !migration) return value;
-      const saved = await props.savePreferences({
+      return props.savePreferences({
         locale: value.followSystem ? null : value.locale,
         exploreEntries: [
           ...(migration?.exploreEntries ?? value.exploreEntries ?? defaultExploreEntries),
@@ -166,19 +176,16 @@ export function OverviewPage(props: OverviewPageProps) {
         ...(migration ? { lifeMapFirstMigrated: false } : {}),
         explorePlugins: [...(value.explorePlugins ?? []), ...fresh],
       });
-      return { ...saved, followSystem: value.followSystem };
     };
     void load()
       .then((value) => {
         if (!active || !value) return;
-        setLocale(value.locale === "en" ? "en" : "zh-CN");
-        setFollowSystem(value.followSystem ?? false);
         setExploreEntries(value.exploreEntries ?? [...defaultExploreEntries]);
         setPreferencesFailed(false);
       })
       .catch(() => {
         if (!active) return;
-        setLocale("zh-CN");
+        setLocale((current) => current ?? systemLocale());
         setPreferencesFailed(true);
       });
     function retry() {
@@ -191,9 +198,7 @@ export function OverviewPage(props: OverviewPageProps) {
     };
   }, [props.loadPreferences, props.plugins, preferencesAttempt]);
   return (
-    <LocaleContext.Provider
-      value={locale ?? (browserLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en")}
-    >
+    <LocaleContext.Provider value={locale ?? systemLocale()}>
       <Overview
         {...props}
         pluginModules={pluginModules}
@@ -239,6 +244,7 @@ function Overview({
   retryPreferences?: () => void;
 }) {
   const t = useT();
+  const uiLocale = useLocale();
   const builtinAi = !!props.renderAsk && !props.hosted;
   const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
   const [guide, setGuide] = useState<number | null>();
@@ -1007,14 +1013,18 @@ function Overview({
   /** 「在原来的 AI 里继续」贴回的回答：先存原文，再读成待核对草稿，打开核对页。 */
   const handoverAnswer = async (answer: string) => {
     const matter = await props.saveOnboardingMatter(answer);
-    await props.pasteOnboardingMatter(matter.source, answer, locale ?? "zh-CN");
+    await props.pasteOnboardingMatter(matter.source, answer, uiLocale);
     await refresh();
     startGuide(1);
   };
   const changeLocale = async (next: Locale | null) => {
-    await props.savePreferences({ locale: next });
-    const resolved = await props.loadPreferences(browserLocale());
-    setLocale(resolved.locale === "en" ? "en" : "zh-CN");
+    const saved = await props.savePreferences({ locale: next });
+    const resolved = await props.loadPreferences(browserLocale()).catch(() => ({
+      ...saved,
+      locale: next ?? systemLocale(),
+      followSystem: next === null,
+    }));
+    setLocale(resolved.locale ?? systemLocale());
     setFollowSystem(resolved.followSystem ?? false);
     setExploreEntries(resolved.exploreEntries ?? [...defaultExploreEntries]);
   };
@@ -1401,7 +1411,7 @@ function Overview({
           setLearningSource({
             title: item.title,
             ...(item.url ? { url: item.url } : {}),
-            ...(item.summary ? { text: `已有资讯摘要（非原文）：\n${item.summary}` } : {}),
+            ...(item.summary ? { summary: item.summary } : {}),
           });
           openRecord("notes");
         }}
@@ -2371,7 +2381,7 @@ function Overview({
             manageAi={props.renderAsk ? manageAi : props.onAgent}
             aiKeyRequest={aiKeyRequest}
             onHandoverAnswer={handoverAnswer}
-            locale={locale ?? "zh-CN"}
+            locale={uiLocale}
             followSystem={followSystem}
             onLocale={changeLocale}
           />
