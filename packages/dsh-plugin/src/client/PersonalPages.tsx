@@ -26,6 +26,75 @@ import { aiHandover } from "./connections.js";
 import dshBadge from "./dsh-badge.png";
 import { type Locale, providerDisplayName, useT, versionText } from "./i18n.js";
 
+function VersionList(props: {
+  versions: SettingsData["versions"];
+  locale: Locale;
+  onRestore: (oid: string) => void;
+}) {
+  const t = useT();
+  const rowHeight = 108;
+  const viewport = useRef<HTMLDivElement>(null);
+  const [start, setStart] = useState(0);
+  const [height, setHeight] = useState(540);
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setHeight(element.clientHeight));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const count = Math.ceil(height / rowHeight) + 2;
+  const first = Math.min(start, Math.max(0, props.versions.length - count));
+  return (
+    <div
+      ref={viewport}
+      role="region"
+      aria-label={t("版本历史", "Version history")}
+      tabIndex={0}
+      style={{ maxHeight: "min(60vh, 540px)", overflowY: "auto" }}
+      onScroll={(event) => setStart(Math.max(0, Math.floor(event.currentTarget.scrollTop / rowHeight) - 1))}
+    >
+      <div
+        style={{
+          paddingTop: first * rowHeight,
+          paddingBottom: Math.max(0, props.versions.length - first - count) * rowHeight,
+        }}
+      >
+        {props.versions.slice(first, first + count).map((version) => {
+          const title = versionText(version.message, props.locale);
+          return (
+            <div
+              className={css.card}
+              key={version.oid}
+              style={{
+                height: rowHeight,
+                boxSizing: "border-box",
+                padding: "10px 18px",
+                display: "grid",
+                alignContent: "center",
+                gap: 4,
+              }}
+            >
+              <b title={title} style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {title}
+              </b>
+              <time className={css.small}>{version.time}</time>
+              <button
+                type="button"
+                className={css.link}
+                style={{ justifySelf: "start" }}
+                onClick={() => props.onRestore(version.oid)}
+              >
+                {t("恢复这个版本", "Restore this version")}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export interface PersonalServices
   extends CalendarPushServices,
     FileImportServices,
@@ -653,15 +722,7 @@ export function PersonalPages(
                 {history && (
                   <section className={css.sec}>
                     <h2 className={css.eyebrow}>{t("版本历史", "Version history")}</h2>
-                    {data.versions.map((version) => (
-                      <div className={`${css.card} ${css.sum}`} key={version.oid}>
-                        <b>{versionText(version.message, props.locale)}</b>
-                        <time className={css.small}>{version.time}</time>
-                        <button type="button" className={css.link} onClick={() => setRestore(version.oid)}>
-                          {t("恢复这个版本", "Restore this version")}
-                        </button>
-                      </div>
-                    ))}
+                    <VersionList versions={data.versions} locale={props.locale} onRestore={setRestore} />
                   </section>
                 )}
                 {restore && (
@@ -676,15 +737,22 @@ export function PersonalPages(
                           async () => {
                             await props.restoreVersion(restore);
                             setRestore(null);
-                            await props.refreshWorkspace();
+                            void props
+                              .refreshWorkspace()
+                              .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                           },
                           t("已恢复版本", "Version restored"),
                         )
                       }
                     >
-                      {t("确认恢复", "Restore")}
+                      {busy ? t("正在恢复…", "Restoring…") : t("确认恢复", "Restore")}
                     </button>
-                    <button type="button" className={css.link} onClick={() => setRestore(null)}>
+                    <button
+                      type="button"
+                      className={css.link}
+                      disabled={busy}
+                      onClick={() => setRestore(null)}
+                    >
                       {t("取消", "Cancel")}
                     </button>
                   </section>

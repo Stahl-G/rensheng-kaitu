@@ -1017,9 +1017,12 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             return withoutSnapshotTimer(async () => {
               workspaceGeneration++;
               await calendarQueue;
-              await finishAskWrites();
-              await phones.stop();
+              await options.ask?.prepareRelocation();
               try {
+                await versionQueue;
+                // restore takes a full safety snapshot. Flush separately only for named writes.
+                if (messages.length) await saveExternal();
+                await phones.stop();
                 await pauseWatching();
                 return await restore(ws, field(data, "version"));
               } finally {
