@@ -170,8 +170,8 @@ export function StorageChoice({
             <option value="">{t("选择文件夹…", "Choose folder…")}</option>
             {otherFolders.map((folder) => (
               <option key={folder} value={folder}>
-                  {folder}
-                </option>
+                {folder}
+              </option>
             ))}
           </select>
         </label>
