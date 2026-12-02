@@ -8,7 +8,7 @@
 
 1. 新建两个私有整页数据库「开图资料库」和「开图收件箱」，各保留默认标题列。在各库的管理数据源菜单复制原始数据源 ID。
 2. 给资料库单独添加有读取和插入权限的内部连接，给收件箱单独添加只读的内部连接。小豆用自己的连接器读取资料库、在收件箱新建页面。父页面授权会继承给子页面。如果小豆只支持整空间授权，使用仅含测试资料的独立空间。[Notion 权限](https://developers.notion.com/reference/capabilities)
-3. 只在运行命令的终端配置相应环境变量。发布使用 `KAITU_NOTION_LIBRARY` 和 `KAITU_NOTION_LIBRARY_TOKEN`，收取使用 `KAITU_NOTION_INBOX` 和 `KAITU_NOTION_INBOX_TOKEN`。预览只需资料库 ID。两库必须不同，密钥留在本机，结束后关闭终端。
+3. 在终端配置资料库 ID `KAITU_NOTION_LIBRARY` 和收件箱 ID `KAITU_NOTION_INBOX`，开图在每次联网前核对两库不同。离线预览只需资料库 ID。发布另需 `KAITU_NOTION_LIBRARY_TOKEN`，收取另需 `KAITU_NOTION_INBOX_TOKEN`，只在相应进程提供该枚密钥，结束后关闭终端。
 
 ## 发布与收回
 

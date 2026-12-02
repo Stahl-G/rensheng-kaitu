@@ -278,16 +278,13 @@ export async function notionRelay(args: string[], env = process.env) {
   const [command, root, slug, code] = args;
   const arity = { preview: 3, publish: 4, pull: 2 }[command ?? ""];
   if (!root || arity !== args.length) throw new Error(use);
-  if (
-    env.KAITU_NOTION_LIBRARY &&
-    env.KAITU_NOTION_INBOX &&
-    id(env.KAITU_NOTION_LIBRARY) === id(env.KAITU_NOTION_INBOX)
-  )
-    throw new Error("资料库和收件箱必须是两个不同的数据源");
+  const library = id(env.KAITU_NOTION_LIBRARY);
+  const inbox = command === "preview" && !env.KAITU_NOTION_INBOX ? undefined : id(env.KAITU_NOTION_INBOX);
+  if (library === inbox) throw new Error("资料库和收件箱必须是两个不同的数据源");
   const ws = new Workspace(root, { maintain: false });
   if (!ws.exists(".kaitu/config.json")) throw new Error("请指定已初始化的开图工作区");
-  if (command === "pull") return pull(ws, id(env.KAITU_NOTION_INBOX), api(env.KAITU_NOTION_INBOX_TOKEN));
-  const shot = preview(ws, slug ?? "", id(env.KAITU_NOTION_LIBRARY));
+  if (command === "pull" && inbox) return pull(ws, inbox, api(env.KAITU_NOTION_INBOX_TOKEN));
+  const shot = preview(ws, slug ?? "", library);
   for (const token of [env.KAITU_NOTION_LIBRARY_TOKEN, env.KAITU_NOTION_INBOX_TOKEN])
     if (token && shot.lines.some((line) => line.includes(token))) throw new Error("快照含有凭证");
   if (command === "preview") return shot;

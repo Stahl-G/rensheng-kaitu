@@ -45,7 +45,6 @@ it("预览绑定内容与资料库，响应丢失后的重跑只验证同一页�
       { title: "检查样稿", status: "done", result: "合成蓝签七号", completed: time },
     ],
   };
-  ws.writeText(source, stringifyFrontmatter(status, "其他正文不共享"));
   ws.writeText("projects/other/STATUS.md", stringifyFrontmatter({ ...status, title: "未选择" }, ""));
   const offline = { KAITU_NOTION_LIBRARY: library };
   ws.writeText(source, stringifyFrontmatter({ ...status, title: "合成 AKIA0000000000000000" }));
@@ -78,6 +77,12 @@ it("预览绑定内容与资料库，响应丢失后的重跑只验证同一页�
     throw new Error("意外的目标");
   });
   vi.stubGlobal("fetch", fetcher);
+  for (const inboxId of [undefined, library]) {
+    await expect(notionRelay(publish, { ...env, KAITU_NOTION_INBOX: inboxId })).rejects.toThrow();
+    await expect(
+      notionRelay(["pull", ws.root], { ...env, KAITU_NOTION_LIBRARY: inboxId, KAITU_NOTION_INBOX: library }),
+    ).rejects.toThrow();
+  }
   await expect(notionRelay(publish, { ...env, KAITU_NOTION_LIBRARY: randomUUID() })).rejects.toThrow();
   ws.writeText(source, stringifyFrontmatter({ ...status, stage: "done" }));
   await expect(notionRelay(publish, env)).rejects.toThrow();
@@ -119,6 +124,7 @@ it("限定收件箱，跨分页和限流拉取；经过正式导入与归档仍�
   });
   const pull = () =>
     notionRelay(["pull", ws.root], {
+      KAITU_NOTION_LIBRARY: library,
       KAITU_NOTION_INBOX: inbox,
       KAITU_NOTION_INBOX_TOKEN: env.KAITU_NOTION_INBOX_TOKEN,
     });
