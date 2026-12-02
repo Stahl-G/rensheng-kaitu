@@ -5,15 +5,12 @@ on:
 permissions:
   contents: read
 jobs:
-  target:
-    strategy:
-      fail-fast: false
-      matrix:
-        first: [1, 5]
+  diagnostic:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 3
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -22,16 +19,131 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @kaitu/cartographer build
-      - name: Four independent target file runs
+      - name: Compare warm and cold reads on synthetic records
         shell: pwsh
         run: |
-          $failed = $false
-          foreach ($round in ${{ matrix.first }}..(${{ matrix.first }} + 3)) {
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            pnpm exec vitest run packages/core/test/corrupt-reading.test.ts --maxWorkers=1 --no-file-parallelism --reporter=verbose
-            $code = $LASTEXITCODE
-            $timer.Stop()
-            Write-Output "W2_ROUND=$round MS=$($timer.ElapsedMilliseconds) EXIT=$code"
-            if ($code -ne 0) { $failed = $true }
-          }
-          if ($failed) { exit 1 }
+          $file = 'packages/core/test/corrupt-reading.test.ts'
+          $probe = Join-Path $env:RUNNER_TEMP 'w2-probe.mjs'
+          @'
+          import { readFileSync, writeFileSync } from "node:fs";
+          
+          const path = "packages/core/test/corrupt-reading.test.ts";
+          const target = process.argv[2];
+          if (!target) throw new Error("Pass an output path for the instrumented test");
+          const original = readFileSync(path, "utf8");
+          const marker = "    ws.writeText(metric.file, before.get(metric.file) as string);";
+          if (original.split(marker).length !== 2) throw new Error("Unexpected W2 test source");
+          const imports = `import { execFileSync as probeExec } from "node:child_process";
+          import { mkdtempSync as probeTemp, readFileSync as probeRead, statSync as probeStat } from "node:fs";
+          import { tmpdir as probeTmpdir } from "node:os";
+          import { dirname as probeDirname, basename as probeBasename, join as probeJoin } from "node:path";
+          import { Workspace as ProbeWorkspace } from "../src/workspace.js";
+          `;
+          const probe = `
+              // Instrument only the controlled synthetic fixtures for this diagnostic run.
+              const probeCases = [
+                ["project", metric.file, (view: ProbeWorkspace) => readProjectPage(view, good.slug)],
+                ["health", workout.file, (view: ProbeWorkspace) => readHealthPage(view)],
+                ["finance", account.file, (view: ProbeWorkspace) => financeOverview(view)],
+                ["map", experience.file, (view: ProbeWorkspace) => lifeMap(view)],
+              ] as const;
+              for (const [, file] of probeCases) utimesSync(ws.resolve(file), new Date(0), new Date(0));
+              for (const [name, file, load] of probeCases) {
+                const warm = new ProbeWorkspace(ws.root, { maintain: false });
+                const warmRead = warm.readText.bind(warm);
+                const markerError = Object.assign(new Error("probe EACCES"), { code: "EACCES" });
+                let deny = false;
+                let warmCalls = 0;
+                const warmSpy = vi.spyOn(warm, "readText").mockImplementation((rel) => {
+                  if (rel === file) {
+                    warmCalls++;
+                    if (deny) throw markerError;
+                  }
+                  return warmRead(rel);
+                });
+                load(warm);
+                const initialCalls = warmCalls;
+                deny = true;
+                let warmResult = "returned";
+                try { load(warm); } catch (error) {
+                  if (error !== markerError) throw error;
+                  warmResult = "EACCES";
+                }
+                warmSpy.mockRestore();
+                const cold = new ProbeWorkspace(ws.root, { maintain: false });
+                const coldRead = cold.readText.bind(cold);
+                let coldCalls = 0;
+                const coldSpy = vi.spyOn(cold, "readText").mockImplementation((rel) => {
+                  if (rel === file) {
+                    coldCalls++;
+                    throw markerError;
+                  }
+                  return coldRead(rel);
+                });
+                let coldError: unknown;
+                try { load(cold); } catch (error) { coldError = error; }
+                coldSpy.mockRestore();
+                console.log("W2_PROBE " + JSON.stringify({ name, initialCalls, warmDeniedCalls: warmCalls - initialCalls, warmResult, coldCalls, coldExactError: coldError === markerError }));
+                expect(initialCalls, name).toBeGreaterThan(0);
+                expect(coldCalls, name).toBeGreaterThan(0);
+                expect(coldError, name).toBe(markerError);
+              }
+              if (process.platform === "win32" && process.env.W2_PROBE_NATIVE === "1") {
+                const file = ws.resolve(metric.file);
+                const parent = probeDirname(file);
+                const leaf = probeBasename(file);
+                const temp = probeTemp(probeJoin(probeTmpdir(), "w2-acl-"));
+                const saved = probeJoin(temp, "dacl.txt");
+                const sid = probeExec("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }).match(/S-1-(?:[0-9]+-)+[0-9]+/i)?.[0];
+                if (!sid) throw new Error("Could not identify the CI runner SID");
+                const acl = (args: string[]) => probeExec("icacls.exe", args, { cwd: parent, encoding: "utf8" });
+                const warm = new ProbeWorkspace(ws.root, { maintain: false });
+                readProjectPage(warm, good.slug);
+                const beforeStat = probeStat(file);
+                let didSave = false;
+                try {
+                  acl([leaf, "/save", saved]);
+                  didSave = true;
+                  acl([leaf, "/deny", "*" + sid + ":(RD)"]);
+                  const errorCode = (read: () => unknown) => {
+                    try { read(); return "returned"; }
+                    catch (error) { return (error as NodeJS.ErrnoException).code ?? "unknown"; }
+                  };
+                  const direct = errorCode(() => probeRead(file));
+                  const cachedView = errorCode(() => readProjectPage(warm, good.slug));
+                  const reopenedView = errorCode(() => readProjectPage(new ProbeWorkspace(ws.root, { maintain: false }), good.slug));
+                  let stampAfter: string | null = null;
+                  try {
+                    const st = probeStat(file);
+                    stampAfter = [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":");
+                  } catch {}
+                  const stampBefore = [beforeStat.ino, beforeStat.size, beforeStat.mtimeMs, beforeStat.ctimeMs].join(":");
+                  console.log("W2_NATIVE_ACL " + JSON.stringify({ direct, cachedView, reopenedView, sameStamp: stampBefore === stampAfter }));
+                  expect(["EPERM", "EACCES"]).toContain(direct);
+                  expect(reopenedView).toBe(direct);
+                } finally {
+                  if (didSave) acl([".", "/restore", saved]);
+                  rmSync(temp, { recursive: true, force: true });
+                }
+              }
+              // Exercise the checked-out assertion against an intentionally warm workspace.
+              for (const [, , load] of probeCases) load(ws);
+          `;
+          writeFileSync(target, imports + original.replace(marker, marker + "\n" + probe));
+          '@ | Set-Content -LiteralPath $probe -Encoding utf8
+          git show 4717c5a6b2499c345e96baf46ef89db2a5c6fe77:$file | Set-Content -LiteralPath $file -Encoding utf8
+          if ($LASTEXITCODE) { throw 'Cannot load the original assertion' }
+          node $probe $file
+          if ($LASTEXITCODE) { throw 'Cannot prepare the original assertion' }
+          $old = pnpm exec vitest run $file --maxWorkers=1 --no-file-parallelism --reporter=verbose 2>&1
+          $oldCode = $LASTEXITCODE
+          $old | Write-Output
+          if ($oldCode -ne 1 -or (($old -join "\n") -notmatch 'expected \[Function\] to throw an error')) { throw 'Original assertion did not reproduce the historical failure' }
+          git restore -- $file
+          if ($LASTEXITCODE) { throw 'Cannot restore the fixed assertion' }
+          node $probe $file
+          if ($LASTEXITCODE) { throw 'Cannot prepare fixed assertion' }
+          $env:W2_PROBE_NATIVE = '1'
+          pnpm exec vitest run $file --maxWorkers=1 --no-file-parallelism --reporter=verbose
+          exit $LASTEXITCODE
+          
