@@ -278,7 +278,7 @@ jobs:
               if bn.get_attribute("aria-current")!="page":bn.click()
               pg.get_by_role("heading",name=re.compile("^(Body|身体)$")).first.wait_for()
               pg.evaluate("window.scrollTo(0,0)");painted();pg.screenshot(path=str(out/f"{lang}-{w}.png"))
-            pg.goto(url,wait_until="domcontentloaded");nav("Today").wait_for()
+            pg.goto(url,wait_until="domcontentloaded");pg.get_by_role("navigation",name=re.compile("^(Main navigation|主要导航)$")).wait_for()
             for i in range(10):
              log.write("H3_PROBE_BEGIN "+str(i)+"\n");res=api("health",[]);assert res.ok,res.text();time.sleep(.02);log.write("H3_PROBE_END\n")
             b.close()
@@ -384,6 +384,9 @@ jobs:
            x=sorted(row[k] for row in stage)
            if x:print("STAGE",k,len(x),round(statistics.median(x),2),round(x[math.ceil(.95*len(x))-1],2))
           (out/"stages.json").write_text(json.dumps(stage))
+          for action in ["open","history","record from CLI to visible"]:
+           if sum(item["name"]==action for item in v)!=10:print("INCOMPLETE",action)
+          if len(stage)!=10:print("INCOMPLETE server stages",len(stage))
           H3_SRC
           cat > "$RUNNER_TEMP/zones.mjs" <<'H3_SRC'
           import fs from 'node:fs';
