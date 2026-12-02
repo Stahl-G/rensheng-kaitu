@@ -10,7 +10,7 @@
 预览返回编码、列映射、期间、币种、前 20 行、新增 / 跳过 / 候选重复 / 待核对计数及错误行，不修改业务数据。
 预览传 account 可准确核对无交易 ID 的记录；未选账户时计数供初筛，提交会按最终账户重新计算。
 映射为「字段名 → 列名」，null 忽略列；修改映射后可重新预览，提交时也可覆盖。
-确认后 `commitFinanceImport` / `financeImportCommit` 整批校验并存一个版本；任何错误整批不写。
+确认后 `commitFinanceImport` / `financeImportCommit` 整批校验并写入；有错误时整批保留待修正。工作台在后台保存版本，连续确认的导入可能记在同一版本中。
 原件仅放本机状态目录的 `.kaitu/cache/uploads/`，成功提交或 discard 后删除；失败保留以便修正。
 相同来源交易 ID 优先去重，无 ID 用账户、时间、原币金额、币种、对手方与说明；跨来源疑似重复保留双方并互相关联。
 重复提交不新增记录或版本；金额始终为十进制字符串，计算用 BigInt 定点运算。
@@ -30,7 +30,8 @@
 `financeInvestments` 返回账户最新整批快照、成本、估值与收益；快照简单收益率明确未计时间加权、分红与费用，期间收益率缺完整现金流时为 null。
 `financeAccounts` 仅在有 balance / balance_at 余额锚点时按后续流水计算余额，否则 null；返回交易数、最近导入和同步状态。
 各视图给出统计区间、截止时间和组成指标的记录 ID，折算合计列出未计入项。
-本机 stdio MCP 可读明细；remote 集合的 record_list / read_file 屏蔽 finance 模块（包括工作区内符号链接）。
+默认情况下，本机 stdio MCP 可读财务明细，远程 MCP 的 `record_list` 和 `read_file` 无权读取 finance 模块。
+可在「设置 → 这台电脑上的 AI → Agent 读取财务」分别调整本机 MCP 和远程 MCP 的权限。
 
 Host Remote 服务为 `kaituFinance`：financeOverview、financeCashflow、financeInvestments、financeAccounts、
-financeImportPreview（文件名 + base64）、financeImportCommit、financeImportDiscard。没有界面或外部账户操作。
+financeImportPreview（文件名 + base64）、financeImportCommit、financeImportDiscard。工作台通过这些接口读取和导入本机数据。
