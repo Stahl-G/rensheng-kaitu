@@ -493,7 +493,10 @@ export function OnboardingPage(props: Props) {
                   <b>
                     {aiInfo?.id === "other"
                       ? t("复制提示词，发给你的 AI", "Copy the prompt and send it to your AI")
-                      : t(`复制提示词，发给 ${aiInfo?.name}`, `Copy the prompt and send it to ${aiInfo?.name}`)}
+                      : t(
+                          `复制提示词，发给 ${aiInfo?.name}`,
+                          `Copy the prompt and send it to ${aiInfo?.name}`,
+                        )}
                   </b>
                   <div className={css.prompt}>
                     <pre ref={prompt} tabIndex={-1} aria-label={t("记忆导出提示词", "Memory export prompt")}>
@@ -583,7 +586,9 @@ export function OnboardingPage(props: Props) {
             {t("把数据接进来", "Connect your data")}
           </h1>
           <div className={css.sources}>
-            {!status.sources.length && <p className={v2.small}>{t("没有待连接的数据源", "No sources to connect")}</p>}
+            {!status.sources.length && (
+              <p className={v2.small}>{t("没有待连接的数据源", "No sources to connect")}</p>
+            )}
             {status.sources.map((source) => {
               const item = source;
               return (

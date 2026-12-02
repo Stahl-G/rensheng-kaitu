@@ -4,9 +4,9 @@ import type {
   OnboardingSetupInput,
   OnboardingSetupPreview,
 } from "@kaitu/core";
-import { LocalizedFilePicker } from "./LocalizedFilePicker.js";
 import { useEffect, useRef, useState } from "react";
 import { FolderButton } from "./DshFiles.js";
+import { LocalizedFilePicker } from "./LocalizedFilePicker.js";
 import styles from "./OnboardingSources.module.css";
 import css from "./Prototype.module.css";
 import { detectFileImportSource, normalizeGithubRepo } from "./file-import-source.js";
