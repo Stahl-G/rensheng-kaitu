@@ -39,7 +39,7 @@ export function addPhoto(ws: Workspace, sourcePath: string, options: PhotoOption
 
 export async function addPhotoBytes(ws: Workspace, input: Uint8Array, options: PhotoOptions) {
   if (input.byteLength > MAX_PHOTO_BYTES) throw new KaituError("照片不能超过 25MB", "TOO_LARGE");
-  let bytes = Buffer.from(input);
+  let bytes: Buffer = Buffer.from(input);
   let format = imageFormat(bytes);
   if (format === "heic") {
     if (process.platform !== "darwin") throw new KaituError("请先导出为 JPG", "INVALID_PHOTO");
