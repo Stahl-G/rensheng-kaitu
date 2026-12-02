@@ -4,7 +4,13 @@ import { PlanDetails, type ReadPlanOriginal } from "./PlanReading.js";
 import css from "./Prototype.module.css";
 import styles from "./TodayPage.module.css";
 import { useLocale, useT } from "./i18n.js";
-import { todayNumber, todayProjectDate } from "./next-presentation.js";
+import {
+  englishUnit,
+  todayMetricEnglish,
+  todayNumber,
+  todayProjectDate,
+  todayResultError,
+} from "./next-presentation.js";
 import { planHeadline } from "./plan-reading.js";
 
 import {
@@ -15,12 +21,27 @@ import {
   resultId,
 } from "./result-session.js";
 export { createTodayBoardSession, type TodayBoardSession } from "./result-session.js";
-const metricEnglish: Record<string, { label: string; unit?: string }> = {
-  "metric:workouts": { label: "Workouts", unit: "" },
-  "metric:sleep": { label: "Avg sleep", unit: "h" },
-  "metric:protein": { label: "Avg protein", unit: "g" },
-  "metric:weight": { label: "Weight" },
-};
+
+/** The home projection can fail before the rest of the overview has loaded. */
+export function TodayLoadError({ error, library }: { error: string; library: () => void }) {
+  const t = useT();
+  const locale = useLocale();
+  const messages: Record<string, string> = {
+    首页组件缺失: t("首页组件缺失，请重新打开开图。", "Today is unavailable. Reopen Kaitu."),
+    首页读取失败: t("首页读取失败", "Couldn’t load Today"),
+    首页读取超时: t("首页读取超时", "Loading Today timed out"),
+    首页读取中断: t("首页读取中断", "Loading Today was interrupted"),
+    首页连接中断: t("首页连接中断", "Lost the connection to Today"),
+  };
+  return (
+    <section className={styles.actionCard}>
+      <p role="alert">{messages[error] ?? todayResultError(error, locale)}</p>
+      <button type="button" className={css.btn} onClick={library}>
+        {t("打开资料", "Open Library")}
+      </button>
+    </section>
+  );
+}
 
 export function TodayBoard({
   data,
@@ -87,11 +108,11 @@ export function TodayBoard({
     (!showLatest ? operation.current?.text : undefined) ?? (focus ? (drafts[focus.key] ?? "") : "");
   const results = data.data?.results;
   const today = data.data?.today ?? "";
-  const days = Array.from({ length: 7 }, (_, index) =>
-    today
-      ? new Date(Date.parse(`${today}T12:00:00Z`) - (6 - index) * 86400000).toISOString().slice(0, 10)
-      : "",
-  );
+  const days = today
+    ? Array.from({ length: 7 }, (_, index) =>
+        new Date(Date.parse(`${today}T12:00:00Z`) - (6 - index) * 86400000).toISOString().slice(0, 10),
+      )
+    : [];
   const resultDays = new Set(
     results
       ?.filter((item) => item.by === "user" || (item.file !== "task" && item.by === "unknown"))
@@ -117,7 +138,7 @@ export function TodayBoard({
     if (operation.current) return board.send(resultAction);
     if (!focus?.precondition || !focus.file) return;
     if (/[\r\n\u2028\u2029]/u.test(result) || Array.from(result).length > 2000) {
-      setError(t("请保留草稿，改为一行且不超过2000字", "Keep the draft; use one line up to 2000 characters"));
+      setError(t("结果限一行，最多 2000 字。", "Use one line of up to 2,000 characters."));
       return;
     }
     await board.send(resultAction, {
@@ -158,23 +179,25 @@ export function TodayBoard({
   const reverse = () => board.undo(resultAction);
   return (
     <div className={styles.todayBoard}>
-      <button
-        type="button"
-        className={styles.resultWeek}
-        aria-label={t(
-          `近 7 天有结果的天数：${activityDays ?? "未知"}，打开近期回顾`,
-          `Days with results in the past seven days: ${activityDays ?? "unknown"}. Open review`,
-        )}
-        aria-expanded={review}
-        onClick={() => setReview(!review)}
-      >
-        <span>{t("7 天", "7 days")}</span>
-        {days.map((day) => (
-          <i key={day} title={day} data-result={resultDays.has(day)} data-today={day === today} />
-        ))}
-        <b>{activityDays ?? "—"}</b>
-      </button>
-      {review && (
+      {today && (
+        <button
+          type="button"
+          className={styles.resultWeek}
+          aria-label={t(
+            `近 7 天有结果的天数：${activityDays ?? "未知"}，打开近期回顾`,
+            `Days with results in the past seven days: ${activityDays ?? "unknown"}. Open review`,
+          )}
+          aria-expanded={review}
+          onClick={() => setReview(!review)}
+        >
+          <span>{t("7 天", "7 days")}</span>
+          {days.map((day) => (
+            <i key={day} title={day} data-result={resultDays.has(day)} data-today={day === today} />
+          ))}
+          <b>{activityDays ?? "—"}</b>
+        </button>
+      )}
+      {today && review && (
         <section className={styles.weekReview} aria-label={t("近期回顾", "Recent review")}>
           <div className={styles.sectionHeading}>
             <h2>{t("近 7 天的结果", "Results in the past seven days")}</h2>
@@ -275,7 +298,7 @@ export function TodayBoard({
                             pasted +
                             result.slice(input.selectionEnd ?? result.length);
                           setDrafts((current) => ({ ...current, [focus.key]: value }));
-                          setError(t("请保留草稿，改为一行", "Keep the draft; use one line"));
+                          setError(t("结果限一行。", "Use one line for the result."));
                         }
                       }}
                       aria-label={t("结果", "Result")}
@@ -334,21 +357,17 @@ export function TodayBoard({
             readOriginal={readOriginal}
           />
         </section>
-      ) : (
+      ) : data.error ? null : (
         <section className={styles.actionCard}>
-          <h2>
-            {data.loading
-              ? t("正在读取…", "Loading…")
-              : t("今天想推进什么？", "What would you like to move forward?")}
-          </h2>
+          <h2>{data.loading ? t("正在读取…", "Loading…") : t("暂无下一步", "No next step yet")}</h2>
           <button type="button" className={css.btn} onClick={begin ?? library}>
-            {begin ? t("开始", "Get started") : t("打开资料", "Open Library")}
+            {begin ? t("设定目标", "Set a goal") : t("打开资料", "Open Library")}
           </button>
         </section>
       )}
       {error && (
         <div role="alert" className={css.error}>
-          <p>{error}</p>
+          <p>{todayResultError(error, locale)}</p>
           {operation.current && !pending && (
             <button
               type="button"
@@ -444,7 +463,12 @@ export function TodayBoard({
                 thread.last && <span>{planHeadline(thread.last.text)}</span>
               )}
               {thread.resultCount !== null && (
-                <small>{t(`${thread.resultCount} 条结果`, `${thread.resultCount} results`)}</small>
+                <small>
+                  {t(
+                    `${thread.resultCount} 条结果`,
+                    `${thread.resultCount} ${englishUnit(thread.resultCount, "result")}`,
+                  )}
+                </small>
               )}
             </button>
           ))}
@@ -453,8 +477,16 @@ export function TodayBoard({
       {!!data.data?.traces.length && (
         <section className={styles.traceCards} aria-label={t("最近的痕迹", "Recent traces")}>
           {data.data.traces.slice(0, 3).map((trace) => {
-            const metric = locale === "en" ? metricEnglish[trace.key] : undefined;
-            const unit = metric?.unit ?? trace.unit;
+            const metric =
+              locale === "en" && trace.kind === "metric"
+                ? todayMetricEnglish[trace.key.slice("metric:".length)]
+                : undefined;
+            const unit =
+              trace.kind === "project-metric" && trace.unit === "words"
+                ? t("字", "words")
+                : trace.kind === "project-metric" && trace.unit === "commits"
+                  ? t("次提交", "commits")
+                  : (metric?.unit ?? trace.unit);
             return (
               <article key={trace.key}>
                 <strong>
@@ -469,7 +501,7 @@ export function TodayBoard({
           })}
         </section>
       )}
-      {data.error && <p role="alert">{data.error}</p>}
+      {data.error && <TodayLoadError error={data.error} library={library} />}
     </div>
   );
 }

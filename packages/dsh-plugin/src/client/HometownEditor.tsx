@@ -62,7 +62,7 @@ export function HometownEditor({
           required
           maxLength={100}
           disabled={busy}
-          placeholder={t("输入城市，如成都", "City, e.g. Chengdu")}
+          placeholder={t("城市名", "City name")}
           onChange={(event) => {
             setName(event.target.value);
             setCandidates([]);
@@ -81,14 +81,16 @@ export function HometownEditor({
               disabled={busy}
               onClick={() => void choose(city.geonameid)}
             >
-              {city.zh[0] || city.name} · {city.admin1} · {city.country}
+              {[t(city.zh[0] || city.name, city.name), city.admin1, city.country].filter(Boolean).join(" · ")}
             </button>
           ))}
         </div>
       )}
       {error && (
         <p id={errorId} role="alert" className={css.formError}>
-          {error}
+          {error === "请选择一个城市" || error === "请选择匹配的城市"
+            ? t(error, "Choose a matching city.")
+            : error}
         </p>
       )}
       <div className={css.actions}>

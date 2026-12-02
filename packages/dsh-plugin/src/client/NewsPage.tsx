@@ -1,5 +1,5 @@
 import { directionText } from "@kaitu/core/direction-copy";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { NewsAction, NewsData, NewsFeedback, NewsItem, NewsVia } from "../types.js";
 import { NewsExtra, TrendDetails } from "./NewsContent.js";
 import css from "./NewsPage.module.css";
@@ -61,17 +61,18 @@ function Source({ item }: { item: NewsItem }) {
 export function NewsPage(props: NewsPageProps) {
   const t = useT();
   const locale = useLocale();
+  const sentences = useMemo(() => new Intl.Segmenter(locale, { granularity: "sentence" }), [locale]);
   const [data, setData] = useState<NewsData | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<"load" | "feedback" | "suggestion" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rules, setRules] = useState(false);
   const [added, setAdded] = useState<string[]>([]);
   const refresh = useCallback(async () => {
     try {
       setData(await props.loadNews());
-      setError("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(null);
+    } catch {
+      setError("load");
     }
   }, [props.loadNews]);
   useEffect(() => {
@@ -81,12 +82,12 @@ export function NewsPage(props: NewsPageProps) {
 
   const feedback = async (id: string, value: NewsFeedback | null) => {
     setBusy(id);
-    setError("");
+    setError(null);
     try {
       const next = await props.feedbackNews(id, value);
       setData((current) => (current ? { ...current, feedback: next } : current));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError("feedback");
     } finally {
       setBusy(null);
     }
@@ -94,12 +95,12 @@ export function NewsPage(props: NewsPageProps) {
 
   const tryItem = async (id: string) => {
     setBusy(id);
-    setError("");
+    setError(null);
     try {
       await props.tryNews(id);
       setAdded((list) => [...list, id]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError("suggestion");
     } finally {
       setBusy(null);
     }
@@ -108,7 +109,7 @@ export function NewsPage(props: NewsPageProps) {
   const pickedCard = (item: NewsItem) => {
     const vote = data?.feedback[item.id];
     const related = directionText(item.relevance?.reason || item.relevance?.ref, 180);
-    const summary = item.summary?.split(/(?<=[。！？!?])\s*/)[0]?.trim();
+    const summary = item.summary && sentences.segment(item.summary.trim()).containing(0)?.segment.trim();
     return (
       <article key={item.id} className={css.card}>
         <div className={css.body}>
@@ -117,17 +118,10 @@ export function NewsPage(props: NewsPageProps) {
               {item.title}
             </a>
           </h3>
-          {summary && (
-            <p className={css.reason}>{summary.length > 180 ? `${summary.slice(0, 179)}…` : summary}</p>
-          )}
+          {summary && <p className={css.reason}>{summary}</p>}
           <Source item={item} />
           <div className={css.cardFooter}>
-            {related && (
-              <span className={css.meta}>
-                {t("和你有关：", "Relevant to you: ")}
-                {related}
-              </span>
-            )}
+            {related && <span className={css.meta}>{related}</span>}
             <span className={css.actions}>
               {props.onLearn && (
                 <button type="button" className={css.button} onClick={() => props.onLearn?.(item)}>
@@ -218,30 +212,20 @@ export function NewsPage(props: NewsPageProps) {
   const keywords = data?.keywords ?? [];
   const todayCount = todayItems.length + (data?.trends.length ?? 0);
   const hasNews = todayCount > 0 || earlierItems.length > 0;
-  const subtitle = !data
-    ? ""
-    : hasNews
+  const subtitle =
+    data &&
+    (hasNews
       ? [
           new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", timeZone: "UTC" }).format(
             new Date(`${data.date}T12:00:00Z`),
           ),
-          todayCount ? t(`今日 ${todayCount} 条`, `${todayCount} today`) : "",
-          earlierItems.length
-            ? t(
-                `更早 ${earlierItems.length} 条${props.showEarlierDetails ? "" : "已收起"}`,
-                `${earlierItems.length} earlier${props.showEarlierDetails ? "" : ", collapsed"}`,
-              )
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : keywords.length
-        ? t("还没有收到资讯", "No news yet")
-        : "";
+          t(`今日 ${todayCount} 条`, `${todayCount} today`),
+        ].join(" · ")
+      : t("暂无资讯", "No news yet"));
   const interests = (
-    <section className={css.sideCard} aria-label={t("你关注的", "Your interests")}>
+    <section className={css.sideCard} aria-label={t("关注话题", "Interests")}>
       <div className={css.heading}>
-        <h2>{t("你关注的", "Your interests")}</h2>
+        <h2>{t("关注话题", "Interests")}</h2>
         <button
           type="button"
           className={css.link}
@@ -251,14 +235,24 @@ export function NewsPage(props: NewsPageProps) {
           {rules ? t("收起", "Close") : keywords.length ? t("编辑", "Edit") : t("添加", "Add")}
         </button>
       </div>
-      {keywords.length > 0 && (
-        <div className={css.tags}>
-          {keywords.map((word) => (
-            <span key={word} className={css.tag}>
-              {word}
-            </span>
-          ))}
-        </div>
+      {rules && data ? (
+        <NewsRules
+          keywords={keywords}
+          save={props.saveNewsKeywords}
+          suggest={props.suggestNewsKeywords}
+          onPrompt={props.onPrompt}
+          onSaved={(keywords) => setData((current) => (current ? { ...current, keywords } : current))}
+        />
+      ) : (
+        keywords.length > 0 && (
+          <div className={css.tags}>
+            {keywords.map((word) => (
+              <span key={word} className={css.tag}>
+                {word}
+              </span>
+            ))}
+          </div>
+        )
       )}
     </section>
   );
@@ -274,45 +268,29 @@ export function NewsPage(props: NewsPageProps) {
           {subtitle && <p className={css.subtitle}>{subtitle}</p>}
         </div>
       </header>
-      {rules && data && (
-        <NewsRules
-          keywords={data.keywords ?? []}
-          save={props.saveNewsKeywords}
-          suggest={props.suggestNewsKeywords}
-          onPrompt={props.onPrompt}
-          onSaved={(keywords) => setData((current) => (current ? { ...current, keywords } : current))}
-          onClose={() => setRules(false)}
-        />
-      )}
       {error && (
         <p className={css.notice} role="alert">
-          {error}
-          <button type="button" className={css.link} onClick={() => void refresh()}>
-            {t("重新读取", "Reload")}
-          </button>
+          {error === "load" && (
+            <>
+              {t("资讯读取失败。", "Couldn’t load news.")}
+              <button type="button" className={css.link} onClick={() => void refresh()}>
+                {t("重新读取", "Reload")}
+              </button>
+            </>
+          )}
+          {error === "feedback" && t("反馈未保存，请重试。", "Couldn’t save your feedback. Try again.")}
+          {error === "suggestion" &&
+            t("未能加入 AI 建议，请重试。", "Couldn’t add the AI suggestion. Try again.")}
         </p>
       )}
       <ReadWarnings warnings={data?.warnings} />
       {added.length > 0 && (
-        <output className={css.saved}>
-          {t("已加入 AI 建议，去今天页采纳", "Added as an AI suggestion. Adopt it in Today.")}
-        </output>
+        <output className={css.saved}>{t("已加入今天的 AI 建议", "Added to AI suggestions in Today")}</output>
       )}
       {!data ? (
-        <p className={css.empty}>{t("正在整理资讯…", "Loading news…")}</p>
+        !error && <p className={css.empty}>{t("正在读取资讯…", "Loading news…")}</p>
       ) : !hasNews ? (
-        keywords.length ? (
-          interests
-        ) : (
-          !rules && (
-            <section className={`${css.sideCard} ${css.start}`}>
-              <h2>{t("从你关心的话题开始", "Start with what interests you")}</h2>
-              <button type="button" className={css.button} onClick={() => setRules(true)}>
-                {t("添加关注话题", "Add an interest")}
-              </button>
-            </section>
-          )
-        )
+        interests
       ) : (
         <div className={css.columns}>
           <div className={css.main}>
@@ -330,9 +308,6 @@ export function NewsPage(props: NewsPageProps) {
               <section aria-label={t("讨论与热门", "Discussions and trends")}>
                 <div className={css.heading}>
                   <h2>{t("讨论与热门", "Discussions and trends")}</h2>
-                  <span className={css.meta}>
-                    {t("原帖与讨论点开再看", "Open an item to see posts and discussions")}
-                  </span>
                 </div>
                 <div className={css.trends}>
                   {data.trends.map((trend) => (
@@ -363,34 +338,23 @@ export function NewsPage(props: NewsPageProps) {
           <aside className={css.aside}>
             {interests}
             {sources.length > 0 && (
-              <section className={css.sideCard} aria-label={t("新闻从哪来", "News sources")}>
-                <div className={css.heading}>
-                  <h2>{t("新闻从哪来", "News sources")}</h2>
-                </div>
-                <p className={css.meta}>
-                  {t(
-                    `来自${sources.map(([via]) => (via === "user" ? "你保存的内容" : viaNames[via])).join("、")}`,
-                    `From ${sources.map(([via]) => (via === "user" ? "your saved items" : viaNames[via])).join(", ")}`,
+              <details className={css.sideCard} open={props.showEarlierDetails || undefined}>
+                <summary className={css.link}>{t("资讯来源", "News sources")}</summary>
+                <dl className={css.sources}>
+                  {data.feedCount !== null && (
+                    <div>
+                      <dt>{t("订阅源", "Subscriptions")}</dt>
+                      <dd>{t(`${data.feedCount} 个`, String(data.feedCount))}</dd>
+                    </div>
                   )}
-                </p>
-                <details open={props.showEarlierDetails || undefined}>
-                  <summary className={css.link}>{t("来源统计", "Source counts")}</summary>
-                  <dl className={css.sources}>
-                    {data.feedCount !== null && (
-                      <div>
-                        <dt>{t("订阅源", "Subscriptions")}</dt>
-                        <dd>{t(`${data.feedCount} 个`, String(data.feedCount))}</dd>
-                      </div>
-                    )}
-                    {sources.map(([via, count]) => (
-                      <div key={via}>
-                        <dt>{via === "user" ? t("你", "You") : viaNames[via]}</dt>
-                        <dd>{t(`${count} 条`, String(count))}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </details>
-              </section>
+                  {sources.map(([via, count]) => (
+                    <div key={via}>
+                      <dt>{via === "user" ? t("你保存的内容", "Your saved items") : viaNames[via]}</dt>
+                      <dd>{t(`${count} 条`, String(count))}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
             )}
           </aside>
         </div>

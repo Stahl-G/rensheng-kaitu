@@ -604,12 +604,6 @@
   font-size: 16px;
   margin: 0;
 }
-.homeBadge {
-  display: inline-block;
-  color: var(--kt-map-ink);
-  font-weight: 600;
-  font-size: 12px;
-}
 .timeline {
   min-width: 0;
 }
@@ -760,11 +754,6 @@
   border-radius: 10px;
   text-shadow: none;
 }
-.stateCaption h1 {
-  font-size: 24px;
-  font-weight: 500;
-  margin: 0 0 8px;
-}
 .stateCaption p {
   margin: 4px 0;
   font-size: 12px;
@@ -809,15 +798,30 @@
   background: var(--kt-primary);
   color: var(--kt-on-primary);
 }
-.routeKey {
-  position: absolute;
-  left: 14px;
-  bottom: 12px;
-  color: var(--ink);
-  background: var(--surface);
-  padding: 4px 7px;
-  border-radius: 5px;
-  font-size: 11px;
+.routeLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.routeLegend:empty {
+  display: none;
+}
+.routeLegend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.routeLegend li::before {
+  content: "";
+  width: 20px;
+  border-top: 2px dashed currentColor;
+}
+.routeLegend .suggestedRoute::before {
+  border-top-style: dotted;
 }
 .meMarker {
   width: 0;
@@ -998,6 +1002,7 @@
   font-variant-numeric: tabular-nums;
 }
 .timeline {
+  container: footprint-timeline / inline-size;
   margin-bottom: 20px;
   padding: 18px 10px 8px;
   border: 1px solid var(--kt-control);
@@ -1010,17 +1015,29 @@
 }
 .timelineCards {
   gap: 0;
-  padding: 0 4px 10px;
+  padding: 0 0 10px;
 }
 .chapter {
   position: relative;
-  flex: 1 0 118px;
-  max-width: 180px;
+  box-sizing: border-box;
+  flex: 0 0 25%;
+  min-width: 0;
+  max-width: none;
   padding: 28px 8px 8px;
   text-align: center;
   border: 0;
   border-radius: 8px;
   background: transparent;
+}
+@container footprint-timeline (max-width: 460px) {
+  .chapter {
+    flex-basis: calc(100% / 3);
+  }
+}
+@container footprint-timeline (max-width: 330px) {
+  .chapter {
+    flex-basis: 50%;
+  }
 }
 .chapter::before {
   content: "";
@@ -1110,9 +1127,6 @@
 .stateCaption {
   max-width: calc(100% - 130px);
   background: color-mix(in srgb, var(--kt-card) 92%, transparent);
-}
-.stateCaption h1 {
-  font-size: 21px;
 }
 @container (max-width: 1050px) {
   .layout {
