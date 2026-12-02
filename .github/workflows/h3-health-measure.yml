@@ -284,6 +284,10 @@ jobs:
             ck("zone wake "+zone,r["start"],datetime.fromisoformat(r["end"]).astimezone(ZoneInfo(zone)).date().isoformat(),q["date"])
             ck("zone DST minutes "+zone,r["start"],(datetime.fromisoformat(r["end"])-datetime.fromisoformat(r["start"])).total_seconds()/60,q["durationMin"])
           (out/"comparisons.json").write_text(json.dumps(audit,ensure_ascii=False))
+          txt=(out/"meals-en.txt").read_text()
+          print("MEAL_VISIBLE", "H3 Oats" in txt, "45 kcal" in txt, "AI estimate" in txt)
+          cloud=[e["recorder"] for s in view["training"]["recent"] for e in s["exercises"] if e["name"]=="H3 Cloud Walk"]
+          print("CLOUD_ATTRIBUTION",cloud)
           print("ZONE_RESULTS",sum(x["match"] for x in audit if x["topic"].startswith("zone")),sum(x["topic"].startswith("zone") for x in audit))
           H3_SRC
           cat > "$RUNNER_TEMP/instrument.py" <<'H3_SRC'
@@ -341,6 +345,11 @@ jobs:
           echo "HOME=$RUNNER_TEMP/h3-home" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Install Chinese screenshot font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fc-match 'sans-serif:lang=zh-cn'
       - run: python -m venv "$RUNNER_TEMP/pw" && "$RUNNER_TEMP/pw/bin/pip" install -q playwright
       - name: Packaged UI on A1 seed
         shell: bash
