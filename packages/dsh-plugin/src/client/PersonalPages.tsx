@@ -33,7 +33,7 @@ function VersionList(props: {
 }) {
   const t = useT();
   const rowHeight = 108;
-  const viewport = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLElement>(null);
   const [start, setStart] = useState(0);
   const [height, setHeight] = useState(540);
   useEffect(() => {
@@ -46,11 +46,9 @@ function VersionList(props: {
   const count = Math.ceil(height / rowHeight) + 2;
   const first = Math.min(start, Math.max(0, props.versions.length - count));
   return (
-    <div
+    <section
       ref={viewport}
-      role="region"
       aria-label={t("版本历史", "Version history")}
-      tabIndex={0}
       style={{ maxHeight: "min(60vh, 540px)", overflowY: "auto" }}
       onScroll={(event) => setStart(Math.max(0, Math.floor(event.currentTarget.scrollTop / rowHeight) - 1))}
     >
@@ -91,7 +89,7 @@ function VersionList(props: {
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }
 
