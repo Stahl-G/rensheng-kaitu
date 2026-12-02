@@ -213,8 +213,13 @@ function need(arg: string | undefined, name: string): string {
   return arg;
 }
 
+function printJson(data: unknown): void {
+  console.log(JSON.stringify(data, null, 2));
+}
+
 function out(values: Values, data: unknown, text: string): void {
-  console.log(values["json-out"] ? JSON.stringify(data, null, 2) : text);
+  if (values["json-out"]) printJson(data);
+  else console.log(text);
 }
 
 function workspace(values: Values, maintain = true, deferOverview = false): Workspace {
@@ -271,7 +276,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       if (result && typeof result === "object") {
         const { ghLogin: _login, ...safe } = result as Record<string, unknown>;
         if (typeof safe.error === "string" && safe.error) throw new KaituError(safe.error, "BACKUP_SYNC");
-        console.log(JSON.stringify(safe, null, 2));
+        printJson(safe);
       }
       return 0;
     }
@@ -304,16 +309,16 @@ export async function run(cmd: string | undefined, args: string[], values: Value
                 ? await saveLearningCheckin(ws, input())
                 : null;
       if (!result) throw new KaituError("使用 learning list / read / start / save", "BAD_ARGS");
-      console.log(JSON.stringify(result, null, 2));
+      printJson(result);
       return 0;
     }
     case "investments": {
       const rows = listInvestments(workspace(values));
-      console.log(
-        values.json !== undefined || values["json-out"]
-          ? JSON.stringify(rows, null, 2)
-          : rows.map((r) => `${r.ref} · ${r.title} · ${r.domain} / ${r.form} / ${r.status}`).join("\n"),
-      );
+      if (values.json !== undefined || values["json-out"]) printJson(rows);
+      else
+        console.log(
+          rows.map((r) => `${r.ref} · ${r.title} · ${r.domain} / ${r.form} / ${r.status}`).join("\n"),
+        );
       return 0;
     }
     case "project": {
@@ -377,7 +382,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
           "使用 project new / list / show / log / memory / architecture / link / github / github-token / sync / set",
           "BAD_ARGS",
         );
-      out(values, result, JSON.stringify(result, null, 2));
+      printJson(result);
       return 0;
     }
     case "sync":
@@ -418,7 +423,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
         workspace(values),
         name === undefined ? { kind: "computer" } : { kind: "agent", name, spec: 1 },
       );
-      out(values, result, JSON.stringify(result, null, 2));
+      printJson(result);
       return 0;
     }
     case "feishu": {
@@ -495,6 +500,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       const tools = values.tools ?? (values.http ? "remote" : "all");
       if (tools !== "remote" && tools !== "all")
         throw new KaituError("--tools 只能是 remote 或 all", "BAD_ARGS");
+      let close: () => Promise<void>;
       if (values.http) {
         const { startMcpHttp } = await import("./mcp/http.js");
         const http = await startMcpHttp(ws, {
@@ -502,28 +508,22 @@ export async function run(cmd: string | undefined, args: string[], values: Value
           tools,
         });
         console.error(`开图 MCP：${http.url}（${tools}）\n用 kaitu mcp token 查看 token。`);
-        const stop = () => {
-          void http.close().then(
-            () => process.exit(0),
-            () => process.exit(1),
-          );
-        };
-        process.once("SIGINT", stop);
-        process.once("SIGTERM", stop);
+        close = () => http.close();
       } else {
         const { createMcpServer } = await import("./mcp/server.js");
         const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
         const server = createMcpServer(ws, tools);
         await server.connect(new StdioServerTransport());
-        const stop = () => {
-          void server.close().then(
-            () => process.exit(0),
-            () => process.exit(1),
-          );
-        };
-        process.once("SIGINT", stop);
-        process.once("SIGTERM", stop);
+        close = () => server.close();
       }
+      const stop = () => {
+        void close().then(
+          () => process.exit(0),
+          () => process.exit(1),
+        );
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
       return 0;
     }
     case "upgrade": {
@@ -630,7 +630,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
             "BAD_ARGS",
           );
       }
-      console.log(JSON.stringify(result, null, 2));
+      printJson(result);
       return 0;
     }
     case "status": {
