@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { freshWorkspace } from "../../core/test/helpers.js";
 import { AskPage } from "../src/client/AskPage.js";
 import { CommandPalette } from "../src/client/CommandPalette.js";
+import { LibraryPage } from "../src/client/LibraryPage.js";
 import { OverviewPage, type OverviewPageProps } from "../src/client/OverviewPage.js";
 import { LifeHome } from "../src/client/TodayPage.js";
 
@@ -486,6 +487,66 @@ test("contextual Ask keeps Today and the same conversation mounted across close 
     await vi.waitFor(() => expect(app.root.findByType(AskPage).props.workspace).toBe(nextRoot));
     expect(closeStream).toHaveBeenCalledOnce();
     expect(composer().props.value).toBe("");
+  } finally {
+    if (app) await act(async () => app.unmount());
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+test("Library keeps a search typed before the overview and clears it on a workspace switch", async () => {
+  browserGlobals();
+  const ws = await freshWorkspace();
+  const sources = await readHomeSources(ws);
+  const initialOverview = Promise.withResolvers<typeof sources.overview>();
+  const home = { data: readHome(sources), loading: false, error: null };
+  const initialHome = Promise.withResolvers<typeof home>();
+  const searchLibraryNotes = vi.fn(async () => []);
+  const props = {
+    hosted: true,
+    loadPreferences: async () => ({ locale: "zh-CN", followSystem: false }),
+    load: () => initialOverview.promise,
+    loadHome: () => initialHome.promise,
+    loadCalendar: async () => readCalendar(ws),
+    loadMe: async () => ({}),
+    loadOnboarding: async () => ({ showGuide: false }),
+    loadCalendarPush: async () => ({}),
+    loadProjects: async () => [],
+    loadLibrary: async () => ({ inbox: [], sections: [], notes: [] }),
+    searchLibraryNotes,
+  } as unknown as OverviewPageProps;
+  let app!: ReturnType<typeof create>;
+  try {
+    await act(async () => {
+      app = create(createElement(OverviewPage, props));
+    });
+    const nav = app.root.findByProps({ "aria-label": "主要导航" });
+    await act(async () => nav.findAllByType("button")[2]?.props.onClick());
+    const box = () => app.root.findByProps({ "aria-label": "搜索资料" });
+    await act(async () => box().props.onChange({ target: { value: "力量" } }));
+    expect(box().props.value).toBe("力量");
+    expect(app.root.findByType(LibraryPage).props.canSearch).toBe(false);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 32)));
+    expect(searchLibraryNotes).not.toHaveBeenCalled();
+    await act(async () => initialHome.resolve(home));
+    await act(async () => initialOverview.resolve(sources.overview));
+    await vi.waitFor(() => expect(searchLibraryNotes).toHaveBeenCalledWith("力量"));
+    expect(box().props.value).toBe("力量");
+    const nextRoot = `${ws.root}-moved`;
+    await act(async () => {
+      app.update(
+        createElement(OverviewPage, {
+          ...props,
+          load: async () => ({ ...sources.overview, root: nextRoot }),
+          loadHome: async () => ({
+            ...home,
+            data: { ...home.data, portrait: { root: nextRoot, file: null } },
+          }),
+        }),
+      );
+    });
+    await vi.waitFor(() => expect(app.root.findByType(LibraryPage).props.overview?.root).toBe(nextRoot));
+    expect(app.root.findByType(LibraryPage).props.canSearch).toBe(true);
+    expect(box().props.value).toBe("");
   } finally {
     if (app) await act(async () => app.unmount());
     rmSync(ws.root, { recursive: true, force: true });

@@ -97,6 +97,7 @@ export interface LibraryProps extends LearningServices, Pick<MediaServices, "loa
 }
 export function LibraryPage({
   searchLibraryNotes,
+  canSearch = true,
   query,
   onQuery,
   data,
@@ -113,6 +114,7 @@ export function LibraryPage({
   onOpenGoal,
 }: {
   searchLibraryNotes: LibraryProps["searchLibraryNotes"];
+  canSearch?: boolean;
   query: string;
   onQuery: (query: string) => void;
   onFile?: (file: File) => void;
@@ -131,25 +133,31 @@ export function LibraryPage({
   const t = useT();
   const locale = useLocale();
   const term = query.trim();
+  const debounce = useRef({ term: "", readyAt: 0 });
   const [found, setFound] = useState<{ term: string; notes: NoteSearchResult[]; error?: string }>();
   useEffect(() => {
-    if (!term || !data) return;
+    const now = performance.now();
+    if (debounce.current.term !== term) debounce.current = { term, readyAt: now + 16 };
+    if (!canSearch || !term || !data) return;
     let active = true;
-    const frame = requestAnimationFrame(() => {
-      void searchLibraryNotes(term).then(
-        (notes) => {
-          if (active) setFound({ term, notes });
-        },
-        (error) => {
-          if (active) setFound({ term, notes: [], error: String(error) });
-        },
-      );
-    });
+    const timer = setTimeout(
+      () => {
+        void searchLibraryNotes(term).then(
+          (notes) => {
+            if (active) setFound({ term, notes });
+          },
+          (error) => {
+            if (active) setFound({ term, notes: [], error: String(error) });
+          },
+        );
+      },
+      Math.max(0, Math.ceil(debounce.current.readyAt - now)),
+    );
     return () => {
       active = false;
-      cancelAnimationFrame(frame);
+      clearTimeout(timer);
     };
-  }, [term, searchLibraryNotes, data]);
+  }, [term, searchLibraryNotes, data, canSearch]);
   const [draft, setDraft] = useState("");
   const [draftOpen, setDraftOpen] = useState(false);
   const draftButton = useRef<HTMLButtonElement>(null);
@@ -186,8 +194,8 @@ export function LibraryPage({
       {searching && !readError && (
         <section aria-label={t("搜索结果", "Search results")} className={styles.searchResults}>
           <h2>{t("搜索结果", "Search results")}</h2>
-          {!data || !overview ? (
-            <output>{searchingNotes ? searchStatus : t("正在读取资料…", "Loading…")}</output>
+          {!canSearch || !data || !overview ? (
+            <output>{canSearch && searchingNotes ? searchStatus : t("正在读取资料…", "Loading…")}</output>
           ) : (
             <>
               <output className={styles.meta}>
