@@ -2,12 +2,11 @@ name: V2 CLI comparison
 on:
   push:
     branches: [codex/1202b21-v2-cli-write-version]
-    paths: [.github/workflows/v2-cli.yml]
 permissions:
   contents: read
 jobs:
   compare:
-    if: github.event.head_commit.message == 'Measure V2 CLI on Ubuntu'
+    if: github.event.head_commit.message == 'Run branch-only V2 comparison'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
