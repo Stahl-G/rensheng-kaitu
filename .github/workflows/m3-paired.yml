@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 4
+          fetch-depth: 10
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -211,10 +211,10 @@ jobs:
           const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
           async function sample(side,round,width,lang,shot){
            fs.cpSync(dir+'/'+side,'packages/dsh-plugin/dist/standalone',{recursive:true});
-           const prefs=await fetch(url+'/api/product/savePreferences',{method:'POST',headers:{'content-type':'application/json','X-Kaitu':'1'},body:JSON.stringify([{locale:lang,exploreEntries:['footprints']}])});assert.equal(prefs.status,200);
+           const {savePreferences}=await import('file://'+process.cwd()+'/packages/core/dist/locale.js');savePreferences({locale:lang,exploreEntries:['footprints']});
            const browser=await chrome();try{
            const page=await browser.newPage();await page.setViewport({width,height:width===390?844:900});
-           await page.goto(url);await page.waitForSelector('nav[aria-label="Main navigation"] button,nav[aria-label="主要导航"] button');
+           page.on('pageerror',err=>console.log('PAGE ERROR',String(err)));await page.goto(url);await page.waitForSelector('nav[aria-label="Main navigation"] button,nav[aria-label="主要导航"] button');
            await page.tracing.start({path:e+'/'+side+'-'+round+'.json',categories:['blink.user_timing','devtools.timeline'],screenshots:false});
            await page.evaluate(()=>{performance.clearMarks();performance.mark('open');document.querySelector('nav[aria-label="Main navigation"] button:nth-child(2),nav[aria-label="主要导航"] button:nth-child(2)').click()});
            await page.waitForFunction(()=>document.querySelector('[data-me-direction]')&&performance.getEntriesByName('source-frame').some(x=>x.startTime>performance.getEntriesByName('set-end').at(-1)?.startTime));
@@ -239,7 +239,7 @@ jobs:
            let set=m.filter(x=>x[0]==='set-end').at(-1)[1],frame=m.find(x=>x[0]==='source-frame'&&x[1]>=set)[1];
            return {total:frame-ts(start),fetch:delta(start,'parsed'),render:ts('parsed') ? (m.find(x=>x[0]==='page-commit'&&x[1]>=ts('parsed'))?.[1]-ts('parsed')) : delta('page-render','page-commit'),group:delta('group-start','group-end'),style:delta('style-start','style-load'),layers:delta('style-load','layers-ready'),setData:delta('set-start','set-end'),paint:frame-set,feedback:start==='open'?delta(start,'page-commit'):delta(start,'feedback'),maps:cnt('construct'),styles:cnt('style-load'),writes:cnt('set-end')}}
            const result={open:metrics(open,'open'),filter:metrics(filt,'filter'),hashes:[initial,all,filtered].map(x=>Object.fromEntries(Object.entries(x).map(([k,v])=>[k,hash(v)]))),counts:[initial,all,filtered].map(x=>[x.cities.features.length,x.routes.features.length])};console.log(side,round,JSON.stringify(result));return result;
-           }finally{await browser.close()}}
+           }catch(err){for(const p of await browser.pages())console.log('Page state',await p.evaluate(()=>({title:document.title,text:document.body.innerText.slice(0,1100),marks:performance.getEntriesByType('mark').slice(-18).map(x=>x.name)})).catch(()=>null));throw err}finally{await browser.close()}}
           (async()=>{for(let r=1;r<=10;r++){let pair=[];for(const s of ['before','after'])pair.push(await sample(s,r,1280,'en',r===1));fs.appendFileSync(e+'/pairs.jsonl',JSON.stringify(pair)+'\n');assert.deepEqual(pair[0].hashes,pair[1].hashes);assert.equal(pair[1].filter.maps,0);assert.equal(pair[1].filter.styles,0)}
           for(const w of [390,1280])for(const lang of ['zh-CN','en'])if(w!==1280||lang!=='en')for(const s of ['before','after'])await sample(s,'shot-'+w+'-'+lang,w,lang,true)})().catch(e=>{console.error(e);process.exitCode=1});
           M3_EOF
