@@ -7,6 +7,7 @@ import {
   type ProjectStatus,
   Workspace,
   agentRelativePath,
+  containsKey,
   findInboxNote,
   parseFrontmatter,
   projectDirectory,
@@ -17,7 +18,8 @@ import {
 import { z } from "zod";
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const use = "preview <工作区> <项目目录名> | publish <工作区> <项目目录名> <预览码> | pull <工作区>";
+const relayKey = /\b(?:ntn_|secret_|gh[pousr]_|github_pat_|sk-)[\w-]{12,}/i;
+const use = "用法：kaitu --dir <工作区> notion preview <项目> | publish <项目> <预览码> | pull";
 function id(value: unknown): string {
   if (typeof value !== "string" || !/^(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i.test(value))
     throw new Error("需要有效的 Notion ID，请从管理数据源复制 ID");
@@ -58,15 +60,7 @@ function preview(ws: Workspace, slug: string, library: string) {
     `来源：开图 ${source}`,
     `更新日期：${date}`,
   ];
-  if (
-    lines.some(
-      (line) =>
-        line.length > 1900 ||
-        /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ntn_|secret_|gh[pousr]_|github_pat_|sk-)[\w-]{12,}/i.test(
-          line,
-        ),
-    )
-  )
+  if (lines.some((line) => line.length > 1900 || containsKey(line) || relayKey.test(line)))
     throw new Error("快照字段过长或含疑似凭证，请缩小选取的内容");
   const code = hash(JSON.stringify([library, lines]));
   return { library, title: `${data.title} · ${date.slice(0, 10)} · ${code.slice(0, 16)}`, lines, code };
@@ -132,18 +126,17 @@ async function* pages(request: (cursor?: string) => Promise<unknown>) {
 const richText = z
   .array(z.object({ type: z.literal("text"), plain_text: z.string() }))
   .transform((text) => text.map((t) => t.plain_text).join(""));
+const remotePage = z.object({
+  object: z.literal("page"),
+  id: z.string(),
+  in_trash: z.literal(false),
+  parent: z.object({ type: z.literal("data_source_id"), data_source_id: z.string() }),
+  created_time: z.iso.datetime({ offset: true }),
+  last_edited_time: z.string(),
+  properties: z.record(z.string(), z.object({ type: z.string(), title: richText.optional() })),
+});
 function scopedPage(raw: unknown, source: string) {
-  const page = z
-    .object({
-      object: z.literal("page"),
-      id: z.string(),
-      in_trash: z.literal(false),
-      parent: z.object({ type: z.literal("data_source_id"), data_source_id: z.string() }),
-      created_time: z.iso.datetime({ offset: true }),
-      last_edited_time: z.string(),
-      properties: z.record(z.string(), z.object({ type: z.string(), title: richText.optional() })),
-    })
-    .parse(raw);
+  const page = remotePage.parse(raw);
   if (id(page.parent.data_source_id) !== source) throw new Error("页面超出指定数据源");
   const name = Object.values(page.properties).find((p) => p.type === "title")?.title;
   if (name === undefined) throw new Error("页面缺少标题属性");
@@ -159,6 +152,21 @@ function query(call: Api, source: string, title?: string) {
     }),
   );
 }
+const remoteBlock = z.looseObject({
+  object: z.literal("block"),
+  type: z.enum([
+    "paragraph",
+    "heading_1",
+    "heading_2",
+    "heading_3",
+    "bulleted_list_item",
+    "numbered_list_item",
+    "quote",
+  ]),
+  parent: z.object({ type: z.literal("page_id"), page_id: z.string() }),
+  has_children: z.literal(false),
+});
+const blockText = z.object({ rich_text: richText });
 async function content(call: Api, page: string) {
   const lines = [];
   let size = 0;
@@ -170,25 +178,9 @@ async function content(call: Api, page: string) {
       })}`,
     ),
   )) {
-    const block = z
-      .object({
-        object: z.literal("block"),
-        type: z.enum([
-          "paragraph",
-          "heading_1",
-          "heading_2",
-          "heading_3",
-          "bulleted_list_item",
-          "numbered_list_item",
-          "quote",
-        ]),
-        parent: z.object({ type: z.literal("page_id"), page_id: z.string() }),
-        has_children: z.literal(false),
-      })
-      .passthrough()
-      .parse(raw);
+    const block = remoteBlock.parse(raw);
     if (id(block.parent.page_id) !== page) throw new Error("正文超出指定页面");
-    const line = z.object({ rich_text: richText }).parse(block[block.type]).rich_text;
+    const line = blockText.parse(block[block.type]).rich_text;
     size += line.length + 1;
     if (size > 90000) throw new Error("接力正文过长，请拆成多条");
     lines.push(line);
@@ -196,14 +188,12 @@ async function content(call: Api, page: string) {
   return lines;
 }
 async function publish(ws: Workspace, shot: ReturnType<typeof preview>, call: Api) {
-  const matching = [];
+  let page: ReturnType<typeof scopedPage> | undefined;
   for await (const raw of query(call, shot.library, shot.title)) {
-    const page = scopedPage(raw, shot.library);
+    if (page) throw new Error("资料库有同名快照，请人工核对");
+    page = scopedPage(raw, shot.library);
     if (page.name !== shot.title) throw new Error("资料库返回了不同标题");
-    matching.push(page);
   }
-  if (matching.length > 1) throw new Error("资料库有同名快照，请人工核对");
-  let page = matching[0];
   if (!page) {
     const marker = ws.resolve(`.kaitu/notion-relay/${shot.code}.pending`, { internal: true });
     mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
@@ -286,22 +276,18 @@ async function pull(ws: Workspace, inbox: string, call: Api) {
 
 export async function notionRelay(args: string[], env = process.env) {
   const [command, root, slug, code] = args;
+  const arity = { preview: 3, publish: 4, pull: 2 }[command ?? ""];
+  if (!root || arity !== args.length) throw new Error(use);
   if (
-    !root ||
-    !(
-      (command === "preview" && args.length === 3) ||
-      (command === "publish" && args.length === 4) ||
-      (command === "pull" && args.length === 2)
-    )
+    env.KAITU_NOTION_LIBRARY &&
+    env.KAITU_NOTION_INBOX &&
+    id(env.KAITU_NOTION_LIBRARY) === id(env.KAITU_NOTION_INBOX)
   )
-    throw new Error(use);
-  const library = id(env.KAITU_NOTION_LIBRARY);
-  const inbox = id(env.KAITU_NOTION_INBOX);
-  if (library === inbox) throw new Error("资料库和收件箱必须是两个不同的数据源");
+    throw new Error("资料库和收件箱必须是两个不同的数据源");
   const ws = new Workspace(root, { maintain: false });
   if (!ws.exists(".kaitu/config.json")) throw new Error("请指定已初始化的开图工作区");
-  if (command === "pull") return pull(ws, inbox, api(env.KAITU_NOTION_INBOX_TOKEN));
-  const shot = preview(ws, slug ?? "", library);
+  if (command === "pull") return pull(ws, id(env.KAITU_NOTION_INBOX), api(env.KAITU_NOTION_INBOX_TOKEN));
+  const shot = preview(ws, slug ?? "", id(env.KAITU_NOTION_LIBRARY));
   for (const token of [env.KAITU_NOTION_LIBRARY_TOKEN, env.KAITU_NOTION_INBOX_TOKEN])
     if (token && shot.lines.some((line) => line.includes(token))) throw new Error("快照含有凭证");
   if (command === "preview") return shot;

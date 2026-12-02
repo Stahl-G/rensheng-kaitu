@@ -47,7 +47,11 @@ it("预览绑定内容与资料库，响应丢失后的重跑只验证同一页�
   };
   ws.writeText(source, stringifyFrontmatter(status, "其他正文不共享"));
   ws.writeText("projects/other/STATUS.md", stringifyFrontmatter({ ...status, title: "未选择" }, ""));
-  const preview = await notionRelay(["preview", ws.root, "demo"], env);
+  const offline = { KAITU_NOTION_LIBRARY: library };
+  ws.writeText(source, stringifyFrontmatter({ ...status, title: "合成 AKIA0000000000000000" }));
+  await expect(notionRelay(["preview", ws.root, "demo"], offline)).rejects.toThrow("凭证");
+  ws.writeText(source, stringifyFrontmatter(status, "其他正文不共享"));
+  const preview = await notionRelay(["preview", ws.root, "demo"], offline);
   if (!("code" in preview)) throw new Error("缺少预览");
   const publish = ["publish", ws.root, "demo", preview.code];
   let visible = false;
@@ -113,7 +117,11 @@ it("限定收件箱，跨分页和限流拉取；经过正式导入与归档仍�
     if (url.includes(`/pages/${page}?`)) return Response.json(incoming());
     throw new Error("意外的目标");
   });
-  const pull = () => notionRelay(["pull", ws.root], env);
+  const pull = () =>
+    notionRelay(["pull", ws.root], {
+      KAITU_NOTION_INBOX: inbox,
+      KAITU_NOTION_INBOX_TOKEN: env.KAITU_NOTION_INBOX_TOKEN,
+    });
   await expect(pull()).rejects.toThrow("超出指定数据源");
   expect(blockReads).toBe(0);
   foreign = false;
