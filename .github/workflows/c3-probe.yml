@@ -164,6 +164,7 @@ jobs:
           pnpm exec tsc -p tsconfig.json
           cp dist/commands.js dist/commands-before.js
           sed 's@"./commands.js"@"./commands-before.js"@' dist/main.js > dist/c3-before.js
+          sed -i '/^const options = {/i globalThis.c3mark?.("entry");' dist/c3-before.js dist/c3-after.js
           cd ../..
           cat > "$d/time.mjs" <<'JS'
           import {performance} from 'node:perf_hooks';
@@ -215,7 +216,7 @@ jobs:
             for side in (['before','after'] if i%2==0 else ['after','before']):
              t=time.perf_counter();r=run(side,args,d/side,['--import',str(d/'time.mjs')]);total=(time.perf_counter()-t)*1000
              assert r.returncode==(2 if k=='version' else 0),(k,r.stderr)
-             m=json.loads(r.stderr.split(b'C3MARK')[-1]);n=m['node'];o=m.get('opening',n);e=m.get('opened',o)
+             m=json.loads(r.stderr.split(b'C3MARK')[-1]);n=m['node'];o=m.get('opening',m.get('entry',n));e=m.get('opened',o)
              row=[n,o-n,e-o,total-e,e,total]
              rows.setdefault((side,k),[]).append(row)
           for (side,k),rr in rows.items():
