@@ -152,7 +152,7 @@ jobs:
            def step(key,fn):
             st=time.monotonic(); base=overhead[0]; status='ok';detail=None
             try: detail=fn()
-            except Exception as e: status='blocked';detail=str(e).split('Call log:')[0][:650]
+            except Exception as e: status='blocked';detail=str(e)[:950]
             elapsed=round(time.monotonic()-st-(overhead[0]-base),3)
             try: inspect_page(pg,folder,key)
             except Exception as e: misc[key+'-screen']=str(e)[:200]
@@ -192,6 +192,7 @@ jobs:
             btn('Settings').click()
             btn('Language and time zone').first.click()
             pg.locator('#ui-language').select_option('en')
+            pg.wait_for_function("()=>document.querySelector('#ui-language')?.value==='en'")
             twoframes()
             misc['locale']={'browser':pg.evaluate('navigator.language'),'selected':pg.locator('#ui-language').input_value()}
             snap('language')
@@ -231,6 +232,12 @@ jobs:
             nav('Ask')
             area=pg.get_by_placeholder('Message Kaitu',exact=True)
             area.wait_for()
+            if key=='workout':
+             dlg=pg.get_by_role('dialog',name='Daily automation')
+             dlg.wait_for()
+             snap('daily-automation')
+             dlg.get_by_role('button',name='Skip all',exact=True).click()
+             dlg.wait_for(state='hidden')
             q=PAYLOADS[key][0] if key in PAYLOADS else 'Does the E4 local connection work?'
             area.fill(q)
             btn('Send').click()
@@ -260,7 +267,7 @@ jobs:
             nav(name);twoframes()
             if name=='Today':pg.locator('#today-ask').wait_for()
             elif name=='Explore':pg.wait_for_function("()=>document.body.innerText.match(/Life map|Places|Directions|Explore modules|Health/)")
-            elif name=='Library':pg.get_by_role('searchbox').or_(pg.get_by_role('heading',name='Library',exact=True)).filter(visible=True).first.wait_for()
+            elif name=='Library':pg.wait_for_function("()=>document.body.innerText.match(/Notes and decisions|Search (the |your )?(library|notes)|\\bHealth\\b/i)")
             return pg.locator('h1:visible,h2:visible').all_inner_texts()[:6]
            def settings():
             btn('Settings').click()
@@ -281,7 +288,7 @@ jobs:
              b=pg.get_by_role('button',name=label,exact=True).or_(pg.get_by_role('tab',name=label,exact=True)).filter(visible=True)
              if b.count():b.first.click();twoframes();snap('health-'+label.lower())
            try:
-            step('01-first',first)
+            step('restore-first-state',first)
             step('setup-provider',configure)
             step('02-workout',lambda:chat('workout'))
             step('03-meal',lambda:chat('meal'))
