@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 85a89c409adab181f9146b99520fc472e55b9180
+          ref: 18eafa064e311c1d8af7a98e0799908ad8ec4d5b
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v4
