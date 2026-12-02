@@ -154,7 +154,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/l2/venv"
           "$RUNNER_TEMP/l2/venv/bin/pip" install playwright
           cat > "$RUNNER_TEMP/l2/probe.py" <<'PY'
-          import json, re, os, tempfile, subprocess, shutil, pathlib, signal
+          import json, re, os, tempfile, subprocess, shutil, pathlib, signal, hashlib
           from playwright.sync_api import sync_playwright
           root=pathlib.Path.cwd()
           seed=pathlib.Path(os.environ['RUNNER_TEMP'])/'l2/bench/seed'
@@ -171,7 +171,7 @@ jobs:
                     proc=subprocess.Popen(['node',str(root/'packages/cli/dist/main.js'),'ui','--dir',str(ws),'--no-open','--port','0'],env=env,cwd=d,stdout=subprocess.PIPE,text=True)
                     try:
                       url=next(m[0] for line in proc.stdout if (m:=re.search(r'http://127\.0\.0\.1:\d+',line)))
-                      ctx=browser.new_context(locale='zh-CN',viewport={'width':1280,'height':900})
+                      ctx=browser.new_context(locale='zh-CN' if roundno in (0,1,4,5,8,9) else 'en-US',viewport={'width':1280 if roundno%2==0 else 390,'height':900})
                       ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url+'/') else route.abort())
                       page=ctx.new_page();page.goto(url)
                       nav=page.get_by_role('navigation',name=re.compile('主要导航|Main navigation'))
@@ -181,32 +181,42 @@ jobs:
                         box=page.get_by_role('searchbox')
                       else:
                         page.keyboard.press('Control+k');box=page.get_by_role('combobox')
-                      for phase,q in [('cold',cold),('warm',queries[(queries.index(cold)+1)%4])]:
+                      for phase,q in [('cold',cold),('warm',queries[(queries.index(cold)+1)%4]),('write',cold)]:
                         box.wait_for()
-                        page.evaluate("""({q,surface})=>{
-                          window.l2=null;
+                        page.evaluate("""({q,surface,phase})=>{
+                          window.l2=null;delete document.body.dataset.l2done;
                           document.addEventListener('input',e=>{
                             const start=performance.now();let feedback;
+                            if(phase==='write')window.l2write=fetch('/api/product/capture',{method:'POST',headers:{'Content-Type':'application/json','x-kaitu':'1'},body:JSON.stringify(['L2 synthetic concurrent delivery'])}).then(async r=>({ok:r.ok,body:await r.text(),end:performance.now()-start}));
                             function frame(){
                               const now=performance.now();
                               if(e.target.value===q && feedback===undefined)feedback=now-start;
                               const list=surface==='palette'?document.querySelector('[role=listbox]'):document.querySelector('section[aria-label="搜索结果"],section[aria-label="Search results"]');
                               const done=list&&(surface==='palette'?list.getAttribute('aria-busy')==='false':/(笔记|Notes) \\d+/.test(list.querySelector('output')?.textContent||''));
-                              if(done){window.l2={feedback,done:now-start,rows:[...list.querySelectorAll('button')].map(b=>b.innerText)};return}
+                              if(done){window.l2={feedback,done:now-start,rows:[...list.querySelectorAll('button')].map(b=>b.innerText)};document.body.dataset.l2done='yes';return}
                               requestAnimationFrame(frame)
                             } requestAnimationFrame(frame)
                           },{once:true,capture:true})
-                        }""",{'q':q,'surface':surface})
-                        box.fill(q);page.wait_for_function('window.l2!==null')
-                        print(json.dumps([roundno,surface,phase,q,page.evaluate('window.l2')],ensure_ascii=False),flush=True)
+                        }""",{'q':q,'surface':surface,'phase':phase})
+                        box.fill(q);page.locator('body[data-l2done=yes]').wait_for()
+                        sample=page.evaluate('window.l2')
+                        if phase=='write':
+                          receipt=page.evaluate('window.l2write');assert receipt['ok'],receipt
+                          sample['write_end']=receipt['end']
+                        sample['count']=len(sample['rows']);sample['digest']=hashlib.sha256(json.dumps(sample.pop('rows'),ensure_ascii=False).encode()).hexdigest()
+                        if roundno<4 and phase=='warm' and cold=='力量':
+                          page.screenshot(path=str(seed.parent.parent/f'{surface}-{roundno}.png'))
+                        print(json.dumps([roundno,surface,phase,q,sample],ensure_ascii=False),flush=True)
                       ctx.close()
                     finally:
                       proc.send_signal(signal.SIGINT);proc.wait()
             browser.close()
           PY
-          "$RUNNER_TEMP/l2/venv/bin/python" "$RUNNER_TEMP/l2/probe.py" > "$RUNNER_TEMP/l2/samples.jsonl"
+          "$RUNNER_TEMP/l2/venv/bin/python" "$RUNNER_TEMP/l2/probe.py" | tee "$RUNNER_TEMP/l2/samples.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: l2-search-samples
-          path: ${{ runner.temp }}/l2/samples.jsonl
+          path: |
+            ${{ runner.temp }}/l2/samples.jsonl
+            ${{ runner.temp }}/l2/*.png
