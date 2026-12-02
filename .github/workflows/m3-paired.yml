@@ -1,4 +1,4 @@
-name: M3 paired footprint measurement
+name: M3 footprint screenshot and route verification
 on:
   push:
     branches: [codex/1202b18-m3-map-first-screen]
@@ -35,6 +35,8 @@ jobs:
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
+          sudo apt-get -qq update
+          sudo apt-get -qq install fonts-noto-cjk
           pnpm build
           npm install --prefix "$RUNNER_TEMP/tools" --no-fund --no-audit puppeteer-core@24.10.2
           cat > "$RUNNER_TEMP/bench/make-substitute-seed.py" <<'M3_EOF'
@@ -205,43 +207,34 @@ jobs:
             cp -a packages/dsh-plugin/dist/standalone "$RUNNER_TEMP/$variant"
           done
           cat > "$RUNNER_TEMP/tools/probe.cjs" <<'M3_EOF'
-          const pp=require('puppeteer-core'),fs=require('fs'),cp=require('child_process'),assert=require('assert/strict'),crypto=require('crypto');
-          const dir=process.env.RUNNER_TEMP,e=dir+'/evidence',url='http://127.0.0.1:4891';
-          const chrome=()=>pp.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
-          const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
-          async function sample(side,round,width,lang,shot){
+          const pp=require('puppeteer-core'),fs=require('fs'),assert=require('assert/strict'),crypto=require('crypto');
+          const dir=process.env.RUNNER_TEMP, ev=dir+'/evidence', url='http://127.0.0.1:4891';
+          const digest=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
+          async function capture(side,lang){
            fs.cpSync(dir+'/'+side,'packages/dsh-plugin/dist/standalone',{recursive:true});
-           const {savePreferences}=await import('file://'+process.cwd()+'/packages/core/dist/locale.js');savePreferences({locale:lang,exploreEntries:['footprints']});
-           const browser=await chrome();try{
-           const page=await browser.newPage();await page.setViewport({width,height:width===390?844:900});
-           page.on('pageerror',err=>console.log('PAGE ERROR',String(err)));await page.goto(url);await page.waitForSelector('nav[aria-label="Main navigation"] button,nav[aria-label="主要导航"] button');
-           await page.tracing.start({path:e+'/'+side+'-'+round+'.json',categories:['blink.user_timing','devtools.timeline'],screenshots:false});
-           await page.evaluate(()=>{performance.clearMarks();performance.mark('open');document.querySelector('nav[aria-label="Main navigation"] button:nth-child(2),nav[aria-label="主要导航"] button:nth-child(2)').click()});
-           await page.waitForFunction(()=>document.querySelector('[data-me-direction]')&&performance.getEntriesByName('source-frame').some(x=>x.startTime>performance.getEntriesByName('set-end').at(-1)?.startTime));
-           assert.equal(await page.evaluate(()=>globalThis.m3count),2000);
-           const boundary=async()=>page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
-           await boundary();
-           const read=async()=>page.evaluate(()=>performance.getEntriesByType('mark').map(x=>[x.name,x.startTime]));
-           const open=await read();const snapshot=async()=>page.evaluate(async()=>{let m=globalThis.m3map;return {cities:await m.getSource('footprint-cities').getData(),routes:await m.getSource('footprint-routes').getData(),selected:m.getFilter('footprint-selected'),years:[...document.querySelectorAll('fieldset button[aria-pressed=true]')].map(b=>b.innerText)}});
-           let initial=await snapshot();
-           if(shot){
-           await page.evaluate(()=>{document.querySelector('[aria-label="Map states"],[aria-label="足迹状态"]').scrollIntoView({block:'center'})});
-           await boundary();await page.screenshot({path:e+'/'+side+'-'+width+'-'+lang+'.png'});
-           }
-           await page.evaluate(()=>{document.querySelectorAll('fieldset[aria-label="Map states"] button,fieldset[aria-label="足迹状态"] button')[1].click();const box=[...document.querySelectorAll('label')].find(x=>/Show all cities|显示全部城市/.test(x.innerText))?.querySelector('input');if(box&&!box.checked)box.click()});
-           await page.waitForFunction(()=>globalThis.m3map.isSourceLoaded('footprint-cities')&&globalThis.m3map.isSourceLoaded('footprint-routes'));await boundary();
-           let all=await snapshot();
-           await page.evaluate(()=>{performance.clearMarks();let b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='2018');if(!b)throw Error('2018 absent');new MutationObserver((_,obs)=>{if(b.getAttribute('aria-pressed')==='true'){performance.mark('feedback');obs.disconnect()}}).observe(b,{attributes:true});performance.mark('filter');b.click()});
-           await page.waitForFunction(()=>performance.getEntriesByName('set-end').length&&performance.getEntriesByName('source-frame').some(x=>x.startTime>performance.getEntriesByName('set-end').at(-1).startTime));await boundary();
-           const filt=await read(),filtered=await snapshot();await page.tracing.stop();
-           function metrics(m,start){
-           const ts=n=>m.find(x=>x[0]===n)?.[1],cnt=n=>m.filter(x=>x[0]===n).length,delta=(a,b)=>ts(b)-ts(a);
-           let set=m.filter(x=>x[0]==='set-end').at(-1)[1],frame=m.find(x=>x[0]==='source-frame'&&x[1]>=set)[1];
-           return {total:frame-ts(start),fetch:delta(start,'parsed'),render:ts('parsed') ? (m.find(x=>x[0]==='page-commit'&&x[1]>=ts('parsed'))?.[1]-ts('parsed')) : delta('page-render','page-commit'),group:delta('group-start','group-end'),style:delta('style-start','style-load'),layers:delta('style-load','layers-ready'),setData:delta('set-start','set-end'),paint:frame-set,feedback:start==='open'?delta(start,'page-commit'):delta(start,'feedback'),maps:cnt('construct'),styles:cnt('style-load'),writes:cnt('set-end')}}
-           const result={open:metrics(open,'open'),filter:metrics(filt,'filter'),hashes:[initial,all,filtered].map(x=>Object.fromEntries(Object.entries(x).map(([k,v])=>[k,hash(v)]))),counts:[initial,all,filtered].map(x=>[x.cities.features.length,x.routes.features.length])};console.log(side,round,JSON.stringify(result));return result;
-           }catch(err){for(const p of await browser.pages())console.log('Page state',await p.evaluate(()=>({title:document.title,text:document.body.innerText.slice(0,1100),marks:performance.getEntriesByType('mark').slice(-18).map(x=>x.name)})).catch(()=>null));throw err}finally{await browser.close()}}
-          (async()=>{for(let r=1;r<=10;r++){let pair=[];for(const s of ['before','after'])pair.push(await sample(s,r,1280,'en',r===1));fs.appendFileSync(e+'/pairs.jsonl',JSON.stringify(pair)+'\n');assert.deepEqual(pair[0].hashes,pair[1].hashes);assert.equal(pair[1].filter.maps,0);assert.equal(pair[1].filter.styles,0)}
-          for(const w of [390,1280])for(const lang of ['zh-CN','en'])if(w!==1280||lang!=='en')for(const s of ['before','after'])await sample(s,'shot-'+w+'-'+lang,w,lang,true)})().catch(e=>{console.error(e);process.exitCode=1});
+           const {savePreferences}=await import('file://'+process.cwd()+'/packages/core/dist/locale.js');
+           savePreferences({locale:lang,exploreEntries:['footprints']});
+           const browser=await pp.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']});
+           try{
+           const page=await browser.newPage();await page.setViewport({width:390,height:844});await page.goto(url);
+           const nav='nav[aria-label="Main navigation"] button:nth-child(2),nav[aria-label="主要导航"] button:nth-child(2)';
+           await page.waitForSelector(nav);await page.click(nav);
+           await page.waitForFunction(()=>globalThis.m3count===2000&&document.querySelector('[data-me-direction]')&&document.querySelector('[role="dialog"] button'));
+           await page.evaluate(()=>{const b=[...document.querySelectorAll('[role="dialog"] button')].find(b=>/^(关闭|Close)$/.test(b.textContent.trim()));if(!b)throw Error('close absent');b.click()});
+           await page.waitForFunction(()=>!document.querySelector('[role="dialog"]'));
+           const tabs='fieldset[aria-label="Map states"],fieldset[aria-label="足迹状态"]';
+           await page.evaluate(t=>document.querySelector(t).closest('section').scrollIntoView({block:'end',behavior:'instant'}),tabs);
+           await page.evaluate(()=>document.fonts.ready);
+           await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+           const geometry=await page.evaluate(t=>{const label=document.querySelector(t).querySelector('button:last-child'),ask=document.querySelector('[aria-label="Ask in context"],[aria-label="就地问问"]'),range=document.createRange();range.selectNodeContents(label);const lines=[...range.getClientRects()].map(r=>r.y);const rect=e=>{let r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}};return {text:label.innerText,lines:new Set(lines).size,label:rect(label),ask:ask?rect(ask):null}},tabs);
+           await page.screenshot({path:ev+'/'+side+'-390-'+lang+'.png'});
+           await page.evaluate(t=>document.querySelector(t).querySelector('button:last-child').click(),tabs);
+           await page.waitForFunction(async()=>{const m=globalThis.m3map;return m?.getLayer('footprint-selected')&&m.isSourceLoaded('footprint-routes')&&(await m.getSource('footprint-routes').getData()).features.length>0});
+           const map=await page.evaluate(async()=>{const m=globalThis.m3map;return {cities:await m.getSource('footprint-cities').getData(),routes:await m.getSource('footprint-routes').getData(),anchor:document.querySelector('[data-me-direction]')?.closest('[data-mode]')?.getAttribute('aria-label')}});
+           const result={geometry,routes:map.routes.features.length,cities:map.cities.features.length,routeSHA:digest(map.routes),citySHA:digest(map.cities),anchor:map.anchor};console.log('M3_CAPTURE',side,lang,JSON.stringify(result));return result;
+           }finally{await browser.close()}
+          }
+          (async()=>{for(const lang of ['en','zh-CN']){const a=await capture('before',lang),b=await capture('after',lang);assert.equal(a.routeSHA,b.routeSHA);assert.equal(a.citySHA,b.citySHA);assert.equal(a.anchor,b.anchor);assert(b.routes>0);assert.equal(b.geometry.lines,1);const x=b.geometry.label,y=b.geometry.ask;assert(y);assert(Math.max(y.left-x.right,x.left-y.right,y.top-x.bottom,x.top-y.bottom)>=8)}})().catch(e=>{console.error(e);process.exitCode=1});
           M3_EOF
           node packages/cli/dist/main.js ui --dir "$ws" --no-open --port 4891 > "$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
@@ -251,5 +244,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m3-paired-evidence
+          name: m3-layout-and-routes
           path: ${{ runner.temp }}/evidence
