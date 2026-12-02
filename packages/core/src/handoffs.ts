@@ -59,7 +59,13 @@ function pendingDecisions(body: string): string[] {
 export function readHandoffs(ws: Workspace): Handoff[] {
   const entries: Handoff[] = [];
   if (!ws.exists("handoffs")) return entries;
-  const timeZone = ws.timeZone();
+  let timeZone: string;
+  try {
+    timeZone = ws.timeZone();
+  } catch {
+    // 和读取单份交接时一样，规则中的时区无法解析时跳过交接。
+    return entries;
+  }
   for (const entry of readdirSync(ws.resolve("handoffs"), { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
     const file = `handoffs/${entry.name}`;
