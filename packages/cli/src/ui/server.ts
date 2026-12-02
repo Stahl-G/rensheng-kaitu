@@ -45,6 +45,7 @@ import {
   normalizeLocale,
   onboardingStatus,
   pauseNoteIndex,
+  phoneConsumerStatus,
   pick,
   processInbox,
   pullCalendarSubscriptions,
@@ -432,19 +433,49 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       scheduleSave(snapshotDelay);
     } else watchError = "";
   }
+  let inboxCount = 0;
+  let activeInbox: number | undefined;
+  let inboxAgain = false;
   function scheduleInbox() {
-    clearTimeout(inboxTimer);
+    if (activeInbox === workspaceGeneration) {
+      inboxAgain = true;
+      return;
+    }
+    if (inboxTimer) return;
     inboxTimer = setTimeout(() => {
+      inboxTimer = undefined;
       if (closed) return;
       const generation = workspaceGeneration;
-      void processInbox(ws, { stableMs: options.inboxStableMs, write: workspaceWriter() })
+      activeInbox = generation;
+      inboxCount = 0;
+      inboxAgain = false;
+      void processInbox(ws, {
+        stableMs: options.inboxStableMs,
+        write: workspaceWriter(),
+        onProgress: (count) => {
+          if (closed || generation !== workspaceGeneration || inboxCount === count) return;
+          const starting = inboxCount === 0;
+          inboxCount = count;
+          for (const client of clients) client.write(`event: inbox\ndata: ${count}\n\n`);
+          if (starting) notify();
+        },
+      })
         .then((result) => {
           if (closed || generation !== workspaceGeneration) return;
           if (result.processed.length || result.notes.length) notify();
-          if (result.pending.length) scheduleInbox();
+          if (result.pending.length && !phoneConsumerStatus(ws).paused) inboxAgain = true;
         })
         .catch(() => {
           if (!closed && generation === workspaceGeneration) reportError();
+        })
+        .finally(() => {
+          if (activeInbox !== generation) return;
+          activeInbox = undefined;
+          const displayed = inboxCount > 0;
+          inboxCount = 0;
+          if (closed || generation !== workspaceGeneration) return;
+          if (displayed) notify();
+          if (inboxAgain) scheduleInbox();
         });
     }, options.refreshDelayMs ?? 300);
   }
@@ -749,6 +780,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         }
         if (method === "home") {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          if (activeInbox === workspaceGeneration && inboxCount)
+            return res.end(JSON.stringify({ ...home.read(), inboxCount }));
           return res.end(home.readSerialized());
         }
         const result =
@@ -799,6 +832,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                 : productMutations.has(method) && !backupRead
                   ? await exclusive(() => request(method, args))
                   : await request(method, args);
+        if (method === "selectPhoneConsumer" && !phoneConsumerStatus(ws).paused) scheduleInbox();
         if (method === "configureAutomation") await options.onAutomationChanged?.();
         if (productMutations.has(method) && !backupRead) notify();
         if (
@@ -865,7 +899,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         if (url.pathname === "/api/history") return json(res, 200, await history(ws));
         if (url.pathname === "/api/events") {
           res.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" });
-          res.write(": connected\n\n");
+          res.write(`event: inbox\ndata: ${activeInbox === workspaceGeneration ? inboxCount : 0}\n\n`);
           clients.add(res);
           req.on("close", () => clients.delete(res));
           return;
@@ -1146,6 +1180,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     stopWatching();
     unwatchFile(backupState, backupChanged);
     clearTimeout(inboxTimer);
+    inboxTimer = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(saveTimer);
     clearInterval(heartbeat);
@@ -1211,6 +1246,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     clearInterval(heartbeat);
     stopPolling();
     clearTimeout(inboxTimer);
+    inboxTimer = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(saveTimer);
     throw error;

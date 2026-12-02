@@ -26,6 +26,49 @@ import type { ToolDefinition } from "../src/dsh.js";
 import { KaituOverviewService } from "../src/overview-service.js";
 import { apply } from "../src/tools.js";
 
+it.each([
+  ["Synthetic Cloud", "Synthetic Cloud"],
+  [undefined, "AI"],
+])("records the selected provider or the neutral fallback (%s)", async (display, expected) => {
+  const ws = await freshWorkspace();
+  try {
+    const tools = new Map<string, ToolDefinition>();
+    apply(
+      {
+        tools: {
+          register(tool) {
+            tools.set(tool.name, tool);
+            return () => tools.delete(tool.name);
+          },
+        },
+      },
+      { workspace: ws.root },
+    );
+    const exec = {
+      signal: new AbortController().signal,
+      agent: {
+        model: { current: () => ({ provider: "fixture" }) },
+        ctx: {
+          llm: {
+            listProviders: () => [
+              { id: "other", name: "Other" },
+              { id: "fixture", name: display ?? "" },
+            ],
+          },
+        },
+      },
+    };
+    expect(
+      await tools.get("kaitu_tasks")?.execute({ operation: "add", task: { title: "Synthetic task" } }, exec),
+    ).toMatchObject({ ok: true });
+    expect((await history(ws)).map((version) => version.message)).toContain(
+      `${expected}提出了待办建议：Synthetic task`,
+    );
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
 it("Agent 工具只能提出待办，桌面用户采纳才进入今天，重复采纳不重复；用户直接新增不受限", async () => {
   const ws = await freshWorkspace();
   const ctx = new Context();

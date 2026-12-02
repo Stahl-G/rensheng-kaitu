@@ -1946,6 +1946,11 @@ button.avatar:active:not(:disabled) {
 .askLauncher:active:not(:disabled) {
   transform: scale(0.95);
 }
+@media (max-width: 460px) {
+  .askLauncher {
+    display: none;
+  }
+}
 /* Leave room so the floating Ask button never sits on the last row of a page. */
 .app .content:not(.askContent) {
   padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
