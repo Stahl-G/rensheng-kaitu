@@ -131,10 +131,15 @@ export function LibraryPage({
   const t = useT();
   const locale = useLocale();
   const term = query.trim();
+  const debounce = useRef({ term: "", readyAt: 0 });
   const [found, setFound] = useState<{ term: string; notes: NoteSearchResult[]; error?: string }>();
   useEffect(() => {
-    let active = true;
+    const now = performance.now();
+    // 只从输入变化开始防抖；资料刷新要重查，但不能让同一个词再等一遍。
+    if (debounce.current.term !== term) debounce.current = { term, readyAt: now + 100 };
     if (!term || !data) return;
+    const remaining = Math.max(0, Math.ceil(debounce.current.readyAt - now));
+    let active = true;
     const timer = setTimeout(() => {
       void searchLibraryNotes(term).then(
         (notes) => {
@@ -144,7 +149,7 @@ export function LibraryPage({
           if (active) setFound({ term, notes: [], error: String(error) });
         },
       );
-    }, 100);
+    }, remaining);
     return () => {
       active = false;
       clearTimeout(timer);
