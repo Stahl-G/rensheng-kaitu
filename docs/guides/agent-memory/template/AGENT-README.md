@@ -21,6 +21,8 @@ follows: handoffs/20261019T0900-previous-agent.md
 ---
 ## 做了什么
 ## 当前下一步
+- <一件事的下一步>
+
 ## 未决 / 需要用户
 ```
 
