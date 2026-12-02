@@ -41,7 +41,12 @@ export function ResumeImageCrop({
         .then(() => {
           if (!active) return;
           if (image.width * image.height > 40000000) {
-            failed();
+            setError(
+              t(
+                "截图超过 4000 万像素，请缩小后重新导入。",
+                "This screenshot exceeds 40 megapixels. Resize it and import it again.",
+              ),
+            );
             return;
           }
           setSource(image.src);
@@ -67,11 +72,11 @@ export function ResumeImageCrop({
         if (!busy) cancel();
       }}
     >
-      <h2 id={id}>{t("只保留本人的经历", "Keep only your experience")}</h2>
+      <h2 id={id}>{t("裁剪简历截图", "Crop résumé screenshot")}</h2>
       <p>
         {t(
-          "拖动和缩放，裁掉侧栏、消息与其他人。只有裁剪后的图片会保存；不上传原截图。",
-          "Move and zoom to exclude sidebars, messages and other people. Only the cropped image is saved; the original screenshot stays on your device.",
+          "裁掉侧栏、消息和他人资料，只保留自己的工作和教育经历。只保存选区，原截图不上传。",
+          "Keep your work and education. Crop out sidebars, messages and other profiles. Only the crop is saved. The original stays on your device.",
         )}
       </p>
       <div className={css.viewport}>

@@ -34,7 +34,7 @@ import { ProgressMap } from "./ProgressMap.js";
 import css from "./Prototype.module.css";
 import { WarningText } from "./ReadWarnings.js";
 import type { ResumeServices } from "./ResumeImport.js";
-import { createTodayBoardSession } from "./TodayBoard.js";
+import { TodayLoadError, createTodayBoardSession } from "./TodayBoard.js";
 import { LifeHome, TodayTasks } from "./TodayPage.js";
 import todayCss from "./TodayPage.module.css";
 import { TodayWeather } from "./Weather.js";
@@ -47,8 +47,9 @@ import {
   exploreModules,
   undoLifeMapFirst,
 } from "./explore-modules.js";
-import { type Locale, LocaleContext, browserLocale, useT } from "./i18n.js";
+import { type Locale, LocaleContext, browserLocale, useLocale, useT } from "./i18n.js";
 import { cityKey } from "./life-map-visuals.js";
+import { englishUnit } from "./next-presentation.js";
 import type { OnboardingServices } from "./onboarding-services.js";
 import { createOverviewRefresh } from "./overview-refresh.js";
 import { type PanelNavigation, type View, usePanelNavigation } from "./panel-navigation.js";
@@ -128,6 +129,10 @@ const modules = [
   ["notes", "笔记与决策", "Notes and decisions"],
   ["inbox", "收件箱", "Inbox"],
 ];
+function systemLocale(): Locale {
+  return browserLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+}
+
 /** 先读本机语言偏好（第一次打开时由服务端决定一次），再用它渲染整个应用。 */
 export function OverviewPage(props: OverviewPageProps) {
   const [locale, setLocale] = useState<Locale | null>(null);
@@ -151,12 +156,18 @@ export function OverviewPage(props: OverviewPageProps) {
         : [];
       if (!active) return null;
       setPluginModules(modules);
-      const value = await props.loadPreferences(browserLocale());
+      const value = await props.loadPreferences(browserLocale()).catch(() => null);
+      if (!active) return null;
+      setLocale(value?.locale ?? systemLocale());
+      setFollowSystem(value ? (value.followSystem ?? false) : true);
+      if (!value) {
+        setPreferencesFailed(true);
+        return null;
+      }
       const fresh = modules.filter(({ id }) => !value.explorePlugins?.includes(id)).map(({ id }) => id);
       const migration = undoLifeMapFirst(value);
-      if (!active) return value;
       if (!fresh.length && !migration) return value;
-      const saved = await props.savePreferences({
+      return props.savePreferences({
         locale: value.followSystem ? null : value.locale,
         exploreEntries: [
           ...(migration?.exploreEntries ?? value.exploreEntries ?? defaultExploreEntries),
@@ -165,19 +176,16 @@ export function OverviewPage(props: OverviewPageProps) {
         ...(migration ? { lifeMapFirstMigrated: false } : {}),
         explorePlugins: [...(value.explorePlugins ?? []), ...fresh],
       });
-      return { ...saved, followSystem: value.followSystem };
     };
     void load()
       .then((value) => {
         if (!active || !value) return;
-        setLocale(value.locale === "en" ? "en" : "zh-CN");
-        setFollowSystem(value.followSystem ?? false);
         setExploreEntries(value.exploreEntries ?? [...defaultExploreEntries]);
         setPreferencesFailed(false);
       })
       .catch(() => {
         if (!active) return;
-        setLocale("zh-CN");
+        setLocale((current) => current ?? systemLocale());
         setPreferencesFailed(true);
       });
     function retry() {
@@ -190,9 +198,7 @@ export function OverviewPage(props: OverviewPageProps) {
     };
   }, [props.loadPreferences, props.plugins, preferencesAttempt]);
   return (
-    <LocaleContext.Provider
-      value={locale ?? (browserLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en")}
-    >
+    <LocaleContext.Provider value={locale ?? systemLocale()}>
       <Overview
         {...props}
         pluginModules={pluginModules}
@@ -238,6 +244,7 @@ function Overview({
   retryPreferences?: () => void;
 }) {
   const t = useT();
+  const uiLocale = useLocale();
   const builtinAi = !!props.renderAsk && !props.hosted;
   const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
   const [guide, setGuide] = useState<number | null>();
@@ -349,14 +356,14 @@ function Overview({
     newsTopics?: number;
     directions?: number;
   } | null>(null);
-  const [exploreError, setExploreError] = useState("");
+  const [failedExploreSummaries, setFailedExploreSummaries] = useState<string[]>([]);
   const [exploreAttempt, setExploreAttempt] = useState(0);
   // Read only on entering Explore or an explicit retry, never on unrelated workspace notifications.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Explicit retry refreshes failed projections.
   useEffect(() => {
     let active = true;
     setExploreFacts(null);
-    setExploreError("");
+    setFailedExploreSummaries([]);
     if (!workspaceRoot || view !== "explore") return;
     void Promise.allSettled([props.loadLifeMap(), props.loadNews(), props.loadExploration()]).then(
       ([map, news, directions]) => {
@@ -372,12 +379,11 @@ function Overview({
           ...(news.status === "fulfilled" ? { newsTopics: news.value.keywords?.length ?? 0 } : {}),
           ...(directions.status === "fulfilled" ? { directions: directions.value.directions.length } : {}),
         });
-        setExploreError(
-          [map, news, directions]
-            .filter((result) => result.status === "rejected")
-            .map((result) => String(result.reason))
-            .join(" · "),
-        );
+        setFailedExploreSummaries([
+          ...(map.status === "rejected" ? ["footprints"] : []),
+          ...(news.status === "rejected" ? ["news"] : []),
+          ...(directions.status === "rejected" ? ["directions"] : []),
+        ]);
       },
     );
     return () => {
@@ -522,15 +528,6 @@ function Overview({
           goals: personal.goals.length,
         }
       : null;
-  const exploreEmpty =
-    !!exploreContent &&
-    !exploreContent.hometown &&
-    exploreContent.experiences +
-      exploreContent.healthRecords +
-      exploreContent.newsTopics +
-      exploreContent.goals +
-      exploreContent.directions ===
-      0;
   // Today already has the current workspace's goal cards before the full overview is ready.
   // Do not interpret absent, stale or failed projections as proof of an empty workspace.
   const home = homeState?.data;
@@ -549,7 +546,7 @@ function Overview({
           goals: knownGoal ? 1 : undefined,
         },
         availableModules.map(({ id }) => id),
-      ) ?? (exploreError ? firstExplore : null))
+      ) ?? (failedExploreSummaries.length ? firstExplore : null))
     : null;
   useEffect(() => {
     if (exploreStart) setExplore((current) => (current === "loading" ? exploreStart : current));
@@ -1016,14 +1013,18 @@ function Overview({
   /** 「在原来的 AI 里继续」贴回的回答：先存原文，再读成待核对草稿，打开核对页。 */
   const handoverAnswer = async (answer: string) => {
     const matter = await props.saveOnboardingMatter(answer);
-    await props.pasteOnboardingMatter(matter.source, answer, locale ?? "zh-CN");
+    await props.pasteOnboardingMatter(matter.source, answer, uiLocale);
     await refresh();
     startGuide(1);
   };
   const changeLocale = async (next: Locale | null) => {
-    await props.savePreferences({ locale: next });
-    const resolved = await props.loadPreferences(browserLocale());
-    setLocale(resolved.locale === "en" ? "en" : "zh-CN");
+    const saved = await props.savePreferences({ locale: next });
+    const resolved = await props.loadPreferences(browserLocale()).catch(() => ({
+      ...saved,
+      locale: next ?? systemLocale(),
+      followSystem: next === null,
+    }));
+    setLocale(resolved.locale ?? systemLocale());
     setFollowSystem(resolved.followSystem ?? false);
     setExploreEntries(resolved.exploreEntries ?? [...defaultExploreEntries]);
   };
@@ -1064,8 +1065,8 @@ function Overview({
             setDraft("");
             setReceipt(
               data?.sync.organizer
-                ? t("已收到，会在每日整理时处理", "Received; the daily organizer will process it")
-                : t("已保存原文，可在资料里回看", "Original saved. You can find it in Library"),
+                ? t("原文已保存，待每日整理", "Note saved. Daily review pending.")
+                : t("原文已保存", "Note saved"),
             );
           });
         }}
@@ -1085,7 +1086,6 @@ function Overview({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           maxLength={100000}
-          placeholder={t("想到什么，先记下", "Write a thought")}
           disabled={busy}
         />
         <button
@@ -1105,10 +1105,10 @@ function Overview({
           className={css.link}
           onClick={() => {
             document.getElementById("capture-text")?.focus();
-            setReceipt(t("可用系统听写输入，再点记下", "Use your system dictation, then save the note"));
+            setReceipt(t("请开启系统听写。", "Start system dictation."));
           }}
         >
-          {t("说一段", "Dictate")}
+          {t("系统听写", "System dictation")}
         </button>
       </form>
       {receipt && (
@@ -1411,7 +1411,7 @@ function Overview({
           setLearningSource({
             title: item.title,
             ...(item.url ? { url: item.url } : {}),
-            ...(item.summary ? { text: `已有资讯摘要（非原文）：\n${item.summary}` } : {}),
+            ...(item.summary ? { summary: item.summary } : {}),
           });
           openRecord("notes");
         }}
@@ -1619,7 +1619,7 @@ function Overview({
             ))}
           </details>
         ) : null}
-        {guide === undefined && !homeState?.data && !error && (
+        {guide === undefined && !homeState?.data && !error && (view !== "overview" || !homeState?.error) && (
           <output className={css.small}>{t("正在读取开图…", "Loading Kaitu…")}</output>
         )}
         {guideVisible && view !== "overview" && (
@@ -1675,17 +1675,16 @@ function Overview({
             }}
           />
         )}
+        {view === "overview" && !guideVisible && !homePresentation && homeState?.error && (
+          <TodayLoadError error={homeState.error} library={() => openRecord("")} />
+        )}
         {view === "overview" &&
           !guideVisible &&
-          (guide !== undefined || homeState?.data) &&
+          (guide !== undefined || homeState?.data || homeState?.error) &&
           homePresentation && (
             <>
               <LifeHome
-                home={
-                  homeState?.error === "首页读取失败"
-                    ? { ...homeState, error: t("首页读取失败", "Couldn’t load Today") }
-                    : homeState
-                }
+                home={homeState}
                 session={todaySession.current.board}
                 readOriginal={props.readOnboardingMatter}
                 storageTask={
@@ -1760,7 +1759,11 @@ function Overview({
                     <section className={todayCss.scheduleCard}>
                       {data.inboxNotes > 0 && (
                         <button type="button" className={css.link} onClick={() => openRecord("inbox")}>
-                          {t(`${data.inboxNotes} 条原文`, `${data.inboxNotes} originals`)} →
+                          {t(
+                            `${data.inboxNotes} 条原文`,
+                            `${data.inboxNotes} ${englishUnit(data.inboxNotes, "original")}`,
+                          )}{" "}
+                          →
                         </button>
                       )}
                       {data.sync.mapNeedsReview > 0 && (
@@ -1774,7 +1777,7 @@ function Overview({
                         >
                           {t(
                             `足迹待确认 ${data.sync.mapNeedsReview}`,
-                            `${data.sync.mapNeedsReview} places to review`,
+                            `${data.sync.mapNeedsReview} ${englishUnit(data.sync.mapNeedsReview, "place")} to review`,
                           )}{" "}
                           →
                         </button>
@@ -1787,7 +1790,7 @@ function Overview({
                 writing={captureOpen}
                 capture={capture}
                 start={() => setCaptureOpen(true)}
-                library={() => openRecord(data?.notes.length ? "inbox" : "")}
+                library={() => openRecord(!homeState?.error && data?.notes.length ? "inbox" : "")}
                 busy={busy}
                 loadProjects={props.loadProjects}
                 openProject={(slug) => {
@@ -2126,7 +2129,6 @@ function Overview({
                   entries={exploreEntries}
                   current={explore}
                   open={setExplore}
-                  empty={exploreEmpty}
                   summaries={
                     // 有资料时才显示数量。
                     exploreContent
@@ -2189,9 +2191,13 @@ function Overview({
               {explore === "modules" && props.plugins && (
                 <Plugins request={props.plugins} openLabel={props.pluginOpenLabel} />
               )}
-              {exploreError && (
+              {failedExploreSummaries.length > 0 && (
                 <p role="alert">
-                  {exploreError}{" "}
+                  {t("未能读取模块摘要：", "Could not load module summaries: ")}
+                  {exploreModules
+                    .filter((entry) => failedExploreSummaries.includes(entry.id))
+                    .map((entry) => t(entry.title[0], entry.title[1]))
+                    .join(t("、", ", "))}{" "}
                   <button type="button" className={css.link} onClick={() => setExploreAttempt((n) => n + 1)}>
                     {t("重试读取", "Retry loading")}
                   </button>
@@ -2375,7 +2381,7 @@ function Overview({
             manageAi={props.renderAsk ? manageAi : props.onAgent}
             aiKeyRequest={aiKeyRequest}
             onHandoverAnswer={handoverAnswer}
-            locale={locale ?? "zh-CN"}
+            locale={uiLocale}
             followSystem={followSystem}
             onLocale={changeLocale}
           />

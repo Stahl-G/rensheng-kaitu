@@ -13,7 +13,7 @@ import {
   validatePreparedRecords,
 } from "./records.js";
 import { schemas } from "./schema.js";
-import { localDate, parseTs } from "./time.js";
+import { localDate, parseTs, shiftDate } from "./time.js";
 import { type NextItem, type WorkbenchData, statusFiles } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -416,9 +416,7 @@ export function collectResults(
 }
 export function resultActivityDays(results: ResultRow[], timeZone: string, now = new Date()): number {
   const today = localDate(now, timeZone);
-  const from = new Date(`${today}T12:00:00Z`);
-  from.setUTCDate(from.getUTCDate() - 6);
-  const firstDay = from.toISOString().slice(0, 10);
+  const firstDay = shiftDate(today, -6);
   return new Set(
     results
       .filter(

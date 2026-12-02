@@ -6,7 +6,7 @@ import { listModules } from "./modules.js";
 import { type NewsFeedback, readNewsFeedback } from "./news-feedback.js";
 import { type StoredRecord, readRecords, updateRecord } from "./records.js";
 import { schemas } from "./schema.js";
-import { isoInZone, localDate, parseTs } from "./time.js";
+import { displayLocalTime, isoInZone, localDate, parseTs, shiftDate } from "./time.js";
 import { ulid } from "./ulid.js";
 import type { Workspace } from "./workspace.js";
 
@@ -84,7 +84,7 @@ function newsUrl(value: string): string {
     if (name.toLowerCase().startsWith("utm_")) url.searchParams.delete(name);
   }
   url.pathname = url.pathname.replace(/\/+$/, "");
-  return url.toString().replace(/\/$/, "");
+  return url.search || url.hash ? url.href : url.href.replace(/\/$/, "");
 }
 
 export function mergeNewsRecord(
@@ -98,9 +98,10 @@ export function mergeNewsRecord(
     [row.url as string, ...((row.sources as NewsItem["sources"]) ?? []).map((source) => source.url)].map(
       newsUrl,
     );
+  const incomingUrls = type === "news_item" ? new Set(urls(record)) : undefined;
   const current = existing.find((row) =>
-    type === "news_item"
-      ? urls(row).some((url) => urls(record).includes(url))
+    incomingUrls
+      ? urls(row).some((url) => incomingUrls.has(url))
       : row.topic === record.topic &&
         localDate(parseTs(row.ts), timeZone) === localDate(parseTs(record.ts), timeZone),
   );
@@ -109,19 +110,22 @@ export function mergeNewsRecord(
   const patch = Object.fromEntries(
     Object.entries(fields).filter(
       ([key, value]) =>
+        (key !== "sources" || type !== "news_item") &&
         (type === "trend" || current[key] === undefined || current[key] === null || current[key] === "") &&
         JSON.stringify(current[key]) !== JSON.stringify(value),
     ),
   );
-  if (type === "news_item" && (record.sources || current.sources || record.url !== current.url)) {
-    const combined = [
-      { name: current.source as string, url: current.url as string },
-      ...((current.sources as NewsItem["sources"]) ?? []),
-      { name: record.source as string, url: record.url as string },
-      ...((record.sources as NewsItem["sources"]) ?? []),
-    ];
-    const sources = [...new Map(combined.map((source) => [newsUrl(source.url), source])).values()];
-    if (JSON.stringify(sources) !== JSON.stringify(current.sources)) patch.sources = sources;
+  if (incomingUrls) {
+    const known = new Set(urls(current));
+    if ([...incomingUrls].some((url) => !known.has(url))) {
+      const combined = [
+        { name: current.source as string, url: current.url as string },
+        ...((current.sources as NewsItem["sources"]) ?? []),
+        { name: record.source as string, url: record.url as string },
+        ...((record.sources as NewsItem["sources"]) ?? []),
+      ];
+      patch.sources = [...new Map(combined.map((source) => [newsUrl(source.url), source])).values()];
+    }
   }
   if (!Object.keys(patch).length) return current;
   return { ...current, ...patch, by: record.by, rev: (current.rev ?? 1) + 1 };
@@ -233,13 +237,16 @@ export function readNews(ws: Workspace, now = new Date(), options: { partial?: b
   };
   const zone = ws.timeZone();
   const date = localDate(now, zone);
-  const from = new Date(`${date}T00:00:00Z`);
-  from.setUTCDate(from.getUTCDate() - 2);
-  const firstDay = from.toISOString().slice(0, 10);
+  const firstDay = shiftDate(date, -2);
   const recent = (readRecords(ws, "news_item", { onError }).filter(readable("news_item")) as NewsItem[])
-    .filter((row) => {
-      const published = parseTs(row.published_at ?? row.ts);
-      return localDate(published, zone) >= firstDay && published <= now;
+    .flatMap((row) => {
+      const field = row.published_at == null ? "ts" : "published_at";
+      const timestamp = row.published_at ?? row.ts;
+      const published = parseTs(timestamp);
+      const day = localDate(published, zone);
+      if (day < firstDay || published > now) return [];
+      // 页面按日期前缀分组。只换算跨日时间的展示值，存档保留原始偏移和精度。
+      return timestamp.startsWith(day) ? [row] : [{ ...row, [field]: displayLocalTime(timestamp, zone) }];
     })
     .sort((a, b) => Date.parse(b.published_at ?? b.ts) - Date.parse(a.published_at ?? a.ts));
   const settings = feedSettings(ws);

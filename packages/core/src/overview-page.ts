@@ -9,11 +9,12 @@ import { findRecordType, recordFileFor } from "./modules.js";
 import { organizerStatus } from "./organizer.js";
 import { latestDaily } from "./overview.js";
 import { readPlans } from "./plans.js";
-import type { StoredRecord } from "./records.js";
+import { type StoredRecord, storedRecordFile } from "./records.js";
 import { collectResults, resultActivityDays } from "./results.js";
 import { dailyRecordTotals, summarizeStatus, workoutSessions } from "./status.js";
 import { syncMode } from "./sync-location.js";
-import { localDate, localMonth, parseTs } from "./time.js";
+import { nextStepOrder } from "./tasks.js";
+import { localDate, localMonth, parseTs, shiftDate } from "./time.js";
 import { type WorkbenchData, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -90,9 +91,10 @@ export async function readOverviewPage(
       return at >= earliest && at <= now.getTime() && day(row[field]) >= status.recent7.from;
     });
   const sources = (type: string, records: StoredRecord[]) => {
-    const ref = records.length ? findRecordType(ws, type) : null;
+    if (!records.length) return [];
+    const ref = findRecordType(ws, type);
     return records.map((row) => ({
-      file: recordFileFor(ref as NonNullable<typeof ref>, localMonth(parseTs(row.ts), data.timeZone)),
+      file: storedRecordFile(row) ?? recordFileFor(ref, localMonth(parseTs(row.ts), data.timeZone)),
       text: JSON.stringify(row, null, 2),
     }));
   };
@@ -124,9 +126,7 @@ export async function readOverviewPage(
       target: type === "sleep" ? (sleepTarget ? [sleepTarget] : null) : (proteinTarget ?? null),
     };
   };
-  const dates = Array.from({ length: 7 }, (_, i) =>
-    new Date(Date.parse(`${status.recent7.from}T12:00:00Z`) + i * 86400000).toISOString().slice(0, 10),
-  );
+  const dates = Array.from({ length: 7 }, (_, i) => shiftDate(status.recent7.from, i));
   const dailyValues = (records: StoredRecord[], field: string, dateField = "ts", divisor = 1) => {
     const totals = dailyRecordTotals(records, data.timeZone, field, dateField, divisor);
     return dates.map((date) => ({ date, value: totals.get(date) ?? null }));
@@ -151,6 +151,7 @@ export async function readOverviewPage(
   const shelved = new Set(
     status.projects.filter((p) => p.stage === "paused" || p.stage === "done").map((p) => p.file),
   );
+  const compareSteps = nextStepOrder(data.today, data.timeZone, now);
   const next = status.modules
     .filter((module) => !shelved.has(module.file))
     .flatMap((module) =>
@@ -170,16 +171,7 @@ export async function readOverviewPage(
           file: "task",
         })),
     )
-    .sort((a, b) => {
-      const overdue = (item: typeof a) => (item.due && item.due < data.today ? 0 : 1);
-      const priority = (item: typeof a) => (item.priority === "high" ? 0 : item.priority === "low" ? 2 : 1);
-      return (
-        overdue(a) - overdue(b) ||
-        priority(a) - priority(b) ||
-        (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
-        Number(a.status === "proposed") - Number(b.status === "proposed")
-      );
-    });
+    .sort((a, b) => compareSteps(a, b) || Number(a.status === "proposed") - Number(b.status === "proposed"));
   const allNext = next.map((item) => ({
     id: item.id,
     title: item.title,

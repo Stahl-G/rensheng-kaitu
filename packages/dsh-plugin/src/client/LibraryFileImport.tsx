@@ -1,5 +1,6 @@
 import type { FileImportSource } from "@kaitu/core";
 import { useEffect, useState } from "react";
+import { LocalizedFilePicker } from "./LocalizedFilePicker.js";
 import { type FileImportServices, OnboardingFileImport } from "./OnboardingSources.js";
 import styles from "./OnboardingSources.module.css";
 import css from "./Prototype.module.css";
@@ -102,14 +103,11 @@ export function LibraryFileImport(
     <section className={`${css.card} ${css["sub-form"]}`} aria-label={t("导入文件", "Import a file")}>
       <strong>{file?.name ?? t("导入文件", "Import a file")}</strong>
       {!file && (
-        <label>
-          {t("选择资料文件", "Choose a file")}
-          <input
-            type="file"
-            accept=".txt,.md,.markdown,.json,.zip,.ics,.xml"
-            onChange={(event) => setFile(event.target.files?.[0])}
-          />
-        </label>
+        <LocalizedFilePicker
+          label={t("选择资料文件", "Choose a file")}
+          accept=".txt,.md,.markdown,.json,.zip,.ics,.xml"
+          onSelect={(selected) => setFile(selected ?? undefined)}
+        />
       )}
       {kind === "text" && (
         <label>

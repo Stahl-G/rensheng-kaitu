@@ -108,9 +108,10 @@ export function Plugins({
       {receipt && <output>{receipt}</output>}
       {!items ? (
         !error && <p className={css.small}>{t("正在读取插件目录…", "Loading plugins…")}</p>
+      ) : !items.length ? (
+        <p className={css.small}>{t("插件目录为空", "No plugins in the catalog")}</p>
       ) : (
-        <section className={css.card}>
-          <h3>{t("开图插件", "Kaitu plugins")}</h3>
+        <div className={css.card}>
           <div className={css["list-card"]}>
             {items.map((item) => (
               <div className={css["switch-row"]} key={item.name}>
@@ -190,7 +191,7 @@ export function Plugins({
               </div>
             ))}
           </div>
-        </section>
+        </div>
       )}
     </section>
   );

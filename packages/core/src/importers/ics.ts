@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
 import ICAL from "ical.js";
 import { KaituError } from "../errors.js";
-import { assertTimeZone, isoInZone, localDate, localTimeToInstant } from "../time.js";
+import { assertTimeZone, isoInZone, localDate, localTimeToInstant, shiftDate } from "../time.js";
 import type { Workspace } from "../workspace.js";
 import { type Candidate, candidate, importBatch } from "./batch.js";
 
@@ -55,10 +55,6 @@ function prepareZones(calendar: ICAL.Component, zone: string): void {
       event.addPropertyWithValue("dtstart", event.getFirstPropertyValue("recurrence-id"));
     }
   }
-}
-
-function shiftDate(date: string, days: number): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 }
 
 export async function importIcs(ws: Workspace, inputFile: string, opts: IcsOptions = {}) {

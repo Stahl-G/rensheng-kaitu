@@ -1,14 +1,16 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { atlasSource } from "./life-atlas-source.js";
-import { Workspace } from "./workspace.js";
 try {
-  if (workerData.kind === "source")
+  if (workerData.kind === "source") {
+    const [{ atlasSource }, { Workspace }] = await Promise.all([
+      import("./life-atlas-source.js"),
+      import("./workspace.js"),
+    ]);
     parentPort?.postMessage({
       result: atlasSource(new Workspace(workerData.root, { maintain: false }), new Date(workerData.now)),
     });
-  else {
+  } else {
     const { generateAtlas } = await import("@kaitu/cartographer");
     const resource = generateAtlas(
       join(workerData.directory, "cache"),

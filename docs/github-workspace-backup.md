@@ -1,8 +1,8 @@
 # GitHub 工作区备份（开发者可选）
 
-在「个人 → AI 与连接 → GitHub 工作区备份」填写 `owner/repo`。建议为这个工作区准备专门的空私库，或选择已有的开图备份仓库。
+在工作台打开「设置 → 资料放哪 → 同步与备份」，在「GitHub 同步」填写 `owner/repo`。连接已有仓库时，选择「检查并连接」。要新建专用仓库，选择已登录的 GitHub CLI（gh），再点「建一个私有记忆仓库」。
 
-授权沿用已有 GitHub token 保存机制。也可由用户在 GitHub 创建 fine-grained token，只授权目标仓库的 Contents 读写，再在界面输入并连接。token 保存在本机 state 目录中的 secrets.json，不放进备份。应用不会创建 OAuth App、自动申请授权或创建远端仓库。
+连接已有仓库可复用 GitHub CLI 登录，或选择「单仓库 token」。使用 token 时，在 GitHub 创建 fine-grained token，只授予目标仓库的 Contents 读写权限，然后在界面输入并连接。token 保存在本机状态目录的 `secrets.json` 中。
 
 连接或更换目标时检查一次仓库可见性。公开仓库默认不上传，界面单独提供主动允许公开同步的按钮。之后每分钟在后台同步一次，另有「立即同步」，不重复查询可见性。不开启此连接，保存和其他本地功能照常可用。
 

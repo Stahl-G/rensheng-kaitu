@@ -26,10 +26,18 @@ interface AiConnection {
   localAgents?: { id: string; name: string; path: string }[];
   localAgent?: { id: string; name: string; path?: string };
 }
-export async function call<T>(method: string, args: unknown[] = [], signal?: AbortSignal): Promise<T> {
+export async function call<T>(
+  t: ReturnType<typeof useT>,
+  method: string,
+  args: unknown[] = [],
+  signal?: AbortSignal,
+): Promise<T> {
   const timeout = new AbortController();
   const timer = ["askSettings", "askSupport"].includes(method)
-    ? setTimeout(() => timeout.abort(new Error("连接请求超时，请重试")), 30000)
+    ? setTimeout(
+        () => timeout.abort(new Error(t("连接请求超时，请重试", "Connection timed out. Try again."))),
+        30000,
+      )
     : undefined;
   try {
     const response = await fetch(`/api/product/${method}`, {
@@ -39,7 +47,8 @@ export async function call<T>(method: string, args: unknown[] = [], signal?: Abo
       signal: signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
     });
     const value = await response.json();
-    if (!response.ok) throw new Error(value.error ?? "连接未完成，请重试");
+    if (!response.ok)
+      throw new Error(value.error ?? t("连接未完成，请重试", "Could not connect. Try again."));
     return value;
   } finally {
     clearTimeout(timer);
@@ -79,7 +88,7 @@ export function useAiConnection({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [connected, setConnected] = useState("");
+  const [connected, setConnected] = useState<{ name: string; model: string } | null>(null);
   const [visibleKey, setVisibleKey] = useState(false);
   const modelRequest = useRef(0);
   const keyInput = useRef<HTMLInputElement>(null);
@@ -89,9 +98,9 @@ export function useAiConnection({
     setError("");
     void (async () => {
       try {
-        const current = await call<AiConnection>("askSettings");
+        const current = await call<AiConnection>(t, "askSettings");
         const catalog = !localOnly
-          ? await call<AiConnection>("askSupport", ["builtinSettings", {}])
+          ? await call<AiConnection>(t, "askSupport", ["builtinSettings", {}])
           : current;
         if (!active) return;
         setSettings({ ...catalog, localAgents: current.localAgents, localAgent: current.localAgent });
@@ -109,8 +118,14 @@ export function useAiConnection({
         });
         setConnected(
           current.configured
-            ? `${current.choice === "local" ? (current.localAgent?.name ?? current.providerName) : current.providerName} · ${current.model}`
-            : "",
+            ? {
+                name:
+                  current.choice === "local"
+                    ? (current.localAgent?.name ?? current.providerName)
+                    : current.providerName,
+                model: current.model,
+              }
+            : null,
         );
         setError("");
       } catch (err) {
@@ -160,7 +175,7 @@ export function useAiConnection({
     setLoadingModels(true);
     setNotice("");
     try {
-      const list = await call<typeof models>("askModels", [connection()]);
+      const list = await call<typeof models>(t, "askModels", [connection()]);
       if (request !== modelRequest.current) return;
       setModels(list);
       const firstModel = list[0];
@@ -172,8 +187,8 @@ export function useAiConnection({
         );
       setNotice(
         list.length
-          ? t(`${list.length} 个可选模型，也可以手填`, `${list.length} models; you can also enter an ID`)
-          : t("服务没有返回模型，请手填模型 ID", "No models returned; enter a model ID"),
+          ? t(`已获取 ${list.length} 个模型`, `Models found: ${list.length}`)
+          : t("服务没有返回模型，请手填模型 ID", "No models returned. Enter a model ID."),
       );
     } catch (err) {
       if (request === modelRequest.current) setNotice(err instanceof Error ? err.message : String(err));
@@ -187,7 +202,7 @@ export function useAiConnection({
     setError("");
     setNotice("");
     try {
-      const result = await call<AiConnection>("askConfigure", [
+      const result = await call<AiConnection>(t, "askConfigure", [
         form.choice === "local"
           ? { choice: "local", agent: form.agent, ...(form.path.trim() ? { path: form.path.trim() } : {}) }
           : {
@@ -200,7 +215,9 @@ export function useAiConnection({
             },
       ]);
       if (!result.configured)
-        throw new Error(t("尚未连接，请检查服务和模型设置", "Not connected; check the provider and model"));
+        throw new Error(
+          t("尚未连接，请检查服务和模型设置", "Could not connect. Check the provider and model."),
+        );
       setForm((current) => ({
         ...current,
         apiKey: "",
@@ -209,13 +226,17 @@ export function useAiConnection({
       setSettings((current) =>
         result.choice === "local" ? current : { ...result, localAgents: current?.localAgents },
       );
-      setConnected(`${result.localAgent?.name ?? result.providerName} · ${result.model}`);
+      setConnected({
+        name:
+          result.choice === "local" ? (result.localAgent?.name ?? result.providerName) : result.providerName,
+        model: result.model,
+      });
       onLoaded?.(result);
       setNotice(
         result.choice === "local"
           ? t(
               "已选择本机 Agent，首次对话时由它确认连接与权限",
-              "Local agent selected; it confirms the connection and permissions on the first conversation",
+              "Local agent selected. Confirm the connection and permissions in your first conversation.",
             )
           : t("已连接", "Connected"),
       );

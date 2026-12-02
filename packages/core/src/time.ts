@@ -104,11 +104,26 @@ export function localDate(date: Date, timeZone: string): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/** 按整日推移 YYYY-MM-DD，使用 UTC 避开当地夏令时切换。 */
+export function shiftDate(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + days * DAY).toISOString().slice(0, 10);
+}
+
 export function localMonth(date: Date, timeZone: string): string {
   return localDate(date, timeZone).slice(0, 7);
 }
 
 const HAS_OFFSET = /(Z|[+-]\d{2}:\d{2})$/i;
+
+/** 展示已有时间时保留原来的精度；纯日期没有可换算的时刻。 */
+export function displayLocalTime(value: string, timeZone: string): string {
+  if (!HAS_OFFSET.test(value)) return value;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  const local = isoInZone(date, timeZone);
+  const fraction = value.match(/\.\d+/)?.[0] ?? "";
+  return local.slice(0, 19) + fraction + local.slice(19);
+}
 
 /** 解析带偏移的 ISO 时间；不带偏移的时间有歧义，拒绝。 */
 export function parseTs(ts: string): Date {

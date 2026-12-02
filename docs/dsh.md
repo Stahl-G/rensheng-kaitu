@@ -9,19 +9,19 @@ DSH 0.2.2-rc.4 候选插件提供今天、开图、资料、问问四入口。�
 推荐用 DeepSeek Harness 桌面应用（0.2.2-rc.4）：
 
 1. 安装并打开一次桌面应用，在 **设置 → 模型** 配好模型（DeepSeek、opencode-go 或其他 API Key）。
-2. 在开图仓库运行 `pnpm build`，然后：
+2. 在已安装依赖的开图仓库运行 `pnpm build`，然后：
 
    ```sh
-   kaitu dsh --install
+   node packages/cli/dist/main.js dsh --install
    ```
 
-   它把开图插件写进 `~/.dsh/profiles/desktop/cordis.patch.yml`（只维护 `# kaitu:start` 到 `# kaitu:end` 这一段，重复运行会替换）。
+   已安装 CLI 时也可运行 `kaitu dsh --install`。它把开图插件写进 `~/.dsh/profiles/desktop/cordis.patch.yml`（只维护 `# kaitu:start` 到 `# kaitu:end` 这一段，重复运行会替换）。
 3. 退出并重新打开桌面应用，点 **新会话**，说「今天深蹲 3×12 60kg」。
 4. 在 dsh 侧栏「开图 → 健康」查看记录；在对话中查询版本。无需另开工作台。
 
 ## 不用桌面应用：网页版
 
-1. 安装 Node.js 22.19 以上的 22.x，或 Node.js 24 及以上版本。在开图仓库运行：
+1. 安装 Node.js 24.9.0 或更高版本。在开图仓库运行：
 
    ```sh
    pnpm build
@@ -35,10 +35,10 @@ DSH 0.2.2-rc.4 候选插件提供今天、开图、资料、问问四入口。�
 
    已配置 `kaitu` 命令时可直接运行 `kaitu dsh`。
    非默认工作区加 `--dir /你的/工作区`，也可设置 `KAITU_DIR`。
-   命令只生成状态目录内的 `cache/dsh/cordis.yml`，输出一行启动命令：
+   命令生成插件配置，并输出含实际绝对路径的启动命令。本地工作区的配置在 `.kaitu/cache/dsh/cordis.yml`；同步工作区请沿用实际输出的路径。例如：
 
    ```sh
-   npx @deepseek-ai/dsh@0.2.2-rc.4 web --patch '/本机状态目录/cache/dsh/cordis.yml'
+   npx @deepseek-ai/dsh@0.2.2-rc.4 web --patch '/你的/工作区/.kaitu/cache/dsh/cordis.yml'
    ```
 
 3. 复制实际输出的命令运行。首次运行 npx 需要联网下载 dsh。
@@ -146,9 +146,8 @@ GitHub 内容未变仍生成同步版本。dsh 初始化回执列入本机状态
 
 ## Kaitu 品牌与入口
 
-`kaitu dsh --install` 现在把品牌替换与入口开关一起写入 `# kaitu:start…end`，重复安装只替换该段，保留前后的用户配置。
-默认空 profile 的 `[]` 保留，将托管段插入方括号内；网页版 `kaitu dsh` 使用同一组开关。
-不另建品牌包：`@kaitu/dsh-plugin/client` 占据 `sidebar.brand.mark`、`sidebar.brand.name`、`conversation.hero.brand.mark`。
+`kaitu dsh --install` 把开图插件和技能工具写入 `# kaitu:start` 与 `# kaitu:end` 之间，保留 DSH 的品牌和宿主设置。默认空 profile 的 `[]` 保留，重复安装只替换方括号内的托管段。网页版 `kaitu dsh` 还为文件访问启用宿主观察策略。
+独立 Kaitu.app 使用自己的品牌配置：`@kaitu/dsh-plugin/client` 占据 `sidebar.brand.mark`、`sidebar.brand.name`、`conversation.hero.brand.mark`。
 标志取自 [kaitu-mark.svg](design/kaitu-mark.svg)，轮廓用 currentColor，中心点浅色为 `#3D6FE0`、深色为 `#7FA2F0`，名称为 Kaitu。
 「开图」导航图标复用同一组件。
 

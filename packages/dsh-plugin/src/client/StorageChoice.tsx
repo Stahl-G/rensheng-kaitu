@@ -16,8 +16,8 @@ export const PROVIDERS: {
   { id: "local", zh: "仅存这台电脑", en: "This computer only" },
   { id: "icloud", zh: "iCloud 云盘", en: "iCloud Drive", key: "icloud" },
   { id: "google-drive", zh: "Google Drive", en: "Google Drive", key: "drive" },
-  { id: "nutstore", zh: "坚果云", en: "Nutstore (坚果云)", key: "nutstore" },
-  { id: "folder", zh: "其他同步盘的文件夹", en: "A folder another sync app syncs" },
+  { id: "nutstore", zh: "坚果云", en: "Nutstore", key: "nutstore" },
+  { id: "folder", zh: "其他同步盘的文件夹", en: "Other synced folder" },
 ];
 
 export interface StorageInfo {
@@ -128,7 +128,7 @@ export function StorageChoice({
       }}
     >
       <fieldset className={css.storageProviders}>
-        <legend className={css.small}>{t("资料放在", "Keep your notes in")}</legend>
+        <legend className={css.small}>{t("资料放在", "Storage location")}</legend>
         {PROVIDERS.map((item) => {
           const found = item.key ? Boolean(storage.suggested?.[item.key]) : true;
           return (

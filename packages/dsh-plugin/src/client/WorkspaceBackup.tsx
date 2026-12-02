@@ -1,7 +1,7 @@
 import type { githubCliStatus, workspaceBackupPrompts, workspaceBackupStatus } from "@kaitu/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import css from "./Prototype.module.css";
-import { useT } from "./i18n.js";
+import { useLocale, useT } from "./i18n.js";
 type Status = ReturnType<typeof workspaceBackupStatus>;
 export type WorkspaceBackupRequest = (operation: string, input?: Record<string, unknown>) => Promise<unknown>;
 export function WorkspaceBackup({
@@ -18,6 +18,7 @@ export function WorkspaceBackup({
   onRestored?: () => Promise<void>;
 }) {
   const t = useT();
+  const locale = useLocale();
   const [status, setStatus] = useState<Status>();
   const [repo, setRepo] = useState("");
   const [token, setToken] = useState("");
@@ -78,6 +79,7 @@ export function WorkspaceBackup({
   const copyPrompt = async (kind: "create" | "connect") => {
     try {
       const prompts = (await request("prompts", {
+        locale,
         repo: kind === "connect" ? (status?.connection?.repo ?? repo) : repo,
         text,
         records,
@@ -134,7 +136,7 @@ export function WorkspaceBackup({
                     : t("已连接", "Connected")
                 : t("同步未开启", "Sync disabled")}
             {status.lastSync
-              ? ` · ${t("上次同步", "Last synced")} ${new Date(status.lastSync).toLocaleString()}`
+              ? ` · ${t("上次同步", "Last synced")} ${new Date(status.lastSync).toLocaleString(locale)}`
               : ` · ${t("尚未完成首次同步", "First sync not completed")}`}
           </output>
         )}

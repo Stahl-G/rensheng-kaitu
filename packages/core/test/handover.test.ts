@@ -31,6 +31,19 @@ import {
 } from "../src/index.js";
 import { clonedWorkspace } from "./helpers.js";
 
+it("换时区后，交接资料包按当前时区显示同一截止时刻", async () => {
+  const ws = await clonedWorkspace("Asia/Singapore");
+  const now = new Date("2026-11-01T09:30:00Z");
+  addRecord(
+    ws,
+    "task",
+    { title: "联系同事", status: "open", due: "2026-11-01T17:30:00+08:00" },
+    { by: "user" },
+  );
+  ws.writeText("me/rules.md", ws.readText("me/rules.md").replace("Asia/Singapore", "America/Los_Angeles"));
+  expect(handoverPack(ws, "en", now).text).toContain("联系同事 (by 2026-11-01T01:30:00-08:00)");
+});
+
 it("项目下一步的结果随资料包接续，撤销后从资料包移除", async () => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-project-handover-"));
   try {

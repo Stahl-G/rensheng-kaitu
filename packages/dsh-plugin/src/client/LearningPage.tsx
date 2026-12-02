@@ -29,7 +29,18 @@ export interface LearningDraftProps {
   draft: LearningDraft;
   onDraft: (draft: LearningDraft | null) => void;
 }
-export type LearningSource = NonNullable<StartLearningInput["source"]>;
+export type LearningSource = Pick<NonNullable<StartLearningInput["source"]>, "title" | "url"> & {
+  summary?: string;
+};
+// The source file ID includes this marker. Keep it stable across locales and existing records.
+const storedSummaryLabel = "已有资讯摘要（非原文）：";
+function displaySource(text: string, summaryLabel: string) {
+  // Only the first line of the material follows the generated title, optional URL and timestamp.
+  return text.replace(
+    /^(# [^\r\n]+\r?\n\r?\n(?:来源：https?:\/\/[^\r\n]+\r?\n\r?\n)?保存于 [^\r\n]+\r?\n\r?\n)已有资讯摘要（非原文）：(?=\r?\n)/,
+    (_match, header: string) => header + summaryLabel,
+  );
+}
 export function learningPrompt(topic: LearningTopic, english = false) {
   const notes = topic.notes.trim().slice(-4000);
   const next = topic.next
@@ -39,7 +50,10 @@ export function learningPrompt(topic: LearningTopic, english = false) {
     .join("; ");
   const sources = topic.sources
     .slice(-2)
-    .map((source) => `${source.title}\n${source.url ?? ""}\n${source.text.slice(0, 2000)}`)
+    .map((source) => {
+      const text = displaySource(source.text, english ? "News summary:" : "资讯摘要：");
+      return `${source.title}\n${source.url ?? ""}\n${text.slice(0, 2000)}`;
+    })
     .join("\n\n");
   if (english)
     return `Help me learn “${topic.title}”. Your first reply should contain just ONE short, concrete question based on the notes or source material below. Start with the recorded next step, then wait for my attempt before giving a hint or explanation. The topic already exists; use ${topic.topic}.
@@ -84,6 +98,7 @@ export function LearningPage(
   const [destination, setDestination] = useState("");
   const [url, setUrl] = useState("");
   const [material, setMaterial] = useState("");
+  const isNewsSummary = !!props.source?.summary && material === props.source.summary;
   const { understanding, questions, next, completed } = props.draft;
   const changeDraft = (change: Partial<LearningDraft>) =>
     props.onDraft({ ...props.draft, ...change, operationId: crypto.randomUUID() });
@@ -123,7 +138,7 @@ export function LearningPage(
     setCompose(true);
     setTitle(props.source.title);
     setUrl(props.source.url ?? "");
-    setMaterial(props.source.text ?? "");
+    setMaterial(props.source.summary ?? "");
     setDestination("");
   }, [props.source]);
   const create = async () => {
@@ -131,15 +146,17 @@ export function LearningPage(
     setError("");
     setReceipt("");
     try {
+      const text =
+        isNewsSummary && material.trim() ? `${storedSummaryLabel}\n${material}`.trimEnd() : material.trim();
       const value = await props.startLearning({
         title: title.trim(),
         ...(destination ? { topic: destination } : {}),
-        ...(url.trim() || material.trim()
+        ...(url.trim() || text
           ? {
               source: {
                 title: title.trim(),
                 ...(url.trim() ? { url: url.trim() } : {}),
-                ...(material.trim() ? { text: material.trim() } : {}),
+                ...(text ? { text } : {}),
               },
             }
           : {}),
@@ -212,6 +229,7 @@ export function LearningPage(
           className={css.btn}
           onClick={() => {
             setCompose(true);
+            props.onSourceConsumed();
             setTitle("");
             setUrl("");
             setMaterial("");
@@ -289,11 +307,13 @@ export function LearningPage(
             <input disabled={busy} type="url" value={url} onChange={(event) => setUrl(event.target.value)} />
           </label>
           <label>
-            {t("已有摘要或粘贴的材料（可选）", "Existing summary or pasted material (optional)")}
+            {isNewsSummary
+              ? t("资讯摘要", "News summary")
+              : t("已有摘要或粘贴的材料（可选）", "Existing summary or pasted material (optional)")}
             <textarea
               disabled={busy}
               rows={5}
-              maxLength={128 * 1024}
+              maxLength={128 * 1024 - (isNewsSummary ? storedSummaryLabel.length + 1 : 0)}
               value={material}
               onKeyDown={(event) => {
                 if (
@@ -378,7 +398,7 @@ export function LearningPage(
                         </a>
                       </p>
                     )}
-                    <DocumentBody content={source.text} />
+                    <DocumentBody content={displaySource(source.text, t("资讯摘要：", "News summary:"))} />
                   </article>
                 ))}
               </details>

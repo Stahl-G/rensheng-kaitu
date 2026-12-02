@@ -41,7 +41,13 @@ export interface LibraryData {
   next?: string | null;
   sections: LibraryItem[];
   inbox: InboxEntry[];
-  notes: { file: string; title: string; kind: "笔记" | "决定"; status: string | null }[];
+  notes: {
+    file: string;
+    title: string;
+    kind: "笔记" | "决定";
+    status: string | null;
+    error?: "INVALID_DOCUMENT";
+  }[];
 }
 export function readLibrary(ws: Workspace, query: LibraryQuery = {}): LibraryData {
   const warnings: ReadWarning[] = [];
