@@ -10,6 +10,7 @@ import {
 } from "../src/drive.js";
 import { handoverPack } from "../src/handover.js";
 import { history, snapshot } from "../src/history.js";
+import { readHome, readHomeSources } from "../src/home.js";
 import { initWorkspace } from "../src/init.js";
 import { addRecords } from "../src/records.js";
 import { listTasks } from "../src/tasks.js";
@@ -59,8 +60,8 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
   const root = join(tmp(), "shared");
   fs.mkdirSync(join(root, "handoffs"), { recursive: true });
   fs.writeFileSync(join(root, "kaitu-backup.json"), manifest);
-  const handoff = (at: string, steps: string) =>
-    `---\nagent: 合成助手\nat: ${at}\n---\n## 做了什么\n\n建好文件夹。\n\n## 当前下一步\n\n${steps}\n## 未决 / 需要用户\n\n- 投哪个征文\n`;
+  const handoff = (at: string, steps: string, decisions = "已过时的问题") =>
+    `---\nagent: 合成助手\nat: ${at}\n---\n## 做了什么\n\n建好文件夹。\n\n## 当前下一步\n\n${steps}\n## 未决 / 需要用户\n\n${decisions}\n`;
   // 文件名的先后和 at 相反：按 at 认最新的一份。
   fs.writeFileSync(
     join(root, "handoffs/20261202T0900-a.md"),
@@ -69,6 +70,7 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
   const latest = handoff(
     "2026-12-02T08:00:00+08:00",
     "- [x] 建好文件夹\n- 写完第一节初稿\n  - 先列提纲\n1. [ ] 周六试跑 8 公里\n- **写完第一节初稿**\n",
+    "请决定以下事项：\n\n- [x] 已定稿\n- [ ] 投哪个征文？\n2) 从 A / B 里选一个。\n## 参考\n- 不在未决中",
   );
   fs.writeFileSync(join(root, "handoffs/20261201T2300-b.md"), latest);
   // 建库时的索引只有一条；之后别的 Agent 纠正了它，又记下一条 AI 估算。
@@ -113,6 +115,24 @@ it("按文件夹指南建的共享记忆可以直接打开，最新交接的下�
       ["周六试跑 8 公里", "proposed", "handoffs/20261201T2300-b.md"],
     ],
   );
+
+  const home = async () => readHome(await readHomeSources(current));
+  expect((await home()).handoffDecisions).toEqual({
+    file: "handoffs/20261201T2300-b.md",
+    items: ["投哪个征文？", "从 A / B 里选一个。"],
+  });
+  const followup = "handoffs/20261201T2000-c.md";
+  const english =
+    "---\r\nagent: c\r\nat: 2026-12-01T20:00:00-05:00\r\n---\r\n## Unresolved / needs user input\r\n";
+  current.writeText(followup, `${english}Should we submit in January?\r\n`);
+  current.writeText("handoffs/archive/newer.md", `${english.replace("2026-12-01", "2026-12-03")}Archived`);
+  current.writeText("handoffs/.20261204T0900-d.md.icloud", "");
+  expect((await home()).handoffDecisions).toEqual({
+    file: followup,
+    items: ["Should we submit in January?"],
+  });
+  current.writeText(followup, `${english}- None.\r\n- [x] 已确认\r\n`);
+  expect((await home()).handoffDecisions).toBeUndefined();
 
   // 云盘还没下载下来的任务文件也算已有待办：不补建议，免得下载后重复。
   const pending = join(tmp(), "pending");
