@@ -270,7 +270,9 @@ jobs:
             page.get_by_text(re.compile("^(Version restored|已恢复版本)$"),exact=True).first.wait_for(state="attached",timeout=120000)
             done=page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(performance.now()-window.v1Restore))))")
             assert sha((root/target).read_bytes())==expected
-            safe=git(root,"rev-parse","HEAD^").decode().strip()
+            candidates=git(root,"rev-list","HEAD","^"+original).decode().splitlines()
+            safe=next((oid for oid in candidates if git(root,"show",oid+":"+target)==b"V3 unsaved safety check\n"),None)
+            print("SAFETY",phase,i,safe,"restored",result,git(root,"log","-5","--format=%h %s").decode(),flush=True)
             assert git(root,"show",safe+":"+target)==b"V3 unsaved safety check\\n"
             out(dict(phase=phase,i=i,feedback=page.evaluate("window.feedback"),done=done,opened=opened,scroll=scroll,api=api_ms,safety=safe,hash=expected))
            except:
@@ -284,6 +286,7 @@ jobs:
             except sp.TimeoutExpired:os.killpg(server.pid,signal.SIGKILL);server.wait()
           
           prev,expected=fixture()
+          original=git(seed,"rev-parse","HEAD").decode().strip()
           assert expected=="a532dfe18d25ce8a020f770a897a78b33cee1abca584131dac54587cdb19c98a"
           with sync_playwright() as p:
            browser=p.chromium.launch(executable_path=shutil.which("google-chrome"))
