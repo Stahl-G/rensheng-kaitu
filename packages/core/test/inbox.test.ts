@@ -496,12 +496,12 @@ it("在两份文件之间让工作台写入，等待稳定时已报出数量", a
   try {
     const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
     for (const file of files) ws.writeText(file, file);
-    let count = 0;
+    const counts: number[] = [];
     let interleaved = false;
     const pending = processInbox(ws, {
       stableMs: 0,
       onProgress: (size) => {
-        count = size;
+        counts.push(size);
       },
       write: async (operation) => {
         const result = await operation();
@@ -512,10 +512,59 @@ it("在两份文件之间让工作台写入，等待稳定时已报出数量", a
         return result;
       },
     });
-    expect(count).toBe(2);
+    expect(counts).toEqual([2]);
     expect((await pending).notes).toHaveLength(2);
+    expect(counts).toEqual([2, 1, 0]);
     expect(interleaved).toBe(true);
     expect(ws.readText("me/interleaved.md")).toBe("记一条");
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("同名同原文的过期日程建议重送时复用回执，改过的内容仍可收进", async () => {
+  const ws = await clonedWorkspace();
+  const file = "inbox/agents/yesterday.proposal.json";
+  const submit = async (title: string) => {
+    ws.writeText(file, JSON.stringify({ date: "2000-01-01", title, start: "09:00", end: "09:30" }));
+    return processInbox(ws, { stableMs: 0 });
+  };
+  try {
+    const first = await submit("合成晨读");
+    expect(first.notes).toHaveLength(1);
+    expect(ws.readText(first.notes[0])).toContain("合成晨读");
+    const again = await submit("合成晨读");
+    expect(again.notes).toEqual([]);
+    expect(again.processed).toEqual([file]);
+    expect(inboxNotes(ws).filter((note) => note.content.includes("合成晨读"))).toHaveLength(1);
+    expect((await submit("合成午读")).notes).toHaveLength(1);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("轮前或两份之间暂停消费时将尚未收取的原件列入 pending", async () => {
+  const ws = await clonedWorkspace();
+  const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
+  try {
+    for (const file of files) ws.writeText(file, file);
+    const result = await processInbox(ws, {
+      stableMs: 0,
+      write: async (operation) => {
+        const value = await operation();
+        if (files.filter((file) => ws.exists(file)).length === 1)
+          ws.writeJson(
+            ".kaitu/organizer.json",
+            { consumer: { deviceId: "local", otherDeviceId: "other" } },
+            { internal: true },
+          );
+        return value;
+      },
+    });
+    expect(result.notes).toHaveLength(1);
+    expect(result.pending).toEqual(files.filter((file) => ws.exists(file)));
+    expect(result.pending).toHaveLength(1);
+    expect((await processInbox(ws, { stableMs: 0 })).pending).toEqual(result.pending);
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
   }

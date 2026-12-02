@@ -504,20 +504,27 @@ export async function processInbox(
     witness.set(file, stamp(ws, file, stat));
   }
   if (witness.size) {
-    options.onProgress?.(witness.size);
+    if (!phoneConsumerStatus(ws).paused) options.onProgress?.(witness.size);
     await setTimeout(stabilityDelay(newestChange, options.stableMs));
   }
   const ready = new Map<string, string>();
   const result = await options.write(() => processStableInbox(ws, options.stableMs, witness, ready));
+  let remaining = ready.size;
+  if (remaining !== witness.size) options.onProgress?.(remaining);
   for (const entry of ready) {
     // 让 HTTP 写请求有机会进入队列；每份重新取得收件箱锁并复核指纹。
     await setTimeout(0);
     await options.write(async () => {
-      if (phoneConsumerStatus(ws).paused) return;
+      if (phoneConsumerStatus(ws).paused) {
+        result.pending.push(entry[0]);
+        return;
+      }
+      const received = result.processed.length + result.notes.length;
       const acquired = await withInboxLock(ws, async () => {
         await applyObserved(ws, new Map([entry]), result);
       });
       if (!acquired) result.pending.push(entry[0]);
+      if (result.processed.length + result.notes.length > received) options.onProgress?.(--remaining);
     });
   }
   if (result.processed.length || result.notes.length)
@@ -542,7 +549,10 @@ async function processStableInbox(
 ) {
   const result = { processed: [] as string[], notes: [] as string[], pending: [] as string[] };
   observePhoneConsumer(ws, ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined);
-  if (phoneConsumerStatus(ws).paused) return result;
+  if (phoneConsumerStatus(ws).paused) {
+    for (const file of incomingFiles(ws)) result.pending.push(file);
+    return result;
+  }
   pullExternalHealthInbox(ws);
   if (!["inbox/agents", "inbox/health", "inbox/rejected"].some((dir) => ws.exists(dir))) return result;
   try {
@@ -785,7 +795,7 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
           }
           const note = errors.length || !prepared;
           if (note) result.notes.push(saveNote(ws, file, errors, sourceAgent(agent)));
-          if (seen && applied) {
+          if (seen && (applied || (note && file.endsWith(".proposal.json")))) {
             ledger.write({ ...ledger.read(), [seen]: { agent: sourceAgent(agent), records: [] } });
           }
           if (!note) {

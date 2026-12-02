@@ -45,6 +45,7 @@ import {
   normalizeLocale,
   onboardingStatus,
   pauseNoteIndex,
+  phoneConsumerStatus,
   pick,
   processInbox,
   pullCalendarSubscriptions,
@@ -452,14 +453,17 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         stableMs: options.inboxStableMs,
         write: workspaceWriter(),
         onProgress: (count) => {
+          if (closed || generation !== workspaceGeneration || inboxCount === count) return;
+          const starting = inboxCount === 0;
           inboxCount = count;
-          notify();
+          for (const client of clients) client.write(`event: inbox\ndata: ${count}\n\n`);
+          if (starting) notify();
         },
       })
         .then((result) => {
           if (closed || generation !== workspaceGeneration) return;
           if (result.processed.length || result.notes.length) notify();
-          if (result.pending.length) inboxAgain = true;
+          if (result.pending.length && !phoneConsumerStatus(ws).paused) inboxAgain = true;
         })
         .catch(() => {
           if (!closed && generation === workspaceGeneration) reportError();
@@ -828,6 +832,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                 : productMutations.has(method) && !backupRead
                   ? await exclusive(() => request(method, args))
                   : await request(method, args);
+        if (method === "selectPhoneConsumer" && !phoneConsumerStatus(ws).paused) scheduleInbox();
         if (method === "configureAutomation") await options.onAutomationChanged?.();
         if (productMutations.has(method) && !backupRead) notify();
         if (
@@ -894,7 +899,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         if (url.pathname === "/api/history") return json(res, 200, await history(ws));
         if (url.pathname === "/api/events") {
           res.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" });
-          res.write(": connected\n\n");
+          res.write(`event: inbox\ndata: ${activeInbox === workspaceGeneration ? inboxCount : 0}\n\n`);
           clients.add(res);
           req.on("close", () => clients.delete(res));
           return;

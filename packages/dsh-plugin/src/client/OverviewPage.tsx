@@ -329,6 +329,19 @@ function Overview({
     (import("@kaitu/core").HomeState & { inboxCount?: number }) | null
   >(null);
   const workspaceRoot = data?.root;
+  const inboxActive = !!homeState?.inboxCount;
+  const [liveInboxCount, setLiveInboxCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (!inboxActive) {
+      setLiveInboxCount(null);
+      return;
+    }
+    // 接收逐份计数时不触发首页、资料页等通用刷新。
+    const stream = new EventSource("/api/events");
+    stream.addEventListener("inbox", (event) => setLiveInboxCount(Number(event.data)));
+    return () => stream.close();
+  }, [inboxActive]);
+  const inboxCount = inboxActive ? (liveInboxCount ?? homeState?.inboxCount) : 0;
   const homeRoot = homeState?.data?.portrait?.root;
   // Today can identify the workspace before the full overview. During a move,
   // wait for the two projections to agree before opening the next conversation.
@@ -1621,9 +1634,9 @@ function Overview({
             ))}
           </details>
         ) : null}
-        {homeState?.inboxCount ? (
+        {inboxCount ? (
           <output className={css.small}>
-            {t(`正在收进 ${homeState.inboxCount} 份`, `Receiving ${homeState.inboxCount} files`)}
+            {t(`正在收进 ${inboxCount} 份`, `Receiving ${inboxCount} files`)}
           </output>
         ) : (
           guide === undefined &&
