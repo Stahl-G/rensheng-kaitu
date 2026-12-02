@@ -3,6 +3,19 @@ import filesCss from "./DshFiles.module.css";
 import css from "./Prototype.module.css";
 import { useT } from "./i18n.js";
 
+function fileErrorText(message: string, t: ReturnType<typeof useT>) {
+  const english: Record<string, string> = {
+    资料操作未完成: "The file operation failed. Try again.",
+    请选择要打开的资料: "Select a file to open.",
+    "本机程序状态不对 AI 开放": "AI cannot access local application state.",
+    "只能访问开图资料，程序目录不对 AI 开放":
+      "Choose a file in the Kaitu workspace. AI cannot access application folders.",
+    不能访问失效链接: "The link is broken. Choose the original file.",
+    "程序状态不对 AI 开放": "AI cannot access application state.",
+  };
+  return t(message, Object.hasOwn(english, message) ? (english[message] ?? message) : message);
+}
+
 export interface FileCandidate {
   path: string;
   kind: "file" | "directory";
@@ -57,7 +70,7 @@ export function FolderButton({
       >
         {busy ? t("正在选择…", "Choosing…") : t("选择文件夹…", "Choose folder…")}
       </button>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{fileErrorText(error, t)}</p>}
     </>
   );
 }
@@ -95,7 +108,7 @@ export function FilePicker({
           }
         })
         .catch((err) => {
-          if (active) setError(err.message);
+          if (active) setError(err instanceof Error ? err.message : String(err));
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -137,7 +150,7 @@ export function FilePicker({
       {loading && <output className={filesCss.notice}>{t("正在查找…", "Searching…")}</output>}
       {error && (
         <p className={filesCss.notice} role="alert">
-          {error}
+          {fileErrorText(error, t)}
         </p>
       )}
       {!loading && !error && !items.length && (
@@ -193,7 +206,7 @@ export function OpenPath({ path }: { path: string }) {
       <button type="button" className={css.link} disabled={busy} onClick={() => void open("reveal")}>
         {t("显示位置", "Reveal")}
       </button>
-      {error && <span role="alert">{error}</span>}
+      {error && <span role="alert">{fileErrorText(error, t)}</span>}
     </span>
   );
 }
