@@ -18,13 +18,13 @@ description: 用户提供体检报告时，提取指标和原文参考范围并�
 9. 先展示一屏指标、单位、参考范围和原件路径供用户核对。
 10. 确认后把原件复制进 health/files/，文件名使用日期与短英文标识。
 11. 写 `health/data/labs/YYYY-MM-DD-<slug>.json`。
-12. 文件结构为 date、items 数组、file；file 使用相对健康模块的原件路径。
+12. 每份 JSON 提供公共字段 id（新生成的 26 位大写 ULID）、ts（带时区的记录时间）、by（Agent 整理填 agent），以及 date（报告日期 YYYY-MM-DD）、items 数组、file（相对 health/ 的原件路径，如 files/2026-10-15-checkup.pdf）。
 13. 这是独立报告 JSON，不使用 `kaitu record add lab`。
 14. items 中每项包含 name、value、unit，其他字段按实际报告填写。
 15. 同一天多份报告用不同 slug，不覆盖已有报告。
 16. 运行 `kaitu validate health/data/labs`，修复结构问题。
 17. 运行 `kaitu snapshot -m "Agent 整理了体检报告"`。
-18. 引导 `kaitu ui` 在身体指标页核对报告与异常标记。
+18. 给出报告 JSON 和原件的工作区相对路径，方便逐项核对异常标记。
 19. 需要复查时只提出供用户与专业人员讨论的事项，不替用户下诊断。
 
 ## 确认点

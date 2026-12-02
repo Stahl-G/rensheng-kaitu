@@ -19,13 +19,13 @@ DSH 用 matter-draft（source、draft）。核对目标和已知现状，不确�
 
 并列入口是「从常用的 AI 搬来记忆」。按 import-chatgpt-memory 技能预览、勾选、确认，也可导入 ChatGPT 对话导出包。
 
-今天页的开始使用清单有六项，全部按实际数据计算：带来一件事并采纳、认识你（可选）、选事情、接数据、选 AI、第一份今天计划。
+今天页按 checklist.items 显示当前清单：选资料放哪、带来一件事并采纳、认识你（可选）、选事情、接数据、选 AI、第一份今天计划。完成状态来自本机选择和工作区数据。
 选事情、接数据、选 AI 都是可选面板，不要求做完才能使用：
 
 - 展示 content.starts，用 `kaitu onboarding choose --json '<选择对象>'` 保存 seen:true 和 starts。固定 ID 的模块下一步由程序去重。
-- 只接 status.sources 返回的数据。文件导入、财务、项目与关注方向均先预览再确认；项目/关注方向用 setup-preview、setup-confirm。
-  日历用 ICS 订阅，邮件聊天打开「AI 与连接」。跳过不算完成，没有选事情时先选事情。
-- builtin 进入问问设置，mine 进入「AI 与连接」继续使用原来的 AI，none 先不用。DSH 不提供内置问问。
+- 只接 status.sources 返回的数据。文件导入、财务、项目与关注方向均先预览再确认；项目/关注方向用 `kaitu onboarding setup-preview --json '<设置对象>'` 预览，经用户确认后用 `kaitu onboarding setup-confirm <token>` 保存。
+  日历用 ICS 订阅，邮件聊天打开「AI 与连接」。先选事情，再看每个来源的 done、skipped。在已选事情的前提下，启用工作区备份、无需来源、或有一项来源已接入或已跳过，都能满足清单的「接数据」；只有 done 才代表该来源已有数据。
+- builtin 进入问问设置，mine 进入「AI 与连接」继续使用原来的 AI，none 先不用。DSH 使用宿主的问问，首次引导不显示 builtin 选项。
   选择方式不等于已经连接成功。需要首份今天计划时运行 morning-plan，建议仍待确认。
 
 最后重读 status，说明实际保存、采纳和未完成项。今天页可查看下一步的原文，完成时记一句结果，或改到以后。
