@@ -13,9 +13,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { stateBinding } from "../state-binding.js";
-import { Workspace } from "../workspace.js";
+import { Workspace, isInside } from "../workspace.js";
 
 export const library = "资料";
 export const incoming = "收件箱";
@@ -24,23 +24,12 @@ const temporaryName = /^\.baidu-[a-f0-9-]{36}\.tmp$/;
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 
-function inside(root: string, file: string) {
-  const rel = relative(root, file);
-  return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
-}
-
 // The caller supplies fixed directory components, or a slug validated by projectDirectory.
 export function directory(root: string, parts: string[], create = false) {
   let current = root;
   for (const part of parts) {
     current = join(current, part);
-    if (create) {
-      try {
-        mkdirSync(current, { mode: 0o700 });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
+    if (create) mkdirSync(current, { recursive: true, mode: 0o700 });
     if (!lstatSync(current).isDirectory()) throw new Error("所选路径包含链接或非目录项");
   }
   return current;
@@ -49,7 +38,8 @@ export function directory(root: string, parts: string[], create = false) {
 export function openRelay(workspace: string, relay: string) {
   const root = realpathSync.native(workspace);
   const sync = realpathSync.native(relay);
-  if (inside(root, sync) || inside(sync, root)) throw new Error("请分别选择开图工作区与独立的网盘接力目录");
+  if (isInside(root, sync) || isInside(sync, root))
+    throw new Error("请分别选择开图工作区与独立的网盘接力目录");
   const config = join(directory(root, [".kaitu"]), "config.json");
   const configStat = lstatSync(config);
   if (!configStat.isFile() || configStat.nlink !== 1) throw new Error("请选择已有开图工作区");

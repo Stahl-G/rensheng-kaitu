@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { hasFrontmatter, parseFrontmatter } from "../frontmatter.js";
-import { redact } from "../handover.js";
 import { projectLogs, projectSummary } from "../project-page.js";
 import { type ProjectStatus, projectDirectory, projectStatus } from "../projects.js";
+import { redact } from "../redact.js";
 import { schemas } from "../schema.js";
 import { type Relay, appendFile, directory, hash, incoming, library, openRelay, plainFile } from "./files.js";
 

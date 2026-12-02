@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { stringifyFrontmatter } from "../frontmatter.js";
+import { inboxNotePaths } from "../inbox-notes.js";
 import { type Relay, appendFile, directory, hash, incoming, missing, plainFile } from "./files.js";
 
 const replyName = /^(\d{4}-\d{2}-\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.(?:md|txt)$/;
@@ -11,19 +12,12 @@ const replyLimit = 96 * 1024;
 // live or archive folder. Index names once per pull without opening other notes.
 function receivedNotes(relay: Relay) {
   const notes = new Map<string, string>();
-  const base = join(relay.ws.root, "inbox", "notes");
-  if (!lstatSync(base, { throwIfNoEntry: false })) return notes;
-  directory(relay.ws.root, ["inbox", "notes"]);
   for (const area of ["inbox/notes", "inbox/notes/done"]) {
-    const root = join(relay.ws.root, area);
-    if (!lstatSync(root, { throwIfNoEntry: false })) continue;
+    if (!lstatSync(join(relay.ws.root, area), { throwIfNoEntry: false })) continue;
     directory(relay.ws.root, area.split("/"));
-    for (const day of readdirSync(root, { withFileTypes: true })) {
-      if (!day.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(day.name)) continue;
-      for (const entry of readdirSync(join(root, day.name), { withFileTypes: true })) {
-        if (entry.isFile() && /^channel-[a-f0-9]{64}\.note\.md$/.test(entry.name))
-          notes.set(entry.name, `${area}/${day.name}/${entry.name}`);
-      }
+    for (const path of inboxNotePaths(relay.ws, area)) {
+      const name = basename(path);
+      if (/^channel-[a-f0-9]{64}\.note\.md$/.test(name)) notes.set(name, path);
     }
   }
   return notes;

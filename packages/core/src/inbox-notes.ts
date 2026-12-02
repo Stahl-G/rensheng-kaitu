@@ -176,63 +176,50 @@ export function noteMetadata(text: string): Record<string, unknown> {
   }
 }
 
-/** Count usable notes for summary views without reading their bodies. */
-export function countInboxNotes(ws: Workspace, directory = "inbox/notes") {
-  if (!ws.exists(directory)) return 0;
-  let count = 0;
+/** Enumerate only regular Markdown notes in dated folders, without reading their content. */
+export function* inboxNotePaths(ws: Workspace, directory = "inbox/notes", from?: string) {
+  if (!ws.exists(directory)) return;
   for (const date of readdirSync(ws.resolve(directory), { withFileTypes: true })) {
-    if (!date.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(date.name)) continue;
+    if (!date.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(date.name) || (from && date.name < from)) continue;
     const dir = `${directory}/${date.name}`;
     for (const entry of readdirSync(ws.resolve(dir), { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-      const path = `${dir}/${entry.name}`;
-      if (!ws.conflictCopy(path) && !ws.isUnavailable(path)) count++;
+      if (entry.isFile() && entry.name.endsWith(".md")) yield `${dir}/${entry.name}`;
     }
+  }
+}
+
+export function countInboxNotes(ws: Workspace, directory = "inbox/notes") {
+  let count = 0;
+  for (const path of inboxNotePaths(ws, directory)) {
+    if (!ws.conflictCopy(path) && !ws.isUnavailable(path)) count++;
   }
   return count;
 }
 
 export function inboxNotes(ws: Workspace, directory = "inbox/notes", options: { from?: string } = {}) {
-  if (!ws.exists(directory)) return [];
-  return readdirSync(ws.resolve(directory), { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isDirectory() &&
-        /^\d{4}-\d{2}-\d{2}$/.test(entry.name) &&
-        (!options.from || entry.name >= options.from),
-    )
-    .flatMap((entry) => {
-      const dir = `${directory}/${entry.name}`;
-      return readdirSync(ws.resolve(dir), { withFileTypes: true })
-        .filter((file) => file.isFile() && file.name.endsWith(".md"))
-        .flatMap((file) => {
-          const path = `${dir}/${file.name}`;
-          // 原文没变时不重新读取和解析。
-          const note = ws.scanParsed(path, "note", (content) => ({
-            content,
-            data: noteMetadata(content),
-            firstLine:
-              frontmatterBody(content)
-                .split("\n")
-                .find((line) => line.trim())
-                ?.trim() ?? "（空）",
-          }));
-          return note
-            ? [
-                {
-                  path,
-                  agent: noteAgent(note.data.agent),
-                  date: note.data.date ?? entry.name,
-                  kind: note.data.kind,
-                  investment: note.data.investment,
-                  content: note.content,
-                  firstLine: note.firstLine,
-                },
-              ]
-            : [];
-        });
-    })
-    .sort((a, b) => b.path.localeCompare(a.path));
+  const notes = [];
+  for (const path of inboxNotePaths(ws, directory, options.from)) {
+    const note = ws.scanParsed(path, "note", (content) => ({
+      content,
+      data: noteMetadata(content),
+      firstLine:
+        frontmatterBody(content)
+          .split("\n")
+          .find((line) => line.trim())
+          ?.trim() ?? "（空）",
+    }));
+    if (note)
+      notes.push({
+        path,
+        agent: noteAgent(note.data.agent),
+        date: note.data.date ?? basename(dirname(path)),
+        kind: note.data.kind,
+        investment: note.data.investment,
+        content: note.content,
+        firstLine: note.firstLine,
+      });
+  }
+  return notes.sort((a, b) => b.path.localeCompare(a.path));
 }
 
 export function findInboxNote(ws: Workspace, name: string, directory = "inbox/notes"): string | undefined {
