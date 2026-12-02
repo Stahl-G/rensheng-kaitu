@@ -8,15 +8,15 @@ export const ONBOARDING_EN = {
     first: "Name one thing you want to change",
   },
   matter: {
-    entry: "Name one thing you want to change",
-    question: "What have you wanted to change but haven't moved on yet?",
+    entry: "Starting point",
+    question: "What would you like to change?",
     examples: [
       {
         title: "I can't stick with eating well and training",
         text: "I want to eat healthier and work out three times a week, but I always drop off within two weeks.",
       },
       {
-        title: "I'm tired of my job but don't know what else to do",
+        title: "I want a career change",
         text: "I've been in my current job for four years and it feels flat, but I don't know what else I could do.",
       },
       {

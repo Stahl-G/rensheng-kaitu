@@ -366,7 +366,7 @@ export function LibraryPage({
                 {t("用手机发给开图", "Send from your phone")}
               </button>
               <button type="button" onClick={() => onAdd("organizer")}>
-                {t("让 Dot / Grok 挑邮件", "Let Dot / Grok pick email")}
+                {t("让 Dot / Grok 挑邮件", "Set up email selection")}
               </button>
             </>
           )}

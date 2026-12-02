@@ -1,17 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { expect, it } from "vitest";
 import * as packaged from "../dist/index.js";
 import {
+  buildPhoneToday,
   history,
   inboxNotes,
   listMemories,
   localDate,
+  observePhoneConsumer,
   parseFrontmatter,
+  phoneConsumerStatus,
   processInbox,
+  readOverviewPage,
   readRecords,
   readStatus,
+  selectPhoneConsumer,
   validateWorkspace,
 } from "../src/index.js";
 import { clonedWorkspace, tmp, workout } from "./helpers.js";
@@ -486,6 +492,88 @@ it("只在写队列外等待稳定，等待中新到或改写的原件留到下�
     expect((await scan).pending.sort()).toEqual([first, second]);
     expect(entered).toBe(true);
     expect((await processInbox(ws, { stableMs: 0 })).notes).toHaveLength(2);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("在两份文件之间让工作台写入，等待稳定时已报出数量", async () => {
+  const ws = await clonedWorkspace();
+  try {
+    const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
+    for (const file of files) ws.writeText(file, file);
+    const counts: number[] = [];
+    let interleaved = false;
+    const pending = processInbox(ws, {
+      stableMs: 0,
+      onProgress: (size) => {
+        counts.push(size);
+      },
+      write: async (operation) => {
+        const result = await operation();
+        if (files.filter((file) => ws.exists(file)).length === 1) {
+          ws.writeText("me/interleaved.md", "记一条");
+          interleaved = true;
+        }
+        return result;
+      },
+    });
+    expect(counts).toEqual([2]);
+    expect((await pending).notes).toHaveLength(2);
+    expect(counts).toEqual([2, 1, 0]);
+    expect(interleaved).toBe(true);
+    expect(ws.readText("me/interleaved.md")).toBe("记一条");
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("同名同原文的过期日程建议重送时复用回执，改过的内容仍可收进", async () => {
+  const ws = await clonedWorkspace();
+  const file = "inbox/agents/yesterday.proposal.json";
+  const submit = async (title: string) => {
+    ws.writeText(file, JSON.stringify({ date: "2000-01-01", title, start: "09:00", end: "09:30" }));
+    return processInbox(ws, { stableMs: 0 });
+  };
+  try {
+    const first = await submit("合成晨读");
+    expect(first.notes).toHaveLength(1);
+    expect(ws.readText(first.notes[0])).toContain("合成晨读");
+    const again = await submit("合成晨读");
+    expect(again.notes).toEqual([]);
+    expect(again.processed).toEqual([file]);
+    expect(inboxNotes(ws).filter((note) => note.content.includes("合成晨读"))).toHaveLength(1);
+    expect((await submit("合成午读")).notes).toHaveLength(1);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("轮前或两份之间暂停消费时将尚未收取的原件列入 pending", async () => {
+  const ws = await clonedWorkspace();
+  const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
+  try {
+    const other = JSON.stringify({
+      ...buildPhoneToday(await readOverviewPage(ws), new Date().toISOString(), ws),
+      generator: { kind: "computer", device_id: randomUUID() },
+    });
+    for (const file of files) ws.writeText(file, file);
+    const result = await processInbox(ws, {
+      stableMs: 0,
+      write: async (operation) => {
+        const value = await operation();
+        if (files.filter((file) => ws.exists(file)).length === 1) observePhoneConsumer(ws, other);
+        return value;
+      },
+    });
+    expect(result.notes).toHaveLength(1);
+    expect(result.pending).toEqual(files.filter((file) => ws.exists(file)));
+    expect(result.pending).toHaveLength(1);
+    expect((await processInbox(ws, { stableMs: 0 })).pending).toEqual(result.pending);
+    const local = phoneConsumerStatus(ws).deviceId;
+    if (!local) throw new Error("缺少本机消费者标识");
+    selectPhoneConsumer(ws, local);
+    expect((await processInbox(ws, { stableMs: 0 })).notes).toHaveLength(1);
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
   }
