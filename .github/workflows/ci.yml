@@ -25,11 +25,14 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
-      - run: pnpm build
+      # Package builds run tsc for every checked project, including both DSH configs.
+      - name: Build and typecheck
+        run: pnpm build
       - run: pnpm --filter @kaitu/dsh-plugin build:testsite
-      - run: pnpm typecheck
       - id: tests
-        run: pnpm test
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/kaitu-node-compile-cache
+        run: pnpm test ${{ runner.os == 'Windows' && '--maxWorkers=3' || '' }}
       - name: Diagnose Windows filesystem timeouts
         if: failure() && runner.os == 'Windows' && steps.tests.outcome == 'failure'
         shell: pwsh

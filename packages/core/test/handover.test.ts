@@ -31,6 +31,19 @@ import {
 } from "../src/index.js";
 import { clonedWorkspace } from "./helpers.js";
 
+it("换时区后，交接资料包按当前时区显示同一截止时刻", async () => {
+  const ws = await clonedWorkspace("Asia/Singapore");
+  const now = new Date("2026-11-01T09:30:00Z");
+  addRecord(
+    ws,
+    "task",
+    { title: "联系同事", status: "open", due: "2026-11-01T17:30:00+08:00" },
+    { by: "user" },
+  );
+  ws.writeText("me/rules.md", ws.readText("me/rules.md").replace("Asia/Singapore", "America/Los_Angeles"));
+  expect(handoverPack(ws, "en", now).text).toContain("联系同事 (by 2026-11-01T01:30:00-08:00)");
+});
+
 it("项目下一步的结果随资料包接续，撤销后从资料包移除", async () => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-project-handover-"));
   try {
@@ -156,6 +169,34 @@ it("贴回自己 AI 的回答：标签行、英文路径和 JSON 都读成待核
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("资料包按原有顺序用可读的记忆填满各组，跳过靠前的敏感或受限文件", async () => {
+  const ws = await clonedWorkspace();
+  const save = (file: string, type: "fact" | "person", day: number, sensitive = false) => {
+    ws.writeText(
+      `memory/${file}.md`,
+      stringifyFrontmatter({
+        type,
+        text: file,
+        updated: `2026-10-${String(day).padStart(2, "0")}`,
+        sensitive,
+      }),
+    );
+  };
+  save("credentials", "fact", 30);
+  save("private", "person", 30, true);
+  for (let day = 1; day <= 13; day++) {
+    save(`fact-${day}`, "fact", day);
+    save(`person-${day}`, "person", day);
+  }
+  const { sections } = handoverPack(ws, "zh-CN");
+  expect(sections.find((section) => section.id === "about")?.lines).toEqual(
+    Array.from({ length: 12 }, (_, i) => `- fact-${13 - i}`),
+  );
+  expect(sections.find((section) => section.id === "people")?.lines).toEqual(
+    Array.from({ length: 6 }, (_, i) => `- person-${13 - i}`),
+  );
 });
 
 it("资料包只带目标、结果、下一步和非敏感记忆；方向建议贴回后待采纳且不重复", async () => {

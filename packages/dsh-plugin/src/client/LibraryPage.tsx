@@ -131,10 +131,15 @@ export function LibraryPage({
   const t = useT();
   const locale = useLocale();
   const term = query.trim();
+  const debounce = useRef({ term: "", readyAt: 0 });
   const [found, setFound] = useState<{ term: string; notes: NoteSearchResult[]; error?: string }>();
   useEffect(() => {
-    let active = true;
+    const now = performance.now();
+    // 只从输入变化开始防抖；资料刷新要重查，但不能让同一个词再等一遍。
+    if (debounce.current.term !== term) debounce.current = { term, readyAt: now + 100 };
     if (!term || !data) return;
+    const remaining = Math.max(0, Math.ceil(debounce.current.readyAt - now));
+    let active = true;
     const timer = setTimeout(() => {
       void searchLibraryNotes(term).then(
         (notes) => {
@@ -144,7 +149,7 @@ export function LibraryPage({
           if (active) setFound({ term, notes: [], error: String(error) });
         },
       );
-    }, 100);
+    }, remaining);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -168,13 +173,6 @@ export function LibraryPage({
   const notes = searching && found?.term === term ? found.notes : [];
   const searchingNotes = searching && found?.term !== term;
   const noteCount = searchingNotes ? "…" : found?.error ? t("未完成", "incomplete") : notes.length;
-  const hints: Record<string, [string, string]> = {
-    calendar: ["添加日程或连接日历", "Add an event or connect a calendar"],
-    projects: ["记下正在做的项目", "Add a project you are working on"],
-    health: ["记录训练、饮食或睡眠", "Log training, meals or sleep"],
-    finance: ["导入账单并核对", "Import and review a statement"],
-    notes: ["记下笔记或一个决定", "Save a note or a decision"],
-  };
   return (
     <div className={styles.page}>
       <ReadWarnings warnings={data?.warnings} />
@@ -184,7 +182,7 @@ export function LibraryPage({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           aria-label={t("搜索资料", "Search library")}
-          placeholder={t("搜索原文、目标、笔记正文", "Search originals, goals and note contents")}
+          placeholder={t("搜索原文、目标和笔记", "Search originals, goals and notes")}
         />
       </div>
       {searching && !readError && (
@@ -245,9 +243,7 @@ export function LibraryPage({
                 </button>
               ))}
               {!searchingNotes && !found?.error && !originals.length && !goals.length && !notes.length && (
-                <p className={styles.meta}>
-                  {t("没有匹配的原文、目标或笔记正文", "No matching originals, goals or note contents")}
-                </p>
+                <p className={styles.meta}>{t("没有匹配结果", "No results")}</p>
               )}
             </>
           )}
@@ -344,7 +340,7 @@ export function LibraryPage({
         <div className={styles.ways}>
           {onAdd && (
             <button type="button" onClick={() => onAdd("file")}>
-              {t("选择导出的资料", "Choose an export")}
+              {t("导入文件", "Import a file")}
             </button>
           )}
           {capture && (
@@ -443,11 +439,7 @@ export function LibraryPage({
                     {section.count ?? "—"}
                   </span>
                 </button>
-                {section.count === 0 && hints[section.id] ? (
-                  <button type="button" className={css.link} onClick={() => open(section.id)}>
-                    {t(hints[section.id]?.[0] ?? "", hints[section.id]?.[1] ?? "")}
-                  </button>
-                ) : section.sources.length > 0 ? (
+                {section.sources.length > 0 ? (
                   <span className={styles.meta}>
                     {section.sources
                       .map((source) =>
@@ -698,10 +690,7 @@ export function InboxPage({
           </div>
           {filtered.length === 0 && (
             <p className={css.small}>
-              {t(
-                "这一页没有这类原文，可以切换筛选或加载更多。",
-                "No matching originals on this page. Change the filter or load more.",
-              )}
+              {t("本页没有符合筛选条件的原文", "No originals match this filter on this page.")}
             </p>
           )}
           <div className={inboxStyles.split}>
@@ -769,7 +758,7 @@ export function InboxPage({
                 </p>
                 <blockquote className={inboxStyles.original}>{selectedEntry.text}</blockquote>
                 <MediaPreview
-                  key={selectedEntry.file}
+                  key={`media:${selectedEntry.file}`}
                   content={selectedEntry.text}
                   attachment={selectedEntry.attachment}
                   load={loadMediaImage}
@@ -900,7 +889,7 @@ function InboxReview({
       {error && <p role="alert">{error}</p>}
       {matter?.draft && !matter.draft.paths?.length && (
         <>
-          <h2>{t("开图从这里整理出", "Organized from this original")}</h2>
+          <h2>{t("整理草稿", "Draft")}</h2>
           {editing ? (
             <form
               onSubmit={(event) => {
@@ -928,7 +917,7 @@ function InboxReview({
                 </label>
               ))}
               <button type="submit" className={`${css.btn} ${css["btn-primary"]}`} disabled={cannotAdopt}>
-                {t("对，就这样", "Looks right")}
+                {t("采纳草稿", "Adopt draft")}
               </button>
             </form>
           ) : (
@@ -936,7 +925,7 @@ function InboxReview({
               <p>{draft.goal}</p>
               <p>{draft.current}</p>
               <p>
-                {draft.next} · {t("进接下来", "Goes to next steps")}
+                {t("下一步", "Next step")} · {draft.next}
               </p>
               <button
                 type="button"
@@ -944,7 +933,7 @@ function InboxReview({
                 disabled={cannotAdopt}
                 onClick={() => void save()}
               >
-                {t("对，就这样", "Looks right")}
+                {t("采纳草稿", "Adopt draft")}
               </button>
             </>
           )}
@@ -1114,7 +1103,9 @@ export function NotesPage({
                 {row.file.startsWith("learning/")
                   ? t("在学", "Learning")
                   : t(row.kind, row.kind === "决定" ? "Decision" : "Note")}
-                {row.status ? ` · ${row.status}` : ""}
+                {row.error
+                  ? ` · ${t(`文件格式有误，请检查：${row.file}`, `Invalid file format. Check ${row.file}.`)}`
+                  : row.status && ` · ${row.status}`}
               </span>
             </button>
           ))

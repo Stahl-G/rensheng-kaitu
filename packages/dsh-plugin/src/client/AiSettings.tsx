@@ -2,7 +2,7 @@ import css from "./AiSettings.module.css";
 import { ChatGptConnection } from "./ChatGptConnection.js";
 import { DshAuthorization } from "./DshAuthorization.js";
 import base from "./Prototype.module.css";
-import { useT } from "./i18n.js";
+import { providerDisplayName, useT } from "./i18n.js";
 import { useAiConnection } from "./useAiConnection.js";
 
 export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
@@ -62,6 +62,7 @@ export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
   return (
     <form
       className={css.form}
+      aria-busy={saving}
       onSubmit={(event) => {
         event.preventDefault();
         void save();
@@ -69,17 +70,12 @@ export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
     >
       <p>
         {connected
-          ? t(`当前连接：${connected}`, `Current connection: ${connected}`)
+          ? t(
+              `当前连接：${connected.name} · ${connected.model}`,
+              `Current connection: ${providerDisplayName(connected.name, t)} · ${connected.model}`,
+            )
           : t("未连接 AI", "AI not connected")}
       </p>
-      {localOnly && (
-        <p>
-          {t(
-            "选择本机 Agent 并保存后，问问才会切换到该 Agent。",
-            "Ask switches to a local agent only after you select and save it.",
-          )}
-        </p>
-      )}
       <fieldset disabled={saving} className={css.fields}>
         {!localOnly && (
           <fieldset className={css.choices}>
@@ -92,10 +88,7 @@ export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
                   checked={form.choice === "builtin" && form.provider === official.id}
                   onChange={() => chooseProvider(official.id)}
                 />
-                <span>
-                  <b>{t("官方登录", "Official sign-in")}</b>
-                  <small>{t("使用 ChatGPT 计划", "Use your ChatGPT plan")}</small>
-                </span>
+                <b>{t("ChatGPT 计划", "ChatGPT plan")}</b>
               </label>
             )}
             <label>
@@ -106,10 +99,7 @@ export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
                 disabled={!manualProviders.length}
                 onChange={() => chooseProvider(manualDefault?.id ?? "")}
               />
-              <span>
-                <b>{t("手动配置", "Manual setup")}</b>
-                <small>{t("使用服务商的 API Key", "Use a provider API key")}</small>
-              </span>
+              <b>{t("其他 AI 服务", "Other AI providers")}</b>
             </label>
             <label>
               <input
@@ -173,7 +163,7 @@ export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
                 >
                   {manualProviders.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.name}
+                      {providerDisplayName(item.name, t)}
                     </option>
                   ))}
                 </select>
@@ -257,7 +247,10 @@ export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
                 </div>
                 {provider?.keyUrl && (
                   <a className={base.link} href={provider.keyUrl} target="_blank" rel="noreferrer">
-                    {t(`去 ${provider.name} 获取 Key ↗`, `Get a key from ${provider.name} ↗`)}
+                    {t(
+                      `去 ${provider.name} 获取 Key ↗`,
+                      `Get a key from ${providerDisplayName(provider.name, t)} ↗`,
+                    )}
                   </a>
                 )}
               </>
@@ -297,10 +290,15 @@ export function AiSettings(props: Parameters<typeof useAiConnection>[0]) {
           className={`${base.btn} ${base["btn-primary"]}`}
           disabled={loadingModels || (form.choice === "local" ? !form.agent : !form.model.trim())}
         >
-          {saving ? t("正在测试…", "Testing…") : t("测试连接", "Test connection")}
+          {form.choice === "local"
+            ? saving
+              ? t("正在选择…", "Selecting…")
+              : t("使用此 Agent", "Use this agent")
+            : saving
+              ? t("正在测试…", "Testing…")
+              : t("测试并连接", "Test and connect")}
         </button>
       </fieldset>
-      {saving && <output>{t("正在测试连接…", "Testing the connection…")}</output>}
       {notice && <output>{notice}</output>}
       {error && <p role="alert">{error}</p>}
     </form>

@@ -3,6 +3,7 @@ import { type IncomingMessage, type ServerResponse, createServer } from "node:ht
 import { KaituError, type Workspace, mcpToken } from "@kaitu/core";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import { exceptionCode, mcpErrorText } from "./errors.js";
 import { type ToolSet, createMcpServer, writeQueue } from "./server.js";
 
 function json(res: ServerResponse, status: number, error: string) {
@@ -55,7 +56,7 @@ export async function startMcpHttp(ws: Workspace, options: { port?: number; tool
       if (!session) {
         if (req.method !== "POST" || !isInitializeRequest(data)) return json(res, 400, "请先初始化 MCP 会话");
         if (sessions.size >= 64) return json(res, 503, "连接过多，请稍后重试");
-        const server = createMcpServer(ws, options.tools ?? "remote", write);
+        const server = createMcpServer(ws, options.tools ?? "remote", write, "remote-mcp");
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: randomUUID,
           enableJsonResponse: true,
@@ -78,13 +79,10 @@ export async function startMcpHttp(ws: Workspace, options: { port?: number; tool
       session.touched = Date.now();
       await session.transport.handleRequest(req, res, data);
     } catch (error) {
-      if (!res.headersSent)
-        json(
-          res,
-          error instanceof KaituError && error.code === "TOO_LARGE" ? 413 : 400,
-          error instanceof KaituError ? error.message : "MCP 请求未完成，请检查格式",
-        );
-      else if (!res.writableEnded) res.end();
+      if (!res.headersSent) {
+        const code = exceptionCode(error);
+        json(res, code === "TOO_LARGE" ? 413 : 400, mcpErrorText(code));
+      } else if (!res.writableEnded) res.end();
     }
   });
   await new Promise<void>((resolve, reject) => {

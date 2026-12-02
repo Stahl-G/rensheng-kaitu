@@ -151,6 +151,7 @@ function englishError(error: KaituError): string {
     USER_DECISION: "This change needs your confirmation in Kaitu.",
     BACKUP_BUSY: "Wait for the current sync to finish, then try again.",
     CLOUD_UNAVAILABLE: "Download the workspace files in your sync app, then try again.",
+    TARGET_EXISTS: "That folder already exists and was not overwritten. Choose a new folder.",
     READ_ONLY: "This workspace is read-only. Check its folder permissions.",
     INVALID_RECORD: "Check the record's required fields and values, then try again.",
     INVALID_CONFIG: "Check the settings and try again.",
@@ -336,8 +337,12 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       workspaceWriter()(operation).finally(notify),
     ),
   };
-  const request = (method: string, args: unknown[], write?: Parameters<typeof productRequest>[5]) =>
-    productRequest(ws, method, args, options.ask, calendarPush, write, services);
+  const request = (
+    method: string,
+    args: unknown[],
+    write?: Parameters<typeof productRequest>[5],
+    pendingVersionMessage?: string,
+  ) => productRequest(ws, method, args, options.ask, calendarPush, write, services, pendingVersionMessage);
   let atlasRoot = ws.root;
   const stopBackup = startWorkspaceBackup(ws, notify);
   const stopProjectSync = startProjectGithubSync(ws, notify);
@@ -383,6 +388,18 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       scheduleSave(messages.length ? versionDelay : snapshotDelay);
     }
   }
+  async function finishAskWrites(target?: string, movingStorage = false) {
+    await options.ask?.prepareRelocation(target);
+    try {
+      // The SDK can append a record until prepareRelocation has stopped it. moveStorage
+      // takes its own full source checkpoint after watching stops.
+      if (movingStorage) await versionQueue;
+      else await saveExternal();
+    } catch (error) {
+      options.ask?.relocate(ws.root);
+      throw error;
+    }
+  }
   async function saveExternalNow(changedOnly = false) {
     const own = [...new Set(messages)];
     messages = [];
@@ -419,11 +436,16 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     clearTimeout(inboxTimer);
     inboxTimer = setTimeout(() => {
       if (closed) return;
-      void exclusive(async () => {
-        const result = await processInbox(ws, { stableMs: options.inboxStableMs });
-        if (result.processed.length || result.notes.length) notify();
-        if (result.pending.length && !closed) scheduleInbox();
-      }).catch(reportError);
+      const generation = workspaceGeneration;
+      void processInbox(ws, { stableMs: options.inboxStableMs, write: workspaceWriter() })
+        .then((result) => {
+          if (closed || generation !== workspaceGeneration) return;
+          if (result.processed.length || result.notes.length) notify();
+          if (result.pending.length) scheduleInbox();
+        })
+        .catch(() => {
+          if (!closed && generation === workspaceGeneration) reportError();
+        });
     }, options.refreshDelayMs ?? 300);
   }
   function changedFile(file: string, invalidateHome = true) {
@@ -705,7 +727,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
           return json(res, 200, result);
         }
         const backupRead =
-          method === "workspaceBackup" && ["status", "prompts", "gh-status"].includes(String(args[0]));
+          method === "workspaceBackup" &&
+          ["status", "prompts", "gh-status", "inspect"].includes(String(args[0]));
         const relocate = method === "moveStorage" || (method === "workspaceBackup" && args[0] === "activate");
         let draftId: string | undefined;
         if (method === "openAi" && typeof args[0] === "string" && args[0].trim()) {
@@ -718,6 +741,11 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
               { internal: true, mode: 0o600 },
             ),
           );
+        }
+        if (method === "overview") {
+          const body = await home.readFullOverview();
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(body);
         }
         if (method === "home") {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
@@ -733,14 +761,26 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                     withoutSnapshotTimer(async () => {
                       workspaceGeneration++;
                       await calendarQueue;
-                      await saveExternal();
                       const opening = method === "workspaceBackup" && args[0] === "activate";
                       const target = opening ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
-                      await options.ask?.prepareRelocation(typeof target === "string" ? target : undefined);
+                      await finishAskWrites(
+                        typeof target === "string" ? target : undefined,
+                        method === "moveStorage",
+                      );
                       await phones.stop();
                       try {
                         await pauseWatching();
                         if (relocate) await options.onWorkspaceChanging?.();
+                        if (method === "moveStorage") {
+                          const oldRoot = ws.root;
+                          const pending = messages.splice(0);
+                          try {
+                            return await request(method, args, undefined, [...new Set(pending)].join("；"));
+                          } catch (error) {
+                            if (ws.root === oldRoot) messages.unshift(...pending);
+                            throw error;
+                          }
+                        }
                         return await request(method, args);
                       } finally {
                         try {
@@ -833,7 +873,15 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "接口不存在" });
         if (url.pathname === "/") {
           res.writeHead(200, { "Content-Type": MIME[".html"] });
-          const html = readFileSync(resolve(WEB_ROOT, "index.html"), "utf8");
+          const locale = resolvePreferences(
+            ws,
+            options.systemLocale ?? req.headers["accept-language"],
+          ).locale;
+          let html = readFileSync(resolve(WEB_ROOT, "index.html"), "utf8");
+          if (locale === "en")
+            html = html
+              .replace('<html lang="zh-CN"', '<html lang="en"')
+              .replace("<title>人生开图</title>", "<title>Kaitu</title>");
           return res.end(options.plugins ? html.replace("<html ", "<html data-plugins ") : html);
         }
         const path = resolve(WEB_ROOT, `.${decodeURIComponent(url.pathname)}`);
@@ -905,8 +953,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             return withoutSnapshotTimer(async () => {
               workspaceGeneration++;
               await calendarQueue;
-              await saveExternal();
-              await options.ask?.prepareRelocation();
+              await finishAskWrites();
               await phones.stop();
               const oldRoot = ws.root;
               try {
@@ -970,8 +1017,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             return withoutSnapshotTimer(async () => {
               workspaceGeneration++;
               await calendarQueue;
-              await saveExternal();
-              await options.ask?.prepareRelocation();
+              await finishAskWrites();
               await phones.stop();
               try {
                 await pauseWatching();

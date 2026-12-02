@@ -16,6 +16,7 @@ import base from "./OverviewPage.module.css";
 import v2 from "./Prototype.module.css";
 import { ReadWarnings } from "./ReadWarnings.js";
 import { SourceEvidence } from "./SourceEvidence.js";
+import { directionMessage, directionTimelineText } from "./direction-i18n.js";
 import { type Locale, useLocale, useT } from "./i18n.js";
 
 export interface DirectionsPageProps {
@@ -52,7 +53,7 @@ const states = {
   dismissed: "已忽略",
 };
 const statesEn = {
-  suggested: "AI suggestion · to adopt",
+  suggested: "AI suggestion · pending",
   active: "Trying",
   paused: "Paused",
   archived: "Archived",
@@ -105,7 +106,6 @@ const DIRECTION_EN: Record<string, string> = {
   为什么在意: "Why it matters",
   目前的假设: "Current hypothesis",
   仍然未知: "Still unknown",
-  需要认真看待的反面证据: "Contrary evidence to consider",
   最近的尝试: "Recent experiments",
   安排一个小尝试: "Plan a small experiment",
   补充依据或认识: "Add evidence or reflection",
@@ -187,7 +187,6 @@ function ClipboardDirections({
       className={`${v2.card} ${v2["sub-form"]}`}
       aria-label={t("用你常用的 AI 提方向", "Ask your own AI for directions")}
     >
-      <b>{t("用你常用的 AI 提方向", "Ask the AI you already use")}</b>
       <div className={v2["dialog-foot"]}>
         {copied && <output className={v2.small}>{copied}</output>}
         <button
@@ -202,9 +201,9 @@ function ClipboardDirections({
                 setPrompt(text);
                 try {
                   await navigator.clipboard.writeText(text);
-                  setCopied(t("已复制，去你的 AI 里粘贴发送", "Copied. Paste it into your AI and send"));
+                  setCopied(t("已复制提示词", "Prompt copied"));
                 } catch {
-                  setCopied(t("已显示在下面，请全选复制", "Shown below; select all and copy"));
+                  setCopied(t("未能复制，请手动复制提示词", "Copy failed. Copy the prompt manually."));
                   requestAnimationFrame(() => area.current?.select());
                 }
               } catch (err) {
@@ -213,7 +212,7 @@ function ClipboardDirections({
             })()
           }
         >
-          {t("1 · 复制提示词", "1 · Copy the research prompt")}
+          {t("复制含个人资料的提示词", "Copy prompt with personal notes")}
         </button>
       </div>
       {prompt && (
@@ -224,15 +223,12 @@ function ClipboardDirections({
         value={answer}
         disabled={busy}
         aria-label={t("AI 的回答", "The AI's answer")}
-        placeholder={t(
-          "2 · 把 AI 按【方向】格式回复的内容贴到这里",
-          "2 · Paste what the AI replied in the [Direction] format",
-        )}
+        placeholder={t("粘贴 AI 的方向建议", "Paste your AI’s direction suggestions")}
         onChange={(event) => setAnswer(event.target.value)}
       />
       {error && (
         <p role="alert" className={v2.error}>
-          {error}
+          {directionMessage(error, locale)}
         </p>
       )}
       <div className={v2["dialog-foot"]}>
@@ -248,8 +244,8 @@ function ClipboardDirections({
                 setAnswer("");
                 await done(
                   t(
-                    `加入了 ${result.ids.length} 个方向建议${result.skipped ? `，${result.skipped} 个已存在` : ""}，在下面采纳或选不感兴趣`,
-                    `Added ${result.ids.length} suggestions${result.skipped ? ` (${result.skipped} already there)` : ""}. Adopt or dismiss them below`,
+                    `加入了 ${result.ids.length} 个方向建议${result.skipped ? `，${result.skipped} 个已存在` : ""}`,
+                    `Suggestions added: ${result.ids.length}${result.skipped ? ` (${result.skipped} already added)` : ""}`,
                   ),
                 );
               })
@@ -257,7 +253,7 @@ function ClipboardDirections({
               .finally(() => setBusy(false));
           }}
         >
-          {busy ? t("正在读取…", "Reading…") : t("3 · 读取方向建议", "3 · Read the suggestions")}
+          {busy ? t("正在读取…", "Reading…") : t("导入建议", "Import suggestions")}
         </button>
       </div>
     </div>
@@ -438,12 +434,26 @@ export function DirectionsPage(props: DirectionsPageProps) {
         </button>
       </article>
     ));
+  // Goal actions and exploration history load independently. Keep this subtree mounted
+  // as that history arrives so a form opened immediately does not lose focus or its draft.
+  const planning = !selected && !form && (
+    <>
+      <h1>{t("方向", "Directions")}</h1>
+      {props.planningContent && (
+        <section className={css.planning} aria-label={t("想做成的事", "Things you want to get done")}>
+          <h2>{t("想做成的事", "Things you want to get done")}</h2>
+          {props.planningContent}
+        </section>
+      )}
+    </>
+  );
   if (!data)
     return (
-      <section className={css.page}>
+      <section className={css.page} aria-label={t("探索方向", "Directions")}>
+        {planning}
         {error ? (
           <p role="alert">
-            {error}
+            {directionMessage(error, locale)}
             <button type="button" className={base.link} onClick={() => void refresh()}>
               {label("重新读取")}
             </button>
@@ -464,15 +474,16 @@ export function DirectionsPage(props: DirectionsPageProps) {
     );
   return (
     <section className={css.page} aria-label={t("探索方向", "Directions")}>
+      {planning}
       <ReadWarnings warnings={data.warnings} />
       {error && (
         <p role="alert" className={base.notice}>
-          {error}
+          {directionMessage(error, locale)}
         </p>
       )}
       {generation && generation.status !== "idle" && (
         <output aria-live="polite">
-          {generation.error ?? generation.stage}
+          {directionMessage(generation.error ?? generation.stage, locale)}
           {generation.status === "running" ? "…" : ""}
         </output>
       )}
@@ -567,7 +578,7 @@ export function DirectionsPage(props: DirectionsPageProps) {
 
               {notes.some((n) => n.stance === "refutes") && (
                 <section>
-                  <h3>{label("需要认真看待的反面证据")}</h3>
+                  <h3>{label("反面证据")}</h3>
                   {noteItems(notes.filter((n) => n.stance === "refutes").slice(-2))}
                 </section>
               )}
@@ -672,7 +683,10 @@ export function DirectionsPage(props: DirectionsPageProps) {
                   {label("补充依据或认识")}
                 </button>
               </div>
-              {notes.length ? noteItems(notes) : <p className={base.muted}>{label("还没有资料")}</p>}
+              {noteItems(notes)}
+              {!notes.length && !direction.references?.length && (
+                <p className={base.muted}>{label("还没有资料")}</p>
+              )}
             </>
           )}
           {tab === "experiments" && (
@@ -729,7 +743,7 @@ export function DirectionsPage(props: DirectionsPageProps) {
                 <article key={entry.id}>
                   <time>{entry.at.replace("T", " ").slice(0, 16)}</time>
                   <span className={base.muted}>{entry.by === "user" ? label("你") : "AI"}</span>
-                  <p className={css.prose}>{entry.text}</p>
+                  <p className={css.prose}>{directionTimelineText(entry, locale)}</p>
                   {entry.before && (
                     <p className={base.muted}>
                       {t("此前假设：", "Previous hypothesis: ")}
@@ -763,13 +777,6 @@ export function DirectionsPage(props: DirectionsPageProps) {
         </>
       ) : (
         <>
-          <h1>{t("方向", "Directions")}</h1>
-          {props.planningContent && (
-            <section className={css.planning} aria-label={t("想做成的事", "Things you want to get done")}>
-              <h2>{t("想做成的事", "Things you want to get done")}</h2>
-              {props.planningContent}
-            </section>
-          )}
           <header className={css.listHeader}>
             <h2 className={v2.eyebrow}>{t("你在探索的方向", "Directions you're exploring")}</h2>
             <button
@@ -781,7 +788,12 @@ export function DirectionsPage(props: DirectionsPageProps) {
               {t("让 AI 提几个方向", "Ask AI for directions")}
             </button>
             {props.pasteDirections && (
-              <button type="button" className={v2.link} onClick={() => setClipboard(!clipboard)}>
+              <button
+                type="button"
+                className={v2.link}
+                aria-expanded={clipboard}
+                onClick={() => setClipboard(!clipboard)}
+              >
                 {t("用你常用的 AI 提方向", "Use your own AI")}
               </button>
             )}
@@ -807,7 +819,7 @@ export function DirectionsPage(props: DirectionsPageProps) {
                 [
                   ["current", t("当前", "Current")],
                   ["favorites", t("收藏", "Saved")],
-                  ["history", t("已归档", "Archived")],
+                  ["history", t("历史", "History")],
                 ] as const
               ).map(([id, title]) => (
                 <button type="button" key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>
@@ -837,7 +849,7 @@ export function DirectionsPage(props: DirectionsPageProps) {
                     data: { status },
                   });
                 } catch (err) {
-                  setError(String(err));
+                  setError(err instanceof Error ? err.message : String(err));
                 } finally {
                   setBusy(false);
                 }
@@ -932,13 +944,15 @@ export function DirectionsPage(props: DirectionsPageProps) {
               );
             })}
           </div>
-          {!!data.directions.length && !listedDirections.length && (
+          {!listedDirections.length && (
             <p className={base.muted}>
               {filter === "favorites"
                 ? t("还没有收藏的方向", "No saved directions")
                 : filter === "history"
-                  ? t("没有暂停或归档的方向", "Nothing paused or archived")
-                  : t("没有正在探索的方向", "Nothing in progress")}
+                  ? t("没有已归档或忽略的方向", "No archived or dismissed directions")
+                  : data.directions.length
+                    ? t("没有正在探索的方向", "No current directions")
+                    : t("还没有探索方向", "No directions yet")}
             </p>
           )}
           {!!props.goals?.length && (

@@ -17,6 +17,7 @@ export function CloudOrganizer({
 }) {
   const t = useT();
   const status = data.organizer;
+  const consumer = status.consumer;
   const agent = status.agent;
   const away = status.away;
   const backup = data.backup.connection;
@@ -46,26 +47,33 @@ export function CloudOrganizer({
     <div id="cloud-organizer" className={`${css.card} ${css["list-card"]}`}>
       <div className={css["switch-row"]}>
         <span>
-          <b>{agent?.name ?? t("还没设置", "Not set up yet")}</b>
-          <br />
-          <span className={css.small}>
-            {agent
-              ? t(`白天 ${time(agent.generatedAt)} 更新了手机`, `Updated phone at ${time(agent.generatedAt)}`)
-              : t("还没有整理员来过", "No organizer has visited yet")}
-            {status.daily
-              ? t(
-                  ` · ${status.daily.organizer} 写了 ${status.daily.date} 的每日整理`,
-                  ` · ${status.daily.organizer} wrote the ${status.daily.date} daily summary`,
-                )
-              : ""}
-          </span>
+          <b>{agent?.name ?? t("整理员尚未更新手机", "No phone updates from the organizer")}</b>
+          {agent && (
+            <>
+              <br />
+              <span className={css.small}>
+                {t(`${time(agent.generatedAt)} 更新了手机`, `Updated phone at ${time(agent.generatedAt)}`)}
+              </span>
+            </>
+          )}
+          {status.daily && (
+            <>
+              <br />
+              <span className={css.small}>
+                {t(
+                  `${status.daily.organizer} 写了 ${status.daily.date} 的每日整理`,
+                  `${status.daily.organizer} wrote the ${status.daily.date} daily summary`,
+                )}
+              </span>
+            </>
+          )}
         </span>
       </div>
-      {status.consumer?.otherDeviceId && (
+      {consumer?.otherDeviceId && (
         <div className={css.sum}>
           <b>{t("手机操作处理", "Phone action processing")}</b>
           <p>
-            {status.consumer.paused
+            {consumer.paused
               ? t("检测到另一台电脑，本机已暂停", "Another computer detected. Processing paused here.")
               : t("本机已允许处理", "Processing enabled here")}
           </p>
@@ -74,16 +82,16 @@ export function CloudOrganizer({
               <button
                 type="button"
                 className={css.btn}
-                onClick={() => void selectConsumer(status.consumer.deviceId)}
+                onClick={() => void selectConsumer(consumer.deviceId)}
               >
                 {t("由本机处理", "Process here")}
               </button>
               <button
                 type="button"
                 className={css.btn}
-                onClick={() => void selectConsumer(status.consumer.otherDeviceId as string)}
+                onClick={() => void selectConsumer(consumer.otherDeviceId as string)}
               >
-                {t("本机暂停，让另一台处理", "Pause here; use the other computer")}
+                {t("暂停本机处理", "Pause on this computer")}
               </button>
             </>
           )}
@@ -111,7 +119,7 @@ export function CloudOrganizer({
         <div className={css.sum}>
           <p>{t("先开启 GitHub 备份或同步盘", "Enable GitHub backup or a synced folder first")}</p>
           <button type="button" className={`${css.btn} ${css["btn-quiet"]}`} onClick={setup}>
-            {t("交给 Agent 的说明", "Instructions for your agent")}
+            {t("设置资料同步", "Set up workspace sync")}
           </button>
         </div>
       )}

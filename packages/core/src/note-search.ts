@@ -1,7 +1,7 @@
 import { type FSWatcher, readdirSync, watch } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { assertAgentPath } from "./agent-file-policy.js";
-import { excerpt, openIndex } from "./chat-search.js";
+import { excerpt, openIndex, querySearchIndex } from "./chat-search.js";
 import { readTopicStatus } from "./doing-page.js";
 import { KaituError } from "./errors.js";
 import { readLibraryDocument } from "./library.js";
@@ -189,16 +189,24 @@ async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
 }
 
 /** UI search reuses the existing local SQLite FTS5 index; warm queries read no note files. */
-export async function searchLibraryNotes(ws: Workspace, query: string): Promise<NoteSearchResult[]> {
+export function searchLibraryNotes(ws: Workspace, query: string): Promise<NoteSearchResult[]> {
+  return queryNoteIndex(ws, query.trim());
+}
+
+/** The Library landing page can start the rebuildable local index before any query is typed. */
+export async function prepareNoteIndex(ws: Workspace): Promise<void> {
+  await queryNoteIndex(ws, null);
+}
+
+async function queryNoteIndex(ws: Workspace, term: string | null): Promise<NoteSearchResult[]> {
   if (disposed.has(ws))
     throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-  const term = query.trim();
-  if (!term) return [];
+  if (term === "") return [];
   const pause = pauses.get(ws);
   if (pause) {
     if (!(await pause.done))
       throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-    return searchLibraryNotes(ws, query);
+    return queryNoteIndex(ws, term);
   }
   let state = indexes.get(ws);
   if (state && state.root !== ws.root) {
@@ -207,7 +215,7 @@ export async function searchLibraryNotes(ws: Workspace, query: string): Promise<
     } finally {
       resumeNoteIndex(ws);
     }
-    return searchLibraryNotes(ws, query);
+    return queryNoteIndex(ws, term);
   }
   if (!state) {
     state = { root: ws.root, dirty: null, errors: new Set() };
@@ -229,20 +237,12 @@ export async function searchLibraryNotes(ws: Workspace, query: string): Promise<
     await state.pending;
     if (indexes.get(ws) !== state)
       throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-    if (pauses.has(ws)) return searchLibraryNotes(ws, query);
+    if (pauses.has(ws)) return queryNoteIndex(ws, term);
   }
+  if (term === null) return [];
   const db = openIndex(ws);
   try {
-    const rows =
-      [...term].length < 3
-        ? db
-            .prepare(
-              "SELECT file, title, text FROM notes WHERE title LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\' LIMIT 50",
-            )
-            .all(...Array(2).fill(`%${term.replace(/[\\%_]/g, "\\$&")}%`))
-        : db
-            .prepare("SELECT file, title, text FROM notes WHERE notes MATCH ? ORDER BY rank LIMIT 50")
-            .all(`"${term.replace(/"/g, '""')}"`);
+    const rows = querySearchIndex(db, "notes", term, 50);
     return rows.map((row) => ({
       file: String(row.file),
       title: String(row.title),

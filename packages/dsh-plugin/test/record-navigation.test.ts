@@ -138,6 +138,24 @@ async function navigate(app: ReactTestRenderer, label: string) {
   });
 }
 
+test.each([
+  ["en-GB", "Main navigation"],
+  ["zh-TW", "主要导航"],
+])("unreadable preferences follow %s without saving", async (language, label) => {
+  vi.stubGlobal("navigator", { languages: [language] });
+  const loadPreferences = vi.fn().mockRejectedValue(new Error("Synthetic preference read failed"));
+  const savePreferences = vi.fn();
+  const { ws, app } = await setup({ loadPreferences, savePreferences });
+  try {
+    expect(loadPreferences).toHaveBeenCalledWith(language);
+    expect(app.root.findByType("nav").props["aria-label"]).toBe(label);
+    expect(savePreferences).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => app.unmount());
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
 test("Today opens the chosen project ahead of unrelated plans and returns to Today", async () => {
   const { ws, app, project } = await setup();
   try {

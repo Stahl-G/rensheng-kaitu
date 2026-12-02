@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readPreferences, savePreferences } from "../core/dist/index.js";
 
 // Bump when the notice or outgoing-data scope changes, including for existing installations.
-export const PRIVACY_NOTICE_VERSION = "2026-11-27.1";
+export const PRIVACY_NOTICE_VERSION = "2026-12-01.1";
 const ACTION = "https://kaitu.invalid/privacy";
 const summary = [
   [
@@ -40,6 +40,13 @@ const items = [
     [
       "问问的消息及为回答读取的资料（包括健康记录），会交给你配置的模型或 Agent 及其服务商。已开启的自动任务会在开始使用后恢复，按原设置读取和发送资料；完整 Agent 可读取工作区之外的文件。第三方如何留存和使用资料，依其政策。不开启 AI 也能使用开图。",
       "Ask messages and data read to answer them, health records included, go to your configured model or agent and its provider. Previously enabled automatic tasks resume after you get started and read and send data under their existing settings. Full agents can read files outside the workspace. Third-party retention and use follow their policies. You can use Kaitu without AI.",
+    ],
+  ],
+  [
+    ["首次整理", "First-time organization"],
+    [
+      "只保存原文不调用模型。用内置模型整理时，只把此次提交的文字去掉可识别的密钥和本机路径后发给所选模型。",
+      "Saving the original does not call a model. If you choose the built-in model to organize it, only this submission goes to that model, with recognized credentials and local paths removed.",
     ],
   ],
   [

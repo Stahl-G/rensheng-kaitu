@@ -14,16 +14,15 @@ Windows 10 / 11 x64 的 EXE 使用同一份开图功能包，安装、构建与�
 
 ```sh
 pnpm build
-node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' --dmg
+node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' --dsh-root /path/to/deepseek-harness --dmg
 ```
 
-输入为官方 DSH **0.2.2-rc.4、arm64** 应用；脚本拒绝其他内核版本。后处理工具默认来自
-`~/Developer/deepseek-harness-0.2.2-rc.4` 已安装的依赖，另需 macOS 的 Xcode Command Line Tools。
+输入为官方 DSH **0.2.2-rc.4、arm64** 应用；脚本拒绝其他内核版本。用 `--dsh-root` 显式传入已装好依赖的 DSH 源码目录，源码和输入 App 的版本都必须匹配开图 CLI 锁定的 DSH 版本。另需 macOS 的 Xcode Command Line Tools。
 输入应用和 DSH 源码保持只读，输出为 `dist/Kaitu.app`、`dist/Kaitu.dmg`。
 省略 `--dmg` 只生成应用。未设置签名变量时使用 ad-hoc 签名。
 
 可用 `--output /你的目录/Kaitu.app` 更换输出位置，DMG 总是在同一目录；已有输出不会被覆盖。
-用 `--dsh-root /源码目录` 更换 DSH 工具来源。`--dry-run` 会列出操作步骤，并读取真实输入应用校验内核版本、主入口与 arm64 架构；不会复制、写入或签名，空 `.app` 目录不能通过校验。
+`--dry-run` 会列出操作步骤，并读取真实输入应用校验内核版本、主入口与 arm64 架构；不会复制、写入或签名，空 `.app` 目录不能通过校验。
 
 脚本替换名称、图标和菜单品牌，保留 DSH 内部协议版本；关于面板显示开图功能版本、离线随包的官方 Powered by DeepSeek Harness Badge，以及宿主实际 DSH 版本。
 插件与初始化器随应用打包，运行时不依赖本仓库。自动更新源、强制更新查询与 `dsh://` 注册会移除。
@@ -56,7 +55,7 @@ Mac 和 Windows 打包宿主默认嵌入 `packages/desktop/update-public-key.pem
 
 ```sh
 pnpm build
-node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' \
+node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' --dsh-root /path/to/deepseek-harness \
   --payload-only dist/features-0.1.1 --payload-version 0.1.1
 node packages/desktop/package-update.mjs \
   --payload dist/features-0.1.1 --output dist/release-0.1.1 \
@@ -93,7 +92,7 @@ xcrun notarytool store-credentials kaitu-notary
 ```sh
 KAITU_SIGN_IDENTITY='Developer ID Application: 你的名称 (TEAMID)' \
 KAITU_NOTARY_PROFILE='kaitu-notary' \
-node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' \
+node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' --dsh-root /path/to/deepseek-harness \
   --output dist/release/Kaitu.app --dmg
 ```
 
@@ -116,8 +115,7 @@ Apple 的应用与 Helper 版本字段只写数字：例如 `0.1.1-rc.1` 的
 默认直接进入独立本地工作台，有今天、开图、资料、问问四个同级导航。查看资料、保存原文、打开地图和财务不要求模型或 API Key。
 「问问」首次打开提供已有 AI 的接手说明或内置 DeepSeek API Key 连接；凭据使用 DSH 的本机存储。
 
-工作区优先使用 `~/Library/Application Support/kaitu/current-workspace.json` 指向的有效目录，
-否则使用 `~/kaitu`，空目录会自动初始化。默认资料服务只监听本机随机端口，退出应用时停止。
+在 macOS 上，工作区优先使用 `~/Library/Application Support/kaitu/current-workspace.json` 记录的位置。记录无效或资料暂时不可用时，应用提示恢复资料位置。没有位置记录时沿用已有的 `~/kaitu`；全新安装默认使用 `~/kaitu-ai-memory`，空目录会自动初始化。默认资料服务只监听本机随机端口，退出应用时停止。
 应用移动后会自动更新内置插件路径。已存在的健康目标和任务保留，新用户不预填私人健康数值。第一次在问问连接内置 AI 后，以第二步对话框询问一次自动任务：每日整理 03:00、早间计划 07:30 默认开启，资讯搜索 08:00 默认关闭，按工作区时区执行。
 「开图 → 设置」可分别开关，已有用户不重新询问，已有任务不覆盖时间、内容或手动删除决定。
 自动任务由内置 AI 执行，应用运行时按需在后台启动该进程。

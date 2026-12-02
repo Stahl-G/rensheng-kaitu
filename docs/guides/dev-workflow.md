@@ -3,6 +3,21 @@
 生效：2026-10-19。这是唯一的流程文件，取代之前的三份提案（Codex 双角色版、Grok Bot 版、Claude 审批稿）。
 适用：在本仓库干活的所有 Agent。产品规范仍以 AGENTS.md 列出的文件为准。
 
+## 在当前仓库运行检查
+
+从仓库根目录执行与 [CI 工作流](../../.github/workflows/ci.yml) 相同的检查：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm build
+pnpm --filter @kaitu/dsh-plugin build:testsite
+pnpm typecheck
+pnpm test
+```
+
+CI 在 macOS 和 Windows 上分别运行。下文的 `pnpm check`、`scripts/needs-review.mjs` 和 `docs/release-smoke.md` 是当时提出的入口。当前仓库没有这些入口；检查用上面的命令，判断改动范围可运行 `git diff --name-only origin/main...HEAD` 并对照下文 §3。
+
 ## 1. 原则
 
 1. 现在速度优先。main 可以直接推；不配云端 CI，不开分支保护。什么时候再配，见 §9。

@@ -54,6 +54,7 @@ export async function apply(ctx: Context) {
   ctx.plugin({
     inject: [
       "slots",
+      "locale",
       "remote.kaitu",
       "remote.kaituFinance",
       "remote.pluginManager",
@@ -855,7 +856,7 @@ export async function apply(ctx: Context) {
             name: "sidebar.panellist",
             id: panel,
             order: 20,
-            label: () => "开图",
+            label: () => ctx.locale.resolveText({ zh: "开图", en: "Kaitu" }),
           },
           KaituMark,
         ),

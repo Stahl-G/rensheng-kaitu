@@ -24,7 +24,7 @@ import { PROVIDERS, StorageChoice } from "./StorageChoice.js";
 import { WorkspaceBackup, type WorkspaceBackupRequest } from "./WorkspaceBackup.js";
 import { aiHandover } from "./connections.js";
 import dshBadge from "./dsh-badge.png";
-import { type Locale, useT, versionText } from "./i18n.js";
+import { type Locale, providerDisplayName, useT, versionText } from "./i18n.js";
 
 export interface PersonalServices
   extends CalendarPushServices,
@@ -46,7 +46,7 @@ export interface PersonalServices
   ) => Promise<AutomationSettings>;
   exportWorkspace: () => Promise<{ name: string; base64: string }>;
   restoreVersion: (oid: string) => Promise<unknown>;
-  moveStorage: (path: string, drive: boolean, provider?: SyncProvider) => Promise<unknown>;
+  moveStorage: (path: string, drive: boolean, provider?: SyncProvider) => Promise<SettingsData["storage"]>;
   pickStorageFolder: () => Promise<string | null>;
   loadHandover: (locale?: Locale, includeFinance?: boolean) => Promise<HandoverPack>;
   configureFinanceAccess: (id: AgentConnectionId, allowed: boolean) => Promise<unknown>;
@@ -85,6 +85,8 @@ export function PersonalPages(
       restartGuide: () => void;
       refreshWorkspace: () => Promise<void>;
       onWorkspaceCreated: () => Promise<void>;
+      openMoveForm?: boolean;
+      onStorageConfirmed?: () => Promise<void>;
       subscribe?: (refresh: () => void) => () => void;
       onHandoverAnswer: (answer: string) => Promise<void>;
       locale: Locale;
@@ -104,7 +106,7 @@ export function PersonalPages(
   const [importing, setImporting] = useState(false);
   const [confirmCalendarRemoval, setConfirmCalendarRemoval] = useState(false);
   const [restore, setRestore] = useState<string | null>(null);
-  const [moving, setMoving] = useState(false);
+  const [moving, setMoving] = useState(props.openMoveForm ?? false);
   const [opening, setOpening] = useState<"activate" | "initialize" | null>(null);
   const [workspacePath, setWorkspacePath] = useState("");
   const [ai, setAi] = useState<SettingsData["ai"]>(null);
@@ -177,6 +179,16 @@ export function PersonalPages(
       setData((current) => (current ? { ...current, automation } : current));
     });
   const search = ai?.search;
+  const nativeSearch = search?.native;
+  const nativeName = nativeSearch && providerDisplayName(nativeSearch.name, t);
+  const nativeSearchIssue = () => {
+    if (!nativeSearch?.provider || nativeSearch.supported) return "";
+    const reason = nativeSearch.reason;
+    if (reason === "此账号登录通道未提供独立搜索接口，可添加搜索服务。")
+      return t("当前登录方式不提供独立搜索接口", "This sign-in method has no separate search API.");
+    if (reason && reason !== `${nativeSearch.name} 没有可用的自带搜索，可添加搜索服务。`) return reason;
+    return t(`${nativeSearch.name} 不支持自带搜索`, `Built-in search is unavailable for ${nativeName}.`);
+  };
   const selectedSearch = search?.providers.find((item) => item.id === searchProvider);
   const saveSearch = (remove = false) =>
     run(
@@ -260,8 +272,8 @@ export function PersonalPages(
       text: t(`${calendarErrors} 个日程需要处理`, `${calendarErrors} calendar items need attention`),
     });
   const storageName = (id: SyncProvider | undefined) => {
-    const item = PROVIDERS.find((entry) => entry.id === id) ?? PROVIDERS[0];
-    return t(item?.zh ?? "", item?.en ?? "");
+    const provider = PROVIDERS.find((entry) => entry.id === (id ?? "local"));
+    return provider ? t(provider.zh, provider.en) : String(id);
   };
   return (
     <div className={settingsCss.page}>
@@ -345,10 +357,10 @@ export function PersonalPages(
                         "ai",
                         ai
                           ? ai.configured
-                            ? `${ai.providerName ?? "AI"} · ${ai.model}`
+                            ? `${providerDisplayName(ai.providerName ?? "AI", t)} · ${ai.model}`
                             : t("还没连接", "Not connected")
                           : props.builtinAi
-                            ? t("打开 AI 设置查看", "Open AI settings to check")
+                            ? t("尚未读取", "Status unknown")
                             : t("由 DSH 管理", "Managed by DSH"),
                       ],
                       [
@@ -380,7 +392,7 @@ export function PersonalPages(
                           `${Object.values(data.automation.tasks).filter(Boolean).length} enabled`,
                         ),
                       ],
-                      ["plugins", t("查看已安装插件", "View installed plugins")],
+                      ["plugins", null],
                       ["about", data.version ?? t("本地工作台", "Local workbench")],
                     ] as const
                   ).map(([id, status]) => {
@@ -389,13 +401,13 @@ export function PersonalPages(
                     return (
                       <button type="button" key={id} onClick={() => select(id)}>
                         <span>{t(item[3], item[4])}</span>
-                        <strong>{status}</strong>
+                        {status && <strong>{status}</strong>}
                       </button>
                     );
                   })}
                 </div>
                 <button type="button" className={css.link} onClick={props.restartGuide}>
-                  {t("重新看一遍开始使用", "See Get started again")}
+                  {t("重新打开引导", "Open setup guide")}
                 </button>
               </>
             )}
@@ -534,15 +546,27 @@ export function PersonalPages(
                 {moving && (
                   <StorageChoice
                     storage={{ ...data.storage, github: !!data.backup.connection }}
-                    moveStorage={props.moveStorage}
+                    moveStorage={async (...args) => {
+                      const storage = await props.moveStorage(...args);
+                      ++loadAttempt.current;
+                      setData((previous) => (previous ? { ...previous, storage } : previous));
+                    }}
+                    workspaceBackup={props.workspaceBackup}
                     pickStorageFolder={props.pickStorageFolder}
                     submitLabel={t("迁移到这里", "Move here")}
-                    onDone={async (moved) => {
+                    onDone={async (moved, _github, opened) => {
+                      await props.onStorageConfirmed?.();
                       setMoving(false);
-                      if (moved) {
-                        await props.refreshWorkspace();
-                        setReceipt(t("资料已迁移", "Notes moved"));
-                      }
+                      if (!moved) return;
+                      setReceipt(
+                        opened
+                          ? t("已打开已有工作区", "Existing workspace opened")
+                          : t("资料已迁移", "Notes moved"),
+                      );
+                      void refresh();
+                      void props
+                        .refreshWorkspace()
+                        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                     }}
                   />
                 )}
@@ -556,6 +580,7 @@ export function PersonalPages(
                     subscribe={props.subscribe}
                     pickFolder={props.pickStorageFolder}
                     onActivated={props.refreshWorkspace}
+                    onRestored={props.onStorageConfirmed}
                   />
                 )}
                 <section className={css.sec}>
@@ -672,16 +697,12 @@ export function PersonalPages(
                   <AiSettings focusKey={props.aiKeyRequest} onSaved={refresh} onLoaded={setAi} />
                 ) : (
                   <section className={css.sec}>
-                    <h2 className={css.eyebrow}>{t("「问问」用的 AI", "The AI behind Ask")}</h2>
                     <div className={`${css.card} ${css["list-card"]}`}>
                       <div className={css.conn}>
                         <span className={css.logo} style={{ background: "var(--explore)" }}>
                           AI
                         </span>
                         <b>{t("由 DSH 管理", "Managed by DSH")}</b>
-                        <span className={css.small}>
-                          {t("使用 DSH 的模型设置", "Uses DSH model settings")}
-                        </span>
                         <button
                           type="button"
                           className={`${css.btn} ${css["btn-quiet"]}`}
@@ -695,7 +716,6 @@ export function PersonalPages(
                 )}
                 {ai?.configured && !data.automation.asked && (
                   <p>
-                    {t("要让开图每天帮你整理吗？", "Would you like Kaitu to organize each day?")}{" "}
                     <button type="button" className={css.link} onClick={() => select("automation")}>
                       {t("查看自动整理设置", "Review automation settings")}
                     </button>
@@ -709,16 +729,14 @@ export function PersonalPages(
                         {search.native?.configured
                           ? t(
                               `使用 ${search.native.name} 自带搜索`,
-                              `Using ${search.native.name} built-in search`,
+                              `Using ${providerDisplayName(search.native.name, t)} built-in search`,
                             )
                           : search.configured
                             ? t(`当前使用 ${search.name}`, `Using ${search.name}`)
-                            : t("先连接 AI，就能使用它自带的搜索", "Connect AI to use its built-in search")}
+                            : t("未配置搜索服务", "No search provider configured")}
                       </b>
-                      {search.native && !search.native.supported && (
-                        <p className={css.small}>
-                          {search.native.reason ?? t("当前服务没有自带搜索", "Built-in search unavailable")}
-                        </p>
+                      {nativeSearch?.provider && !nativeSearch.supported && (
+                        <p className={css.small}>{nativeSearchIssue()}</p>
                       )}
                       <details>
                         <summary className={css.link}>
@@ -804,11 +822,6 @@ export function PersonalPages(
               <>
                 {props.builtinAi && <AiSettings localOnly onSaved={refresh} onLoaded={setAi} />}
                 <section className={css.sec} id="local-ai">
-                  <div className={css["sec-head"]}>
-                    <h2 className={css.eyebrow}>
-                      {t("这台电脑上的 AI（进阶）", "AI on this computer (advanced)")}
-                    </h2>
-                  </div>
                   <div className={`${css.card} ${css.sum}`}>
                     <b>{t("接入支持 MCP 的客户端", "Connect an MCP client")}</b>
                     <details>
@@ -823,7 +836,7 @@ export function PersonalPages(
                         aria-label={t("AI 接手说明", "AI handover instructions")}
                         rows={5}
                         readOnly
-                        value={aiHandover(data.storage.root, "")}
+                        value={aiHandover(data.storage.root, "", props.locale)}
                         style={{ width: "100%" }}
                       />
                       <button
@@ -831,7 +844,8 @@ export function PersonalPages(
                         className={css.link}
                         onClick={() =>
                           void run(
-                            () => navigator.clipboard.writeText(aiHandover(data.storage.root, "")),
+                            () =>
+                              navigator.clipboard.writeText(aiHandover(data.storage.root, "", props.locale)),
                             t("接手说明已复制", "Instructions copied"),
                           )
                         }
@@ -873,9 +887,6 @@ export function PersonalPages(
             )}
             {section === "cloud-organizer" && (
               <section className={css.sec}>
-                <div className={css["sec-head"]}>
-                  <h2 className={css.eyebrow}>{t("云端整理员", "Cloud organizer")}</h2>
-                </div>
                 <CloudOrganizer
                   data={data}
                   copy={(text) =>
@@ -935,21 +946,25 @@ export function PersonalPages(
             )}
             {section === "phone" && (
               <section className={css.sec}>
-                <h2 className={css.eyebrow}>{t("开图 iPhone App", "Kaitu for iPhone")}</h2>
                 <div className={`${css.card} ${css["list-card"]}`}>
                   <div className={css["switch-row"]}>
                     <span>
-                      <b>{t("开图 iPhone（测试中）", "Kaitu for iPhone (beta)")}</b>
+                      <b>
+                        {t(
+                          "开图 iPhone（TestFlight 邀请测试）",
+                          "Kaitu for iPhone (TestFlight invite required)",
+                        )}
+                      </b>
                       <br />
                       <span className={css.small}>
                         {data.storage.mode === "local"
                           ? t(
-                              "手机直接打开和电脑同一个资料文件夹。资料现在只在这台电脑上，先放到 iCloud 云盘或 Google Drive。",
-                              "Your iPhone opens the same notes folder as this computer. It is only on this computer now; move it to iCloud Drive or Google Drive first.",
+                              "iPhone 需要 iCloud 云盘或 Google Drive 中的资料文件夹。",
+                              "iPhone needs a workspace in iCloud Drive or Google Drive.",
                             )
                           : t(
-                              `在 iPhone 上装开图（TestFlight 邀请测试），在「文件」里选中${storageName(data.storage.provider)}的「${data.storage.root.split(/[\\/]/).pop()}」文件夹，就能看今天、记一笔、采纳建议。`,
-                              `Install Kaitu on iPhone (TestFlight beta), then pick the “${data.storage.root.split(/[\\/]/).pop()}” folder in ${storageName(data.storage.provider)} from Files to see today, capture and adopt suggestions.`,
+                              `在 iPhone 的「文件」中打开 ${storageName(data.storage.provider)} 里的「${data.storage.root.split(/[\\/]/).pop()}」。`,
+                              `On your iPhone, open “${data.storage.root.split(/[\\/]/).pop()}” in ${storageName(data.storage.provider)} using Files.`,
                             )}
                       </span>
                     </span>
@@ -1023,23 +1038,12 @@ export function PersonalPages(
             )}
             {section === "automation" && (
               <section className={css.sec}>
-                <div className={css["sec-head"]}>
-                  <h2 className={css.eyebrow}>{t("自动整理", "Automatic organizing")}</h2>
-                </div>
                 <div className={`${css.card} ${css["list-card"]}`}>
                   {(
                     [
-                      [
-                        "morning",
-                        t("早间计划", "Morning plan"),
-                        t("排好今天的安排，等你确认", "Plans your day for you to confirm"),
-                      ],
+                      ["morning", t("早间计划", "Morning plan")],
                       ["organizer", t("每日整理", "Daily organizer")],
-                      [
-                        "news",
-                        t("资讯搜索", "News search"),
-                        t("按你关注的方向找新东西", "Finds new things on topics you follow"),
-                      ],
+                      ["news", t("资讯搜索", "News search")],
                     ] as const
                   ).map(([key, label]) => (
                     <div className={`${css["switch-row"]} ${css["auto-row"]}`} key={key}>

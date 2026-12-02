@@ -53,6 +53,44 @@ export function listTasks(
   });
 }
 
+/** A date-only deadline lasts through the workspace's local day; a timed one expires at its offset-aware instant. */
+export function deadlinePassed(due: string | null | undefined, localToday: string, now: Date): boolean {
+  return !!due && (due.length === 10 ? due < localToday : parseTs(due) < now);
+}
+
+/** Open steps share one ordering on the home page and in the overview. */
+export function nextStepOrder(today: string, timeZone: string, now: Date) {
+  type Step = { due?: string | null; priority?: string };
+  const deadlines = new Map<string, { overdue: boolean; day: string; instant: number }>();
+  const undated = { overdue: false, day: "9999-12-31", instant: Number.POSITIVE_INFINITY };
+  function deadline(due: Step["due"]) {
+    if (!due) return undated;
+    const cached = deadlines.get(due);
+    if (cached) return cached;
+    const dateOnly = due.length === 10;
+    const instant = dateOnly ? Number.POSITIVE_INFINITY : Date.parse(due);
+    if (Number.isNaN(instant)) return undated;
+    const value = {
+      overdue: dateOnly ? due < today : instant < now.getTime(),
+      day: dateOnly ? due : localDate(new Date(instant), timeZone),
+      instant,
+    };
+    deadlines.set(due, value);
+    return value;
+  }
+  const priority = (step: Step) => (step.priority === "high" ? 0 : step.priority === "low" ? 2 : 1);
+  return (a: Step, b: Step) => {
+    const first = deadline(a.due);
+    const second = deadline(b.due);
+    return (
+      Number(second.overdue) - Number(first.overdue) ||
+      priority(a) - priority(b) ||
+      first.day.localeCompare(second.day) ||
+      (first.instant === second.instant ? 0 : first.instant - second.instant)
+    );
+  };
+}
+
 export function tasksForToday(rows: StoredRecord[], timeZone: string, now = new Date()) {
   const today = localDate(now, timeZone);
   return (rows as Task[])
@@ -60,7 +98,7 @@ export function tasksForToday(rows: StoredRecord[], timeZone: string, now = new 
     .map((task) => ({
       ...task,
       dueToday: !!task.due && dueDay(task.due, timeZone) === today,
-      overdue: !!task.due && (task.due.length === 10 ? task.due < today : parseTs(task.due) < now),
+      overdue: deadlinePassed(task.due, today, now),
       remindToday: !!task.remind_at && localDate(parseTs(task.remind_at), timeZone) === today,
     }))
     .filter((task) => task.dueToday || task.overdue || task.remindToday);

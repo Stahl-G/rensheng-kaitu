@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { writeAgentsMd } from "./agents-md.js";
 import { assetsRoot } from "./assets.js";
-import { rememberWorkspace } from "./drive.js";
+import { isKaituFolder, rememberWorkspace } from "./drive.js";
 import { KaituError } from "./errors.js";
 import {
   beginGithubCliLogin,
@@ -18,7 +18,7 @@ import {
 import { parseGithubRepo, setGithubToken } from "./github.js";
 import { invalidateHistoryFile } from "./history.js";
 import { initWorkspace } from "./init.js";
-import { normalizeLocale, readPreferences, pick as translate } from "./locale.js";
+import { type Locale, locales, normalizeLocale, readPreferences, pick as translate } from "./locale.js";
 import { rememberOrganizer } from "./organizer.js";
 import { batchOverview, latestDaily, refreshOverview } from "./overview.js";
 import { type PhoneReceipt, phoneReceipts, writePhoneReceipts } from "./phone-receipts.js";
@@ -676,8 +676,10 @@ export function requestWorkspaceBackup(ws: Workspace) {
 export function workspaceBackupPrompts(
   ws: Workspace,
   repository: string,
-  selection: { text?: boolean; records?: boolean } = {},
+  selection: { text?: boolean; records?: boolean; locale?: Locale } = {},
 ) {
+  const locale = selection.locale ?? normalizeLocale(readPreferences().locale);
+  const t = (zh: string, en: string) => translate(locale, zh, en);
   const repo = parseGithubRepo(repository);
   const text = selection.text ?? state(ws).connection?.text ?? false;
   const records = selection.records ?? state(ws).connection?.records ?? false;
@@ -694,17 +696,35 @@ export function workspaceBackupPrompts(
       ? { executable: process.execPath, args: [entry], env: { ELECTRON_RUN_AS_NODE: "1" } }
       : null,
     create: [
-      `请把我的开图资料接到私有 GitHub 仓库 ${repo}。下面的 kaitu 指 ${kaitu}。`,
+      t(
+        `请把我的开图资料接到私有 GitHub 仓库 ${repo}。下面的 kaitu 指 ${kaitu}。`,
+        `Connect my Kaitu workspace to the private GitHub repository ${repo}. Use ${kaitu} for the kaitu commands below.`,
+      ),
       `1. kaitu backup connect ${repo} --create --via gh ${flags} --dir ${dir}`,
-      `2. kaitu backup status --dir ${dir}，确认是私有仓库、已同步。`,
-      `3. 在我的代码项目目录里运行 kaitu project memory --from <代码目录> --install --dir ${dir}，装上项目技能。`,
-      "之后按项目技能读写项目状态和日志。",
+      t(
+        `2. kaitu backup status --dir ${dir}，确认是私有仓库、已同步。`,
+        `2. Run kaitu backup status --dir ${dir} and verify that the repository is private and synced.`,
+      ),
+      t(
+        `3. 在我的代码项目目录里运行 kaitu project memory --from <代码目录> --install --dir ${dir}，装上项目技能。`,
+        `3. In my code project directory, install the project skill with kaitu project memory --from <code-directory> --install --dir ${dir}.`,
+      ),
+      t(
+        "之后按项目技能读写项目状态和日志。",
+        "Then follow the project skill to read and update the project status and log.",
+      ),
     ].join("\n"),
     connect: [
-      `请在这台设备接上我的开图私有仓库 ${repo}。`,
-      `1. kaitu backup restore ${repo} --to <新目录> --via gh`,
-      `2. kaitu backup connect ${repo} --via gh ${flags} --dir <新目录>`,
-      "3. 读 AGENT-README.md 和 OVERVIEW.md，告诉我现在的项目和下一步。",
+      t(
+        `请在这台设备接上我的开图私有仓库 ${repo}。`,
+        `Connect this device to my private Kaitu repository ${repo}.`,
+      ),
+      `1. kaitu backup restore ${repo} --to ${t("<新目录>", "<new-directory>")} --via gh`,
+      `2. kaitu backup connect ${repo} --via gh ${flags} --dir ${t("<新目录>", "<new-directory>")}`,
+      t(
+        "3. 读 AGENT-README.md 和 OVERVIEW.md，告诉我现在的项目和下一步。",
+        "3. Read AGENT-README.md and OVERVIEW.md, then tell me which projects are active and what comes next.",
+      ),
     ].join("\n"),
   };
 }
@@ -839,6 +859,7 @@ export async function workspaceBackupRequest(
   const args = z
     .object({
       repo: z.string().optional(),
+      locale: z.enum(locales).optional(),
       via: z.enum(["gh", "token"]).optional(),
       token: z.string().optional(),
       text: z.boolean().optional(),
@@ -888,6 +909,14 @@ export async function workspaceBackupRequest(
         throw new Error(pick("请选择冲突文件和保留版本", "Choose a file and version"));
       return resolveWorkspaceBackup(ws, args.path, args.choice);
     }
+    case "inspect": {
+      if (!args.root || !isAbsolute(args.root))
+        throw new KaituError(
+          pick("请选择资料文件夹的完整路径", "Choose an absolute workspace folder path"),
+          "BAD_ARGS",
+        );
+      return { root: args.root, kaitu: isKaituFolder(args.root) };
+    }
     case "initialize":
     case "activate": {
       if (active.has(ws))
@@ -915,7 +944,12 @@ export async function workspaceBackupRequest(
         });
         return { root: initialized.root };
       }
-      const opened = new Workspace(args.root);
+      let opened = new Workspace(args.root);
+      // 按文件夹指南或纯 Git 模板建的共享记忆（根目录有 kaitu-backup.json）直接接管：只补缺的文件。
+      if (!opened.exists(".kaitu/config.json") && existsSync(join(args.root, manifest)))
+        opened = await initWorkspace(args.root, {
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        });
       if (!opened.exists(".kaitu/config.json"))
         throw new KaituError(
           pick(

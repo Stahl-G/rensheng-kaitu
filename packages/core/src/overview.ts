@@ -3,22 +3,22 @@ import { join, posix } from "node:path";
 import { agentPathResolver } from "./agent-file-policy.js";
 import { AI_NETWORK_RULES } from "./ai-instructions.js";
 import { templateDir } from "./assets.js";
-import { normalizeHandoff, normalizeNow } from "./doc-input.js";
+import { normalizeNow } from "./doc-input.js";
 import { agentReadFilter } from "./exposure.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
+import { readHandoffs } from "./handoffs.js";
 import { listRecordTypes, recordFilePattern } from "./modules.js";
 import { containsKey } from "./redact.js";
 import { schemas } from "./schema.js";
 import { readStatus } from "./status.js";
 import { syncMode } from "./sync-location.js";
-import { localDate, timeZoneNotice } from "./time.js";
+import { deadlinePassed } from "./tasks.js";
+import { displayLocalTime, localDate, shiftDate, timeZoneNotice } from "./time.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
-export function renderAgentReadme(ws: Workspace, now: Date, page: UserPage): string {
+export function renderAgentReadme(page: UserPage): string {
   return `# 开图云端 Agent：任务入口
-
-${timeZoneNotice(ws.timeZone(), now)}
 
 ${userPageLine(page)}
 
@@ -32,7 +32,8 @@ ${userPageLine(page)}
 
 ## 写入边界
 
-- 交新文件，不建收件箱子目录、不覆盖已有文件。只更新自己做过的项目 STATUS.md 与 log.md；项目链接目录只读。
+- 只交新文件，不建收件箱子目录、不改已有文件，包括各模块与项目的 STATUS.md、log.md；进展和下一步写进交接，整理员按 ORGANIZER.md 合并。项目链接目录只读。
+- 时间用 ISO 8601 带偏移，按用户当前所在地的时间写；不知道所在地就用 \`me/rules.md\` 的 timezone，没有它才用运行环境的时区，不要猜。「明天」「下午」这类说法按同一个时区换算。
 - 档案、偏好、目标、规则保留原内容，建议交到收件箱；用户明确授权的修改按确认范围执行。收件箱不接受删除、恢复、规则或目标修改。
 - 日程建议等待用户确认；敏感记忆须用户明确要求。记忆替换只交 replaces 候选，用户确认前保留旧条。
 - \`.kaitu/\`、版本库、密钥由程序管理。RECORDS.md、ORGANIZER.md、AGENT-README.md、AGENTS.md 与 OVERVIEW.md 由本机维护；USER.md 与手机文件只由整理员按 ORGANIZER.md 更新。
@@ -54,27 +55,9 @@ export function renderOrganizer(): string {
 }
 
 function recentHandoffs(ws: Workspace) {
-  const entries: { file: string; agent: string; at: string; next: string }[] = [];
-  if (!ws.exists("handoffs")) return entries;
-  for (const entry of readdirSync(ws.resolve("handoffs"), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-    const file = `handoffs/${entry.name}`;
-    if (ws.scanText(file) === undefined) continue;
-    try {
-      const parsed = parseFrontmatter<{ agent: string; at: string }>(ws.readText(file));
-      const body = parsed.body;
-      const data = normalizeHandoff(parsed.data, file, ws.timeZone()) as { agent: string; at: string };
-      if (!schemas().builtin("handoff.schema.json")(data)) continue;
-      const section = body.split(/^## (?:当前)?下一步[^\S\n]*\r?\n/m)[1]?.split(/^## /m)[0] ?? "";
-      const next = /^\s*(?:[-*+]|\d+[.)]) (.+)$/m.exec(section)?.[1] ?? "待补";
-      entries.push({ file, ...data, next });
-    } catch {
-      // 格式错误交给 validate 报告，不阻断现状刷新。
-    }
-  }
-  return entries
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.file.localeCompare(a.file))
-    .slice(0, 3);
+  return readHandoffs(ws)
+    .slice(0, 3)
+    .map(({ steps, ...handoff }) => ({ ...handoff, next: steps[0] ?? "待补" }));
 }
 
 const userPageEnd = "用户近况到此结束";
@@ -201,10 +184,6 @@ function userPageSection(body: string): string | undefined {
   return section?.split(/^## /m)[0]?.trim();
 }
 
-function previousDay(date: string): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-}
-
 function judgeUserPage(
   ws: Workspace,
   now: Date,
@@ -215,7 +194,7 @@ function judgeUserPage(
 ): UserPage {
   const problems = checkUserPage(ws, body, text);
   if (problems.length) return { state: "invalid", organizer, date, problems };
-  const fresh = date >= previousDay(localDate(now, ws.timeZone()));
+  const fresh = date >= shiftDate(localDate(now, ws.timeZone()), -1);
   return { state: fresh ? "ok" : "stale", organizer, date, problems };
 }
 
@@ -325,31 +304,37 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   if ([".kaitu/config.json", "NOW.md", "me/rules.md"].some((file) => ws.scanText(file) === undefined))
     return result;
   const data = readStatus(ws, now, true);
+  const timeZone = ws.timeZone();
+  const display = (value: string) => displayLocalTime(value, timeZone);
   const lines = [
     `# 开图现状 · ${data.today}`,
     "",
     `生成时间：${now.toISOString()}`,
     "",
-    timeZoneNotice(ws.timeZone(), now),
+    timeZoneNotice(timeZone, now),
     "",
     `待确认建议：${data.now.pending}`,
     `${data.inboxNotes} 条待整理笔记`,
     "",
-    `## 今天（${ws.timeZone()}）`,
+    `## 今天（${timeZone}）`,
     "",
   ];
   for (const block of data.now.blocks) {
     lines.push(`- ${block.start ?? ""}–${block.end ?? ""} ${block.title}（${block.kind} / ${block.status}）`);
   }
   if (!data.now.blocks.length) lines.push("暂无安排。");
-  if (data.now.date !== data.today) {
+  if (data.now.date && data.now.date !== data.today) {
     // 过期计划仍是接力证据，明确标出日期，避免把它混入今天或在更新时丢掉变化。
     try {
       const plan = normalizeNow(parseFrontmatter(ws.readText("NOW.md")).data) as {
         date: string;
         blocks: { start?: string; end?: string; title: string; status: string }[];
       };
-      lines.push("", `## 最近计划（${plan.date}）`, "");
+      lines.push(
+        "",
+        `## ${plan.date < data.today ? "历史计划 · 已过期" : "后续计划 · 未到日期"}（${plan.date}）`,
+        "",
+      );
       for (const block of plan.blocks)
         if (block && typeof block.title === "string")
           lines.push(`- ${block.start ?? ""}–${block.end ?? ""} ${block.title}（${block.status}）`);
@@ -365,7 +350,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   lines.push("", "## 最近交接", "");
   const handoffs = recentHandoffs(ws);
   for (const handoff of handoffs) {
-    lines.push(`- ${handoff.agent} · ${handoff.at} · 下一步：${handoff.next}（${handoff.file}）`);
+    lines.push(`- ${handoff.agent} · ${display(handoff.at)} · 下一步：${handoff.next}（${handoff.file}）`);
   }
   if (!handoffs.length) lines.push("暂无交接记录。");
   lines.push("", "## 待办与提醒", "");
@@ -376,10 +361,15 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
       task.remindToday && "今天提醒",
     ].filter(Boolean);
     lines.push(
-      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${task.due}` : ""}${task.remind_at ? ` 提醒：${task.remind_at}` : ""}`,
+      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${display(task.due)}` : ""}${task.remind_at ? ` 提醒：${display(task.remind_at)}` : ""}`,
     );
   }
   if (!data.tasks.length) lines.push("今天没有到期或提醒的待办，也没有过期项。");
+  const stepLine = (next: { title: string; status: string; due?: string | null }) => {
+    const overdue =
+      (next.status === "todo" || next.status === "proposed") && deadlinePassed(next.due, data.today, now);
+    return `- ${next.title}（${next.status}${overdue ? " / 已过期" : ""}）${next.due ? ` 截止：${display(next.due)}` : ""}`;
+  };
   lines.push("", "## 模块进度与下一步", "");
   for (const module of data.modules) {
     lines.push(`### ${module.module}（${module.file}）`, "");
@@ -387,7 +377,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
       const p = module.progress;
       lines.push(`${p.label}：${p.current} / ${p.target} ${p.unit ?? ""}`, "");
     }
-    for (const next of module.next ?? []) lines.push(`- ${next.title}（${next.status}）`);
+    for (const next of module.next ?? []) lines.push(stepLine(next));
     lines.push("");
   }
   lines.push("## 项目", "");
@@ -398,7 +388,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
       `近 7 天：字数变化 ${project.recent7.words ?? "待补"}；${project.recent7.commits} 次提交`,
       `最近进展：${project.lastLogDate ?? "待补"}`,
     );
-    for (const next of project.next) lines.push(`- ${next.title}（${next.status}）`);
+    for (const next of project.next) lines.push(stepLine(next));
     lines.push("");
   }
   const r = data.recent7;
@@ -417,7 +407,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   // 接力说明与整理规则随版本维护，GitHub 与同步盘使用同一份入口。
   if (user.text) put("USER.md", user.text);
   if (syncMode(ws.root) === "drive" || workspaceBackupEnabled(ws))
-    put("AGENT-README.md", renderAgentReadme(ws, now, user.page));
+    put("AGENT-README.md", renderAgentReadme(user.page));
   put("ORGANIZER.md", renderOrganizer());
   const text = lines.join("\n");
   // 内容不变时保留原生成时间，避免派生文件持续改动。

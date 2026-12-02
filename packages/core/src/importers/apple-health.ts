@@ -3,7 +3,7 @@ import { Unzip, UnzipInflate } from "fflate";
 import { SaxesParser } from "saxes";
 import { KaituError } from "../errors.js";
 import type { SleepStageName } from "../sleep-stages.js";
-import { isoInZone, localDate, localTimeToInstant, parseTs } from "../time.js";
+import { isoInZone, localDate, localTimeToInstant, parseTs, shiftDate } from "../time.js";
 import type { Workspace } from "../workspace.js";
 import { type BatchOptions, type Candidate, candidate, importBatch } from "./batch.js";
 
@@ -38,10 +38,6 @@ interface Session extends Segment {
 
 function healthDate(value: string): Date {
   return parseTs(value.replace(" ", "T").replace(/ ([+-]\d{2})(\d{2})$/, "$1:$2"));
-}
-
-function nextDay(day: string): string {
-  return new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
 }
 
 function sessions(segments: Segment[]): Session[] {
@@ -367,7 +363,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
         let cursor = +start;
         do {
           const day = localDate(new Date(cursor), zone);
-          const until = Math.min(+end, +localTimeToInstant(`${nextDay(day)}T00:00:00`, zone));
+          const until = Math.min(+end, +localTimeToInstant(`${shiftDate(day, 1)}T00:00:00`, zone));
           const fraction = +end === +start ? 1 : (until - cursor) / (+end - +start);
           const types = daily.get(day) ?? new Map<string, Map<string, number>>();
           const sources = types.get(type) ?? new Map<string, number>();
@@ -401,7 +397,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
       if (
         window &&
         (+localTimeToInstant(`${date}T00:00:00`, zone) < +window.start ||
-          (+localTimeToInstant(`${nextDay(date)}T00:00:00`, zone) > +(window.end ?? window.exportedAt) &&
+          (+localTimeToInstant(`${shiftDate(date, 1)}T00:00:00`, zone) > +(window.end ?? window.exportedAt) &&
             (window.end !== undefined || date !== today || localDate(window.exportedAt, zone) !== date)))
       ) {
         ignored.partial_day = (ignored.partial_day ?? 0) + 1;

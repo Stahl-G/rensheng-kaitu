@@ -1,6 +1,7 @@
 import type { SyncProvider } from "@kaitu/core";
 import { useState } from "react";
 import css from "./Prototype.module.css";
+import type { WorkspaceBackupRequest } from "./WorkspaceBackup.js";
 import { useT } from "./i18n.js";
 
 // GitHub 不是同步盘：资料放在这台电脑，再接上私有仓库同步。
@@ -15,8 +16,8 @@ export const PROVIDERS: {
   { id: "local", zh: "仅存这台电脑", en: "This computer only" },
   { id: "icloud", zh: "iCloud 云盘", en: "iCloud Drive", key: "icloud" },
   { id: "google-drive", zh: "Google Drive", en: "Google Drive", key: "drive" },
-  { id: "nutstore", zh: "坚果云", en: "Nutstore (坚果云)", key: "nutstore" },
-  { id: "folder", zh: "其他同步盘的文件夹", en: "A folder another sync app syncs" },
+  { id: "nutstore", zh: "坚果云", en: "Nutstore", key: "nutstore" },
+  { id: "folder", zh: "其他同步盘的文件夹", en: "Other synced folder" },
 ];
 
 export interface StorageInfo {
@@ -25,25 +26,38 @@ export interface StorageInfo {
   /** 已接上 GitHub 同步。 */
   github?: boolean;
   suggested?: { icloud: string | null; drive: string | null; nutstore: string | null; home: string };
+  /** 各同步盘根目录下已有的另一份开图资料。 */
+  existing?: string[];
 }
+
+const samePath = (a: string, b: string) =>
+  a.trim().replaceAll("\\", "/").replace(/\/+$/, "") === b.replaceAll("\\", "/").replace(/\/+$/, "");
 
 /** 选资料放哪：本机或某个云盘。引导第一步和设置里的「换一个存放位置」共用。 */
 export function StorageChoice({
   storage,
   moveStorage,
+  workspaceBackup,
   pickStorageFolder,
   onDone,
   submitLabel,
 }: {
   storage: StorageInfo;
   moveStorage: (path: string, drive: boolean, provider?: SyncProvider) => Promise<unknown>;
+  /** 用来换用已有的资料文件夹，不搬现在这份。 */
+  workspaceBackup?: WorkspaceBackupRequest;
   pickStorageFolder: () => Promise<string | null>;
-  onDone: (moved: boolean, github: boolean) => Promise<void> | void;
+  onDone: (moved: boolean, github: boolean, opened: boolean) => Promise<void> | void;
   submitLabel: string;
 }) {
   const t = useT();
   const current: Choice =
     storage.github && (storage.provider ?? "local") === "local" ? "github" : (storage.provider ?? "local");
+  const cloud = (id: Choice) => {
+    const key = PROVIDERS.find((entry) => entry.id === id)?.key;
+    const folder = key ? storage.suggested?.[key] : null;
+    return folder ? `${folder}/kaitu-ai-memory` : "";
+  };
   const suggestion = (id: Choice) => {
     if (id === current) return storage.root;
     if (id === "github" || id === "local")
@@ -52,14 +66,31 @@ export function StorageChoice({
         : storage.suggested
           ? `${storage.suggested.home}/kaitu`
           : "";
-    const key = PROVIDERS.find((entry) => entry.id === id)?.key;
-    const folder = key ? storage.suggested?.[key] : null;
-    return folder ? `${folder}/kaitu-ai-memory` : "";
+    if (id !== "folder") return cloud(id);
+    // Dropbox、OneDrive 等其他同步盘里已有的开图资料。
+    return (
+      (storage.existing ?? []).find(
+        (existing) => !PROVIDERS.some((item) => item.key && samePath(cloud(item.id), existing)),
+      ) ?? ""
+    );
   };
   const [provider, setProvider] = useState<Choice>(current);
   const [path, setPath] = useState(storage.root);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // 用「选择文件夹…」选到的、已有开图资料的文件夹。
+  const [found, setFound] = useState<string[]>([]);
+  const opening =
+    !!workspaceBackup && [...(storage.existing ?? []), ...found].some((existing) => samePath(path, existing));
+  const inspect = async (root: string) => {
+    if (!workspaceBackup || root === storage.root) return false;
+    try {
+      return ((await workspaceBackup("inspect", { root })) as { kaitu?: boolean }).kaitu === true;
+    } catch {
+      // 选的是磁盘根目录（去掉末尾分隔符后成了「D:」或空）时不算完整路径，照旧在下面建 kaitu-ai-memory。
+      return false;
+    }
+  };
   const choose = (next: Choice) => {
     setProvider(next);
     if (!path.trim() || PROVIDERS.some((item) => suggestion(item.id) === path) || path === storage.root)
@@ -78,20 +109,26 @@ export function StorageChoice({
   };
   return (
     <form
+      aria-busy={busy}
       className={`${css.card} ${css["sub-form"]}`}
       onSubmit={(event) => {
         event.preventDefault();
         void run(async () => {
+          if (opening && workspaceBackup) {
+            await workspaceBackup("activate", { root: path.trim() });
+            await onDone(true, false, true);
+            return;
+          }
           const moved = path.trim() !== storage.root;
           const github = provider === "github";
           const target = github ? "local" : provider;
           if (moved) await moveStorage(path.trim(), target !== "local", target);
-          await onDone(moved, github);
+          await onDone(moved, github, false);
         });
       }}
     >
       <fieldset className={css.storageProviders}>
-        <legend className={css.small}>{t("资料放在", "Keep your notes in")}</legend>
+        <legend className={css.small}>{t("资料放在", "Storage location")}</legend>
         {PROVIDERS.map((item) => {
           const found = item.key ? Boolean(storage.suggested?.[item.key]) : true;
           return (
@@ -144,11 +181,13 @@ export function StorageChoice({
               });
               const name = "kaitu-ai-memory";
               const leaf = selected.split(/[\\/]/).at(-1)?.toLowerCase();
-              setPath(
-                selected === storage.root || leaf === "kaitu" || leaf === "kaitu-ai-memory"
+              const own = await inspect(selected);
+              const next =
+                own || selected === storage.root || leaf === "kaitu" || leaf === name
                   ? selected
-                  : `${selected}${separator}${name}`,
-              );
+                  : `${selected}${separator}${name}`;
+              if (own || (next !== selected && (await inspect(next)))) setFound((list) => [...list, next]);
+              setPath(next);
               if (detected) setProvider(detected.id);
             }
           })
@@ -162,7 +201,7 @@ export function StorageChoice({
         </p>
       )}
       <button type="submit" className={`${css.btn} ${css["btn-primary"]}`} disabled={busy || !path.trim()}>
-        {busy ? t("处理中…", "Working…") : submitLabel}
+        {busy ? t("处理中…", "Working…") : opening ? t("打开这个文件夹", "Open this folder") : submitLabel}
       </button>
     </form>
   );

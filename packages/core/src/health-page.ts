@@ -1,11 +1,11 @@
 import { readdirSync } from "node:fs";
 import { type ReadWarning, readIssue } from "./errors.js";
-import { buildHealthDashboard, estimated, offset } from "./health-dashboard.js";
+import { buildHealthDashboard, estimated } from "./health-dashboard.js";
 import type { Pose } from "./photos.js";
 import type { StoredRecord } from "./records.js";
 import { dailyRecordTotals, workoutSessions } from "./status.js";
 import type { Task } from "./tasks.js";
-import { localDate, parseTs } from "./time.js";
+import { localDate, parseTs, shiftDate } from "./time.js";
 import { type NextItem, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -110,14 +110,15 @@ function buildHealthPage(ws: Workspace, now: Date) {
     data.warnings.push(readIssue("meal_items", row.id, `饮食记录 ${row.id} 无法显示食物列表`));
     return false;
   });
-  const dates = (count: number) => Array.from({ length: count }, (_, i) => offset(data.today, i + 1 - count));
-  const from = offset(data.today, -29);
+  const dates = (count: number) =>
+    Array.from({ length: count }, (_, i) => shiftDate(data.today, i + 1 - count));
+  const from = shiftDate(data.today, -29);
   const month = data.today.slice(0, 7);
-  const previousMonth = offset(`${month}-01`, -1).slice(0, 7);
-  const monday = offset(data.today, -(new Date(`${data.today}T12:00:00Z`).getUTCDay() + 6) % 7);
+  const previousMonth = shiftDate(`${month}-01`, -1).slice(0, 7);
+  const monday = shiftDate(data.today, -(new Date(`${data.today}T12:00:00Z`).getUTCDay() + 6) % 7);
   // 训练页只投影上月、本月、近 30 天及热力图。先折叠完整记录修订，再筛掉这些视图用不到的历史训练，
   // 避免为多年前的每一组训练换算时区、分组并构造 exercises。UTC 粗筛留足所有时区的偏移。
-  const trainingFrom = [from, `${previousMonth}-01`, offset(monday, -28)].sort()[0] as string;
+  const trainingFrom = [from, `${previousMonth}-01`, shiftDate(monday, -28)].sort()[0] as string;
   const trainingEarliest = Date.parse(`${trainingFrom}T00:00:00Z`) - 14 * 3600000;
   const workouts = records("workout").filter(
     (row) => Date.parse(row.ts) >= trainingEarliest && day(row.ts) >= trainingFrom,
@@ -228,7 +229,7 @@ function buildHealthPage(ws: Workspace, now: Date) {
           }
         : null,
       heatmap: Array.from({ length: 35 }, (_, i) => {
-        const date = offset(monday, i - 28);
+        const date = shiftDate(monday, i - 28);
         const hits = sessions.filter((s) => s.date === date);
         return {
           date,

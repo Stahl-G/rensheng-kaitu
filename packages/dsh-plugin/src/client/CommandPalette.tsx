@@ -19,6 +19,7 @@ export function CommandPalette({
   close,
 }: { actions: KaituCommand[]; load: () => Promise<CommandLoadResult>; close: () => void }) {
   const t = useT();
+  const searchLabel = t("搜索操作和资料", "Search actions and records");
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const activeOption = useRef<HTMLButtonElement>(null);
@@ -100,7 +101,7 @@ export function CommandPalette({
     <dialog
       ref={dialog}
       className={styles.palette}
-      aria-label={t("搜索或输入动作", "Search or enter an action")}
+      aria-label={searchLabel}
       onCancel={(event) => {
         event.preventDefault();
         dismiss();
@@ -147,7 +148,7 @@ export function CommandPalette({
         <span aria-hidden="true">⌕</span>
         <input
           ref={input}
-          aria-label={t("搜索或输入动作", "Search or enter an action")}
+          aria-label={searchLabel}
           role="combobox"
           aria-autocomplete="list"
           aria-expanded="true"
@@ -158,10 +159,10 @@ export function CommandPalette({
             setQuery(event.target.value);
             setSelected(0);
           }}
-          placeholder={t("搜索或输入动作", "Search or enter an action")}
+          placeholder={searchLabel}
         />
         <button type="button" onClick={dismiss} aria-label={t("关闭", "Close")}>
-          esc
+          Esc
         </button>
       </div>
       {(loading || incomplete) && (
@@ -170,8 +171,8 @@ export function CommandPalette({
             {failed
               ? t("资料读取失败", "Could not load records")
               : failedSources.length
-                ? `${t("部分资料读取失败：", "Some sources could not be loaded: ")}${failedSources.join(t("、", ", "))}`
-                : t("正在查找…", "Searching…")}
+                ? `${t("读取失败：", "Couldn’t load: ")}${failedSources.join(t("、", ", "))}`
+                : t("正在读取资料…", "Loading records…")}
           </span>
           {incomplete && (
             <button type="button" onClick={refresh} disabled={loading}>

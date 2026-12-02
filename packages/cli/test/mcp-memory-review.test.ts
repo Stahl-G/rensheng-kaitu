@@ -13,6 +13,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { expect, it, vi } from "vitest";
 import { clonedWorkspace } from "../../core/test/helpers.js";
+import { mcpErrorText } from "../src/mcp/errors.js";
 import { createMcpServer, writeQueue } from "../src/mcp/server.js";
 
 const text =
@@ -37,7 +38,7 @@ it("MCP 候选等待客户端人工选择，保留原话来源，重复不入账
     await finishVersion.promise;
     return snapshotNow(...args);
   });
-  const server = createMcpServer(ws, "remote", write);
+  const server = createMcpServer(ws, "remote", write, "remote-mcp");
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const shown = Promise.withResolvers<ElicitRequest>();
   const choice = Promise.withResolvers<ElicitResult>();
@@ -138,7 +139,7 @@ it("没有确认能力、取消、空选、错误选择、过期或传输失败�
         { name: "synthetic-review", version: "1" },
         { capabilities: scenario === "unsupported" ? {} : { elicitation: { form: {} } } },
       );
-      const server = createMcpServer(ws);
+      const server = createMcpServer(ws, "all", undefined, "local-mcp");
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
       if (scenario !== "unsupported")
         client.setRequestHandler(ElicitRequestSchema, async () => {
@@ -187,7 +188,7 @@ it("关闭 MCP 等待后台版本，版本失败通知客户端且文件仍可�
     { capabilities: { elicitation: { form: {} } } },
   );
   const write = writeQueue();
-  const server = createMcpServer(ws, "remote", write);
+  const server = createMcpServer(ws, "remote", write, "remote-mcp");
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const failures: unknown[] = [];
   client.setNotificationHandler(LoggingMessageNotificationSchema, (message) => {
@@ -209,7 +210,7 @@ it("关闭 MCP 等待后台版本，版本失败通知客户端且文件仍可�
     await write(async () => {});
     expect(listMemories(ws)[0]?.text).toBe(failed.entries[0].text);
     expect(errors).toHaveBeenCalled();
-    expect(failures).toEqual([expect.objectContaining({ level: "error" })]);
+    expect(failures).toEqual([{ level: "error", data: mcpErrorText("VERSION_SAVE_FAILED") }]);
     save.mockImplementationOnce(async (...args) => {
       await finishVersion.promise;
       return snapshotNow(...args);
@@ -254,17 +255,40 @@ it("自然记录 MCP 无表单能力也自动持久，重连读取相同来源�
   };
   for (let session = 0; session < 2; session++) {
     const client = new Client({ name: "synthetic-auto-memory", version: "1" });
-    const server = createMcpServer(ws);
+    const notice = Promise.withResolvers<unknown>();
+    client.setNotificationHandler(LoggingMessageNotificationSchema, (message) =>
+      notice.resolve(message.params),
+    );
+    const server = createMcpServer(ws, "all", undefined, "local-mcp");
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     try {
+      if (session === 0) {
+        vi.spyOn(core, "snapshotNow").mockRejectedValueOnce(new Error("Synthetic version detail"));
+        vi.spyOn(console, "error").mockImplementation(() => {});
+      }
       await server.connect(serverSide);
       await client.connect(clientSide);
       expect(body(await client.callTool({ name: "memory_capture", arguments: input }))).toMatchObject({
         status: session ? "duplicate" : "saved",
         entry: { text: input.text, origin: "user-stated", source: input.source },
       });
+      if (session === 0) {
+        expect(await notice.promise).toEqual({ level: "error", data: mcpErrorText("VERSION_SAVE_FAILED") });
+      } else {
+        vi.spyOn(core, "captureMemory").mockResolvedValueOnce({
+          status: "duplicate",
+          version: null,
+          warning: "Synthetic index diagnostic",
+        });
+        expect(body(await client.callTool({ name: "memory_capture", arguments: input }))).toEqual({
+          status: "duplicate",
+          version: null,
+          warning: mcpErrorText("MEMORY_MAINTENANCE"),
+        });
+      }
       expect(body(await client.callTool({ name: "memory_list", arguments: {} }))).toHaveLength(1);
     } finally {
+      vi.restoreAllMocks();
       await client.close();
       await server.close();
     }

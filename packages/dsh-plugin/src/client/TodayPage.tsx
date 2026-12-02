@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   DoingProject,
   InboxEntry,
@@ -8,18 +8,22 @@ import type {
   OverviewMetric,
   OverviewNext,
 } from "../types.js";
+import { PlanDetails, type ReadPlanOriginal } from "./PlanReading.js";
 import css from "./Prototype.module.css";
 import { TodayBoard, type TodayBoardSession } from "./TodayBoard.js";
 import todayCss from "./TodayPage.module.css";
 import { useLocale, useT } from "./i18n.js";
 import {
+  englishUnit,
   nextPresentation,
   todayDate,
+  todayMetricEnglish,
   todayNumber,
   todayProjectDate,
   todayProjectFacts,
   todaySourceGroups,
 } from "./next-presentation.js";
+import { planHeadline } from "./plan-reading.js";
 
 export function LifeHome({
   home,
@@ -50,21 +54,25 @@ export function LifeHome({
   loadProjects,
   openProject,
   openGoal,
+  readOriginal,
   begin,
   resultAction,
   schedule,
   reviewLinks,
+  storageTask,
   session,
 }: {
   session?: TodayBoardSession;
   resultAction?: import("./result-session.js").ResultTransport;
   schedule?: ReactNode;
   reviewLinks?: ReactNode;
+  storageTask?: ReactNode;
   save?: (text: string) => void;
   home?: import("@kaitu/core").HomeState | null;
   loadProjects: () => Promise<DoingProject[]>;
   openProject: (slug: string) => void;
   openGoal?: (id: string) => void;
+  readOriginal?: ReadPlanOriginal;
   begin?: () => void;
   data: Pick<OverviewData, "today" | "timeZone" | "cutoff" | "metrics" | "proposedTasks">;
   firstVisit: boolean;
@@ -130,7 +138,7 @@ export function LifeHome({
             : value.state === "unavailable"
               ? t("本机语音识别不可用。", "On-device speech recognition is unavailable.")
               : value.state === "timeout"
-                ? t("录音已超时结束，请检查文字。", "Recording timed out; review the text.")
+                ? t("录音已超时，请核对文字。", "Recording timed out. Review the transcript.")
                 : value.state === "error"
                   ? t("语音识别失败，请重试。", "Speech recognition failed; try again.")
                   : value.state === "done" && !value.text
@@ -263,8 +271,18 @@ export function LifeHome({
     sourceTrigger.current = event.currentTarget;
     setFactSource(metric);
   };
-  const valueText = (metric: OverviewMetric) =>
-    `${metric.estimated ? t("约", "about ") : ""}${metric.value === null ? "—" : todayNumber(metric.value, locale, metric.key === "protein" && metric.estimated ? 0 : 1)}${metric.key === "workouts" ? t(" 次", " workouts") : metric.key === "sleep" ? t(" 小时", " hours") : metric.key === "protein" ? t(" 克", " g") : ` ${metric.unit}`}`;
+  const valueText = (metric: OverviewMetric) => {
+    const number =
+      metric.value === null
+        ? "—"
+        : todayNumber(metric.value, locale, metric.key === "protein" && metric.estimated ? 0 : 1);
+    const units: Record<string, string> = {
+      workouts: t("次", englishUnit(metric.value, "workout")),
+      sleep: t("小时", englishUnit(metric.value, "hour")),
+      protein: t("克", "g"),
+    };
+    return `${metric.estimated ? t("约", "about ") : ""}${number} ${units[metric.key] ?? metric.unit}`;
+  };
   return (
     <section
       className={`${todayCss.mirrorHome} ${home ? todayCss.savepointHome : ""}`}
@@ -274,21 +292,18 @@ export function LifeHome({
       <header className={todayCss.homeHeading}>
         <div className={todayCss.dateWeather}>
           <p className={css.eyebrow}>{todayDate(data.today, locale)}</p>
-          {home && <h1>{t("今天", "Today")}</h1>}
+          <h1>{t("今天", "Today")}</h1>
           {weather && <div className={todayCss.weatherSlot}>{weather}</div>}
         </div>
-        {!home && !firstVisit && (
+        {!firstVisit && (
           <button
             id="life-handover-start"
             type="button"
-            className={`${css.btn} ${data.proposedTasks.length ? "" : css["btn-strong"]}`}
+            className={`${css.btn} ${home || data.proposedTasks.length ? "" : css["btn-strong"]}`}
             onClick={handover}
           >
-            {t("带去别的 AI 聊", "Take this to another AI")}
+            {t("带去别的 AI 聊", "Continue in another AI")}
           </button>
-        )}
-        {!home && firstVisit && (
-          <h1>{t("开图还不认识你。先从一件事说起。", "Let's start with one thing about you.")}</h1>
         )}
       </header>
       {!home && loadAtlas && (
@@ -314,8 +329,8 @@ export function LifeHome({
               {atlasStatus === "loading"
                 ? t("正在读取地图…", "Loading map…")
                 : atlasStatus === "error"
-                  ? t("地图暂时无法读取 · 去开图查看", "Map unavailable · Open Explore")
-                  : t("还没有人生地图 · 去开图查看", "No life map yet · Open Explore")}
+                  ? t("地图读取失败", "Couldn’t load the map")
+                  : t("暂无地图", "No map yet")}
             </small>
           )}
         </div>
@@ -327,6 +342,7 @@ export function LifeHome({
           resultAction={resultAction}
           openProject={openProject}
           openGoal={openGoal}
+          readOriginal={readOriginal}
           begin={firstVisit ? begin : undefined}
           library={library}
           ask={ask}
@@ -343,13 +359,12 @@ export function LifeHome({
               if (askText.trim()) (save ?? ask)(askText);
             }}
           >
-            <label htmlFor="today-ask">{t("记一条", "Quick note")}</label>
+            <label htmlFor="today-ask">{save ? t("记一条", "Quick note") : t("问问", "Ask")}</label>
             <div className={todayCss.composer}>
               <textarea
                 id="today-ask"
                 value={askText}
                 onChange={(event) => setAskText(event.target.value)}
-                placeholder={t("此刻想到的…", "Something on your mind…")}
                 onKeyDown={(event) => {
                   if (
                     (event.metaKey || event.ctrlKey) &&
@@ -469,10 +484,11 @@ export function LifeHome({
             {askError && <p role="alert">{askError}</p>}
           </form>
         )}
-        {home && (schedule || reviewLinks) && (
+        {(storageTask || (home && (schedule || reviewLinks))) && (
           <aside className={todayCss.todayAside}>
-            {schedule}
-            {reviewLinks}
+            {storageTask}
+            {home && schedule}
+            {home && reviewLinks}
           </aside>
         )}
       </div>
@@ -488,7 +504,7 @@ export function LifeHome({
                 {recentWeek
                   ? t("近七天，", "In the past seven days, ")
                   : first?.from === first?.to && first?.from
-                    ? `${todayDate(first.from, locale, true)}，`
+                    ? `${todayDate(first.from, locale, true)}${t("，", ", ")}`
                     : t("最近，", "Recently, ")}
                 {metrics.map((metric, i) => (
                   <span key={metric.key}>
@@ -504,7 +520,7 @@ export function LifeHome({
                       className={todayCss.factLink}
                       aria-label={t(
                         `${metric.label} ${valueText(metric)}，查看来源`,
-                        `${metric.label} ${valueText(metric)}, view sources`,
+                        `${todayMetricEnglish[metric.key]?.label ?? metric.label} ${valueText(metric)}, view sources`,
                       )}
                       onClick={(event) => openFact(event, metric)}
                     >
@@ -578,7 +594,7 @@ export function LifeHome({
             <p>
               {t(
                 `按有记录的 ${factSource.days} ${factSource.key === "sleep" ? "晚" : "天"}计算${factSource.estimated ? "，含估算值" : ""}`,
-                `Average over ${factSource.days} recorded ${factSource.key === "sleep" ? "nights" : "days"}${factSource.estimated ? ", including estimates" : ""}`,
+                `Average over ${factSource.days} recorded ${englishUnit(factSource.days, factSource.key === "sleep" ? "night" : "day")}${factSource.estimated ? ", including estimates" : ""}`,
               )}
             </p>
           )}
@@ -586,7 +602,7 @@ export function LifeHome({
             <p>
               {t(
                 `${factSource.value} 次训练 · ${factSource.sources.length} 条动作记录`,
-                `${factSource.value} workouts · ${factSource.sources.length} exercise records`,
+                `${factSource.value} ${englishUnit(factSource.value, "workout")} · ${factSource.sources.length} ${englishUnit(factSource.sources.length, "exercise record")}`,
               )}
             </p>
           )}
@@ -597,11 +613,11 @@ export function LifeHome({
                 {group.rows.map((row) => (
                   <li key={String(row.id)}>
                     {factSource.key === "workouts"
-                      ? `${String(row.exercise)}${typeof row.sets === "number" ? t(` · ${row.sets} 组`, ` · ${row.sets} sets`) : ""}${typeof row.reps === "number" ? t(` × ${row.reps} 次`, ` × ${row.reps} reps`) : ""}${typeof row.weight_kg === "number" ? t(` · ${row.weight_kg} 公斤`, ` · ${row.weight_kg} kg`) : ""}`
+                      ? `${String(row.exercise)}${typeof row.sets === "number" ? t(` · ${row.sets} 组`, ` · ${row.sets} ${englishUnit(row.sets, "set")}`) : ""}${typeof row.reps === "number" ? t(` × ${row.reps} 次`, ` × ${row.reps} ${englishUnit(row.reps, "rep")}`) : ""}${typeof row.weight_kg === "number" ? t(` · ${row.weight_kg} 公斤`, ` · ${row.weight_kg} kg`) : ""}`
                       : factSource.key === "sleep"
                         ? t(
                             `睡眠 ${Number((Number(row.duration_min) / 60).toFixed(1))} 小时`,
-                            `Sleep: ${Number((Number(row.duration_min) / 60).toFixed(1))} hours`,
+                            `Sleep: ${todayNumber(Number(row.duration_min) / 60, locale)} h`,
                           )
                         : factSource.key === "protein"
                           ? `${String(row.meal ?? "")} · ${Number(row.uncertainty) > 0 ? t("约 ", "about ") : ""}${String(row.protein_g)} ${t("克蛋白质", "g protein")}`
@@ -619,15 +635,15 @@ export function LifeHome({
       {!home && (
         <footer className={todayCss.homeLinks}>
           <button id="life-capture-start" type="button" className={css.link} onClick={start}>
-            {t("随手记一句", "Keep a quick note")}
+            {t("记一条", "Quick note")}
           </button>
           <button type="button" className={css.link} onClick={library}>
             {todayNotes?.day === data.today
               ? t(
-                  `今天记了 ${todayNotes.entries.length} 条 · 在资料里`,
-                  `${todayNotes.entries.length} notes today · Library`,
+                  `今天的原文（${todayNotes.entries.length}）`,
+                  `Today’s notes (${todayNotes.entries.length})`,
                 )
-              : t("在资料里回看", "Read in Library")}
+              : t("打开资料", "Open Library")}
           </button>
           {firstVisit ? (
             <button type="button" className={css.link} onClick={memory}>
@@ -713,7 +729,7 @@ export function TodayStart({
               {t(zh, en)}
             </button>
           ))}
-          <button type="button" className={css.link} onClick={() => start("")}>
+          <button type="button" className={css.link} disabled={busy} onClick={() => start("")}>
             {t("还没想好，我想直接说一段", "Not sure yet; start with a thought")}
           </button>
         </div>
@@ -756,37 +772,13 @@ export function TodayStart({
   );
 }
 
-/** Only clipped goals become interactive; the full text remains unchanged. */
-export function TodayGoal({ text, title = false }: { text: string; title?: boolean }) {
+function TodayGoal({ text }: { text: string }) {
   const t = useT();
-  const line = useRef<HTMLSpanElement>(null);
-  const [clipped, setClipped] = useState(false);
-  const [open, setOpen] = useState(false);
-  useLayoutEffect(() => {
-    setOpen(false);
-    const measure = () => {
-      const node = line.current;
-      if (node)
-        setClipped(!!text && (node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    if (line.current) observer.observe(line.current);
-    return () => observer.disconnect();
-  }, [text]);
-  const Text = title ? "b" : "span";
   return (
-    <div className={`${todayCss.goal} ${title ? todayCss.goalTitle : ""}`}>
-      {!title && <span>{t("为了", "For")}</span>}
-      <Text ref={line} className={todayCss.goalLine}>
-        {text}
-      </Text>
-      {clipped && (
-        <button type="button" className={css.link} aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? t("收起", "Show less") : t("展开", "Show more")}
-        </button>
-      )}
-      {open && clipped && <p>{text.replace(/(?<=.)(?=[[【][^\]】]{1,16}[\]】])/g, "\n")}</p>}
+    <div className={todayCss.goal}>
+      <span>{t("为了", "For")}</span>
+      <span className={todayCss.goalLine}>{planHeadline(text, 48)}</span>
+      <PlanDetails goal={text} />
     </div>
   );
 }
@@ -884,43 +876,40 @@ export function TodayTasks({
         <section className={todayCss.focusSection}>
           {focusCard ??
             (focus && (
-              <>
-                <h2 className={css.eyebrow}>{t("现在这件事", "One thing now")}</h2>
-                <div className={todayCss.focus}>
-                  <h2>{focusText?.title}</h2>
-                  {goal && <TodayGoal text={goal} />}
-                  <div className={todayCss.actions}>
-                    {!focus.proposed && (
-                      <button
-                        type="button"
-                        className={`${css.btn} ${css["btn-strong"]}`}
-                        disabled={busy}
-                        onClick={() => complete(focus)}
-                      >
-                        {t("完成", "Done")}
-                      </button>
-                    )}
-                    {focus.proposed && focus.id.startsWith("onboarding-matter-") && (
-                      <button
-                        type="button"
-                        className={`${css.btn} ${css["btn-strong"]}`}
-                        disabled={busy}
-                        onClick={review}
-                      >
-                        {t("去核对", "Review")}
-                      </button>
-                    )}
-                    <button type="button" className={css.btn} onClick={() => ask(focus)}>
-                      {t("交给 AI", "Ask AI")}
+              <div className={todayCss.focus}>
+                <h2>{focusText?.title}</h2>
+                {goal && <TodayGoal text={goal} />}
+                <div className={todayCss.actions}>
+                  {!focus.proposed && (
+                    <button
+                      type="button"
+                      className={`${css.btn} ${css["btn-strong"]}`}
+                      disabled={busy}
+                      onClick={() => complete(focus)}
+                    >
+                      {t("完成", "Done")}
                     </button>
-                    {!focus.proposed && (
-                      <button type="button" className={css.btn} onClick={() => schedule(focus)}>
-                        {t("安排时间", "Schedule a time")}
-                      </button>
-                    )}
-                  </div>
+                  )}
+                  {focus.proposed && focus.id.startsWith("onboarding-matter-") && (
+                    <button
+                      type="button"
+                      className={`${css.btn} ${css["btn-strong"]}`}
+                      disabled={busy}
+                      onClick={review}
+                    >
+                      {t("去核对", "Review")}
+                    </button>
+                  )}
+                  <button type="button" className={css.btn} onClick={() => ask(focus)}>
+                    {t("交给 AI", "Ask AI")}
+                  </button>
+                  {!focus.proposed && (
+                    <button type="button" className={css.btn} onClick={() => schedule(focus)}>
+                      {t("安排时间", "Schedule a time")}
+                    </button>
+                  )}
                 </div>
-              </>
+              </div>
             ))}
         </section>
       )}

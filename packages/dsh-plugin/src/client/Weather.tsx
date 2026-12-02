@@ -118,7 +118,7 @@ export function TodayWeather({
   const [state, setState] = useState<WeatherState | null>(null);
   const [draft, setDraft] = useState("");
   const [asking, setAsking] = useState(false);
-  const [error, setError] = useState("");
+  const [cityError, setCityError] = useState<"notFound" | "save" | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [open, setOpen] = useState(() => rememberedOpen() ?? false);
   // 只采用最后一次请求的结果，旧响应不覆盖新选的城市。
@@ -223,12 +223,15 @@ export function TodayWeather({
         onSubmit={async (event) => {
           event.preventDefault();
           if (!draft.trim()) return;
-          setError("");
+          setCityError(null);
           try {
             await apply(setPlace(draft.trim()));
             setAsking(false);
           } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            const message = err instanceof Error ? err.message : String(err);
+            const missing =
+              (err as { code?: string } | null)?.code === "NOT_FOUND" || message.includes("没找到这个城市");
+            setCityError(missing ? "notFound" : "save");
           }
         }}
       >
@@ -241,27 +244,29 @@ export function TodayWeather({
           value={draft}
           maxLength={100}
           onChange={(event) => setDraft(event.target.value)}
-          placeholder={t("比如：杭州", "For example: Hangzhou")}
         />
         <button type="submit" disabled={!draft.trim()}>
-          {t("好了", "Done")}
+          {t("保存", "Save")}
         </button>
         {asking && (
           <button type="button" onClick={() => setAsking(false)}>
             {t("取消", "Cancel")}
           </button>
         )}
-        {error && <span role="alert">{error}</span>}
+        {cityError && (
+          <span role="alert">
+            {cityError === "notFound"
+              ? t("未找到城市，请检查拼写。", "City not found. Check the spelling.")
+              : t("城市保存失败，请重试。", "Couldn’t save the city. Try again.")}
+          </span>
+        )}
       </form>
     );
   const forecast = state.forecast;
   if (!forecast)
     return state.error ? (
       <div className={css.ask} role="alert">
-        <span>
-          {t(`暂时取不到${state.place.name}的天气：`, `Couldn't get the weather for ${state.place.name}: `)}
-          {state.error}
-        </span>
+        <span>{t(`无法获取${state.place.name}的天气`, `Weather unavailable for ${state.place.name}`)}</span>
         <button type="button" onClick={retry}>
           {t("重试", "Retry")}
         </button>

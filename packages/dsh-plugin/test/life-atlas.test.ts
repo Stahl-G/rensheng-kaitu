@@ -3,12 +3,14 @@ import { type LifeAtlasState, readPreferences, savePreferences } from "@kaitu/co
 import { createElement } from "react";
 import { type ReactTestRenderer, act, create } from "react-test-renderer";
 import { expect, test, vi } from "vitest";
+import { ExploreModulesPage } from "../src/client/ExploreNavigation.js";
 import { LifeAtlasPage, atlasLabel, mapAvailableHeight } from "../src/client/LifeAtlasPage.js";
 import {
   defaultExploreEntries,
   exploreDestination,
   undoLifeMapFirst,
 } from "../src/client/explore-modules.js";
+import { LocaleContext } from "../src/client/i18n.js";
 
 test("map height stays stable when its scroll container moves", () => {
   expect(mapAvailableHeight(800, 300, 0)).toBe(484);
@@ -62,6 +64,40 @@ test("Explore opens footprints by default; the map is optional and explicit orde
   expect(exploreDestination(["life-map", "health"], empty)).toBe("life-map");
   expect(exploreDestination(["health", "life-map"], { ...empty, healthRecords: 1 })).toBe("health");
   expect(exploreDestination([], empty)).toBe("modules");
+  expect(exploreDestination(defaultExploreEntries, { goals: 1 })).toBe("footprints");
+  expect(exploreDestination(["news", "footprints"], { goals: 1 })).toBe("news");
+  expect(exploreDestination(defaultExploreEntries, { goals: 0 })).toBeNull();
+  expect(exploreDestination(["life-map", "health"], {})).toBe("life-map");
+  expect(exploreDestination(["not-installed"], {})).toBe("modules");
+});
+
+test("Explore offers real modules after preferences load and keeps their order on a failed save", async () => {
+  const save = vi.fn(async () => {
+    throw new Error("写入失败");
+  });
+  const page = (entries: string[] | null) =>
+    createElement(
+      LocaleContext.Provider,
+      { value: "en" },
+      createElement(ExploreModulesPage, { entries, current: "modules", open: vi.fn(), save }),
+    );
+  const app = create(page(null));
+  try {
+    expect(app.root.findByType("output").children).toContain("Loading modules…");
+    expect(app.root.findAllByType("button")).toHaveLength(0);
+    await act(async () => app.update(page(["news", "health"])));
+    const visible = () =>
+      app.root.findAllByType("button").filter((button) => button.props["aria-pressed"] !== undefined);
+    expect(visible().map((button) => button.findByType("strong").children[0])).toEqual(["News", "Health"]);
+    await act(async () => app.root.findByProps({ "aria-label": "Hide News entry" }).props.onClick());
+    expect(save).toHaveBeenCalledWith(["health"]);
+    expect(app.root.findByProps({ role: "alert" }).children).toContain(
+      "Layout could not be saved. Try again.",
+    );
+    expect(visible()).toHaveLength(2);
+  } finally {
+    await act(async () => app.unmount());
+  }
 });
 
 test("existing map collapses controls and keyboard activation opens the correct domain", async () => {

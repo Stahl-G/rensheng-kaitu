@@ -18,7 +18,7 @@ Kaitu has no server. With sync on, your notes are stored in the drive or reposit
 ## Sent to an AI this time
 
 - Ask: your messages, and the Kaitu notes it reads to answer, go to the AI service you chose in AI & connections. By default it can only read and write your notes folder, health records included, not keys, credentials or version history.
-- First-time organization: saving the original does not call a model. When you organize it with a connected AI, the submitted text goes to that AI, and the organizing task can read more notes under that connection's permissions.
+- First-time organization: saving the original does not call a model. If you choose the built-in model to organize it, only this submission goes to the connected model with recognized credentials and local paths removed. It receives no workspace instructions or file tools. A full agent uses the permissions of its connection.
 - Full agent: only for a conversation where you turn it on. It can run commands and read or write any file on this computer, and what it reads may go to the AI service.
 - Morning plan, daily organizer and news search: when on, they run on schedule with Ask's AI, read the notes they need and send them to the same AI service.
 - Web search: queries go to Ask's current AI service by default, or to Perplexity or Exa if you switch.

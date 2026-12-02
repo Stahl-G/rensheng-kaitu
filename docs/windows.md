@@ -8,7 +8,7 @@ Windows 用户从 [官网下载页](https://kaitu.si/download/#windows) 查看 D
 
 当前 `0.1.2-rc.5` 的 Windows 独立安装包仍需完成 Windows 真机验收，只用于隔离测试。Mac 的签名、公证和验收结果不能代表 Windows 已通过验收。
 
-独立测试包第一次打开选择资料位置。需要内置 AI 时，打开「问问 → 连接 AI → 用开图里的 AI」，填写服务商 API Key，获取并选择模型，再继续。默认推荐 DeepSeek；查看资料和保存原文不要求 Key。
+独立测试包第一次打开选择资料位置。需要内置 AI 时，打开「问问 → 连接 AI → 手动配置」，填写服务商 API Key，获取并选择模型，再继续。默认推荐 DeepSeek；查看资料和保存原文不要求 Key。
 
 当前 Windows 预览包没有数字签名，系统可能显示发布者验证提示。Mac 的签名与公证不代表 Windows 包已签名。
 
@@ -16,7 +16,7 @@ Windows 用户从 [官网下载页](https://kaitu.si/download/#windows) 查看 D
 
 ## 构建
 
-在 Windows x64 上安装 Node 24 和 pnpm，运行：
+在 Windows x64 上安装 Node.js 24.9.0 或更高版本和 pnpm，运行：
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -33,9 +33,9 @@ Get-AuthenticodeSignature .kaitu/dsh-windows.exe
 node packages/desktop/package-windows.mjs .kaitu/dsh-windows --output dist/windows
 ```
 
-输出：`dist/windows/Kaitu-Setup-0.1.2-rc.5-x64.exe` 和 `dist/windows/win-unpacked/Kaitu.exe`。输出目录不得已存在。加 `--dir` 只生成应用目录；`--tools` 可指定构建工具目录。
+以功能版本 0.1.4-rc.2 为例，输出为 `dist/windows/Kaitu-Setup-0.1.4-rc.2-x64.exe` 和 `dist/windows/win-unpacked/Kaitu.exe`。输出目录不得已存在。加 `--dir` 只生成应用目录；`--tools` 可指定构建工具目录。
 
-同一功能版本重发安装器时，可加 `--revision 2`，文件名变为 `Kaitu-Setup-0.1.2-rc.5-windows.2-x64.exe`，功能包与 npm 版本不变。文件名中的功能版本取自 `packages/cli/package.json`。官网从同一 Release 中选择最新上传的 Windows 安装包。
+同一功能版本重发安装器时，可加 `--revision 2`，文件名变为 `Kaitu-Setup-0.1.4-rc.2-windows.2-x64.exe`，功能包与 npm 版本不变。文件名中的功能版本取自 `packages/cli/package.json`。官网从同一 Release 中选择最新上传的 Windows 安装包。
 
 `package-payload.mjs` 和 `package-archive.mjs` 由 Mac、Windows 打包器共用。原始 DSH 输入只读，输出保留原生依赖的 unpacked 标记，校验内核版本和重打包内容。Windows 不注册 `dsh://`，不使用 DSH 的更新地址。
 

@@ -5,7 +5,7 @@ import { publicRecords } from "./agent-tools.js";
 import { normalizeDocument } from "./doc-input.js";
 import { type ReadWarning, readIssue, readWarning } from "./errors.js";
 import { KaituError } from "./errors.js";
-import { type AgentConnection, agentCanRead } from "./exposure.js";
+import { type AgentConnection, agentReadFilter } from "./exposure.js";
 import { type Frontmatter, parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { deepFreeze } from "./frozen.js";
 import { historyNeedsRetry, snapshot } from "./history.js";
@@ -137,6 +137,7 @@ export function readWorkbench(
   summary = false,
 ) {
   const connection = remote === true ? "remote-mcp" : remote || undefined;
+  const canRead = connection ? agentReadFilter(ws, connection) : undefined;
   const today = localDate(now, ws.timeZone());
   const warnings: ReadWarning[] = [];
   if (historyNeedsRetry(ws))
@@ -209,7 +210,7 @@ export function readWorkbench(
       [],
     ),
     statuses: statusFiles(ws)
-      .filter(({ file }) => !connection || agentCanRead(ws, file, connection))
+      .filter(({ file }) => !canRead || canRead(file))
       .flatMap(({ file, module }) =>
         read(file, () => [{ file, module, ...document<ModuleStatus>(ws, file, { updated: null }) }], []),
       ),
@@ -241,10 +242,7 @@ export function readWorkbench(
       ? []
       : read(
           "记忆",
-          () =>
-            listMemories(ws).filter(
-              (memory) => !connection || agentCanRead(ws, `memory/${memory.file}`, connection),
-            ),
+          () => listMemories(ws).filter((memory) => !canRead || canRead(`memory/${memory.file}`)),
           [],
         ),
     warnings: [...warnings, ...ws.pendingDownloads().map((file) => `还没从云盘下载：${file}`)],

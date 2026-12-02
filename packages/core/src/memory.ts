@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
-import { linkSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { linkSync, lstatSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { KaituError } from "./errors.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { historyNeedsRetry, invalidateHistoryFile, snapshot } from "./history.js";
 import { normalizeLocale, pick, readPreferences } from "./locale.js";
+import {
+  projectionAccessFingerprint,
+  projectionDay,
+  readProjection,
+  writeProjection,
+} from "./projection-cache.js";
 import type { By } from "./records.js";
 import { formatErrors, schemas } from "./schema.js";
+import { stateBinding } from "./state-binding.js";
 import { isoInZone, localDate } from "./time.js";
 import { ulid } from "./ulid.js";
 import type { Workspace } from "./workspace.js";
@@ -70,7 +77,11 @@ export function memoryExpectation(memory: MemoryInput): MemoryExpectation {
 }
 
 function assertExpected(memory: Memory, expected: MemoryExpectation): void {
-  if (!isDeepStrictEqual(memoryExpectation(memory), expected))
+  const current = memoryExpectation(memory);
+  if (
+    !isDeepStrictEqual(current, expected) &&
+    !isDeepStrictEqual({ ...current, text: memoryStatement(memory) }, expected)
+  )
     throw new KaituError("这条记忆已更新，请核对后再确认", "CONFLICT");
 }
 
@@ -79,10 +90,10 @@ export function pendingMemoryReplacements(ws: Workspace): MemoryReplacement[] {
   if (!ws.exists("inbox/agents")) return [];
   const result: MemoryReplacement[] = [];
   for (const file of readdirSync(ws.resolve("inbox/agents"))) {
-    if (!file.endsWith(".memory.json") || file.startsWith(".") || ws.conflictCopy(`inbox/agents/${file}`))
-      continue;
+    const path = `inbox/agents/${file}`;
+    if (!file.endsWith(".memory.json") || file.startsWith(".") || ws.shouldSkipSyncFile(path)) continue;
     try {
-      const raw: unknown = ws.scanParsed(`inbox/agents/${file}`, "memory-replacements", JSON.parse);
+      const raw: unknown = ws.scanParsed(path, "memory-replacements", JSON.parse);
       const rows = Array.isArray(raw) ? raw : ((raw as { memories?: unknown[] })?.memories ?? [raw]);
       for (const row of rows) {
         if (!row || typeof row !== "object" || typeof row.replaces !== "string") continue;
@@ -213,13 +224,110 @@ function availableFile(ws: Workspace, type: MemoryType, name: string): string {
   return file;
 }
 
-/** 校验和读取用同一份补齐后的记忆：没有 frontmatter 的普通 Markdown 也算合法记忆。 */
+type SavedMemory = [file: string, stamp: string, memory: Memory];
+const recentMemory = new WeakMap<Workspace, { root: string; rows: Map<string, SavedMemory> }>();
+
+// A local workspace may be opened by a new process on every CLI invocation.
+// Reuse only stable regular files. A rename, chmod or in-place edit changes the stamp.
+function memoryStamp(path: string): string | undefined {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || Date.now() - Number(stat.mtimeMs) < 2000) return;
+  return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+}
+
+function largeMemoryCache(ws: Workspace, count: number) {
+  if (count < 256) return;
+  try {
+    const { mode, state } = stateBinding(ws.root);
+    if (mode !== "local") return;
+    const input = { root: ws.root, state };
+    const zone = ws.timeZone();
+    const recent = recentMemory.get(ws);
+    const previous =
+      recent?.root === ws.root
+        ? recent.rows
+        : new Map(
+            (readProjection<SavedMemory[]>(input, "memory-fields")?.value ?? []).map((row) => [row[0], row]),
+          );
+    const next: SavedMemory[] = [];
+    let changed = false;
+    return {
+      read(file: string, path: string) {
+        const absolute = ws.resolve(path);
+        const stamp = memoryStamp(absolute);
+        const row = previous.get(file);
+        if (stamp && row?.[1] === stamp) {
+          next.push(row);
+          return row[2];
+        }
+        const memory = scannedFields(ws, file, path);
+        // Loose Markdown may contain arbitrary YAML values. Keep those in the
+        // original reader, along with private entries and files changing under us.
+        if (
+          stamp &&
+          memory &&
+          !memory.sensitive &&
+          Object.values(memory).every((value) => typeof value === "string" || typeof value === "boolean") &&
+          memoryStamp(absolute) === stamp
+        ) {
+          next.push([file, stamp, memory]);
+          changed = true;
+        }
+        return memory;
+      },
+      save() {
+        const reused = !changed && previous.size === next.length;
+        recentMemory.set(ws, {
+          root: ws.root,
+          rows: reused ? previous : new Map(next.map((row) => [row[0], row])),
+        });
+        if (reused) return;
+        const directory = ws.resolve("memory");
+        try {
+          writeProjection(input, "memory-fields", {
+            value: next,
+            timeZone: zone,
+            day: projectionDay(new Date(), zone),
+            expires: null,
+            manifest: [[directory, projectionAccessFingerprint(directory)]],
+          });
+        } catch {
+          // An unavailable disposable cache must not prevent reading the originals.
+        }
+      },
+    };
+  } catch {
+    // Includes workspaces without a local state directory or a usable cache.
+  }
+}
+
+function scannedFields(ws: Workspace, file: string, path: string): Memory | undefined {
+  return ws.scanParsed(path, "memory", (text) => looseMemory(file, text, ""));
+}
+
+function datedMemory(ws: Workspace, path: string, memory?: Memory): Memory | undefined {
+  if (!memory || (memory.created && memory.updated)) return memory;
+  const date = localDate(statSync(ws.resolve(path)).mtime, ws.timeZone());
+  return { ...memory, created: memory.created || date, updated: memory.updated || date };
+}
+
+/** 校验、读取和逐条隐私过滤共用解析结果。 */
 export function normalizedMemory(ws: Workspace, file: string): Memory | undefined {
   const path = memoryPath(file);
-  if (!ws.exists(path)) return undefined;
-  const text = ws.scanText(path);
-  if (text === undefined) return undefined;
-  return looseMemory(file, text, localDate(statSync(ws.resolve(path)).mtime, ws.timeZone()));
+  if (ws.isUnavailable(path)) return undefined;
+  const recent = recentMemory.get(ws);
+  const row = recent?.root === ws.root ? recent.rows.get(file) : undefined;
+  // A caller can edit a file between listing it and checking access, even in one JS turn.
+  let fields: Memory | undefined;
+  if (row && memoryStamp(ws.resolve(path)) === row[1]) {
+    if (ws.conflictCopy(path)) return undefined;
+    fields = row[2];
+  } else {
+    if (!ws.exists(path)) return undefined;
+    fields = scannedFields(ws, file, path);
+  }
+  const memory = datedMemory(ws, path, fields);
+  return memory && { ...memory };
 }
 
 function readMemory(ws: Workspace, file: string): { data: Memory; body: string } {
@@ -238,16 +346,16 @@ function readMemory(ws: Workspace, file: string): { data: Memory; body: string }
 export function listMemories(ws: Workspace, options: { includeArchived?: boolean } = {}): MemoryEntry[] {
   if (!ws.exists("memory")) return [];
   const order = Object.keys(TYPES);
-  const entries = readdirSync(ws.resolve("memory"))
+  const files = readdirSync(ws.resolve("memory"));
+  const cache = largeMemoryCache(ws, files.length);
+  const entries = files
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && !file.startsWith("."))
     .flatMap((file) => {
       // 同步冲突副本不是记忆，先跳过，免得一份副本让全部记忆读不出来。
-      if (ws.conflictCopy(`memory/${file}`)) return [];
+      if (ws.shouldSkipSyncFile(`memory/${file}`)) return [];
       // 文件没变时直接用上次解析的结果；字段不全的照样读，补不出正文的才跳过。
       const path = memoryPath(file);
-      const data = ws.scanParsed(path, "memory", (text) =>
-        looseMemory(file, text, localDate(statSync(ws.resolve(path)).mtime, ws.timeZone())),
-      );
+      const data = datedMemory(ws, path, cache ? cache.read(file, path) : scannedFields(ws, file, path));
       return data ? [{ ...data, file }] : [];
     })
     .sort(
@@ -256,6 +364,7 @@ export function listMemories(ws: Workspace, options: { includeArchived?: boolean
         String(b.updated).localeCompare(String(a.updated)) ||
         a.file.localeCompare(b.file),
     );
+  cache?.save();
   // A correction is one atomic new file. Originals remain intact; undoing it revives the predecessor.
   const superseded = new Map<string, MemoryEntry>();
   const byFile = new Map(entries.map((entry) => [entry.file, entry]));
@@ -279,16 +388,30 @@ export function listMemories(ws: Workspace, options: { includeArchived?: boolean
 
 export function searchMemories(ws: Workspace, query: string): MemoryEntry[] {
   const term = query.toLowerCase();
-  return listMemories(ws).filter(
-    (m) => m.name.toLowerCase().includes(term) || m.text.toLowerCase().includes(term),
-  );
+  return listMemories(ws)
+    .filter((m) => m.name.toLowerCase().includes(term) || m.text.toLowerCase().includes(term))
+    .map((memory) => ({ ...memory, text: memoryStatement(memory) }));
 }
 
-function rewriteIndex(ws: Workspace): MemoryEntry[] {
+function originLabel(origin: MemoryInput["origin"]): string {
+  return origin === "ai-estimate"
+    ? "[AI 估算 / AI estimate · 未核实] "
+    : origin === "ai-suggestion"
+      ? "[AI 建议 / AI suggestion · 尚未采纳] "
+      : "";
+}
+
+/** 记忆的文字；AI 的估算和建议带上标记，读到的人不会当成用户说的。 */
+export function memoryStatement(memory: Pick<MemoryInput, "text" | "origin">): string {
+  const label = originLabel(memory.origin);
+  return label && !memory.text.startsWith(label) ? `${label}${memory.text}` : memory.text;
+}
+
+export function rewriteMemoryIndex(ws: Workspace): MemoryEntry[] {
   const entries = listMemories(ws);
   const lines = entries.map((m) => {
     const name = m.name.replace(/\s+/g, " ").trim();
-    const text = m.text.replace(/\s+/g, " ").trim();
+    const text = memoryStatement(m).replace(/\s+/g, " ").trim();
     const summary = text.match(/^.*?(?:[。！？]|[.!?](?=\s|$)|$)/u)?.[0]?.trim() || text;
     return `- [${TYPES[m.type]}] ${name} —— ${summary}（${m.file}）`;
   });
@@ -308,7 +431,7 @@ export async function addMemory(
   validateMemory(data);
   const file = availableFile(ws, data.type, data.name);
   ws.writeText(memoryPath(file), stringifyFrontmatter(data));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `${opts.actor ?? who(opts.by)}记住了：${data.name}`, now);
   return { ...data, file };
 }
@@ -333,7 +456,7 @@ export async function updateMemory(
   const data: Memory = { ...current.data, ...changes, updated: isoInZone(now, ws.timeZone()).slice(0, 10) };
   validateMemory(data);
   ws.writeText(memoryPath(file), stringifyFrontmatter(data, current.body));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `${opts.actor ?? who(opts.by)}更新了一条记忆：${data.name}`, now);
   return { ...data, file };
 }
@@ -353,7 +476,7 @@ export async function archiveMemory(
   const data = { ...current.data, ended: date, updated: date };
   validateMemory(data);
   ws.writeText(memoryPath(file), stringifyFrontmatter(data, current.body));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `你归档了一条记忆：${data.name}`, opts.now);
   return { ...data, file };
 }
@@ -394,6 +517,7 @@ export async function replaceMemory(
 
   const data: Memory = {
     ...candidate,
+    replaces: file,
     // A replacement cannot silently make an existing private memory readable to agents.
     sensitive: !!current.data.sensitive || !!candidate.sensitive,
     created: date,
@@ -411,6 +535,7 @@ export async function replaceMemory(
       existing.name !== data.name ||
       existing.text !== data.text ||
       existing.source !== data.source ||
+      (existing.replaces !== undefined && existing.replaces !== file) ||
       !!existing.sensitive !== data.sensitive ||
       existing.ended
     )
@@ -429,7 +554,7 @@ export async function replaceMemory(
     if (!existed && ws.exists(path)) rmSync(ws.resolve(path));
     throw error;
   }
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `你替换了一条记忆：${current.data.name}`, opts.now);
   return { ...data, file: nextFile };
 }
@@ -443,7 +568,7 @@ export async function removeMemory(
   const { data } = readMemory(ws, file);
   rmSync(ws.resolve(memoryPath(file)));
   invalidateHistoryFile(ws, memoryPath(file));
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   await snapshot(ws, `${opts.actor ?? who(opts.by)}删除了一条记忆：${data.name}`, opts.now);
   return { ...data, file };
 }
@@ -468,7 +593,7 @@ export async function importMemories(
     return { ...data, file };
   });
   if (!entries.length) return { entries, version: null };
-  rewriteIndex(ws);
+  rewriteMemoryIndex(ws);
   const version = await snapshot(
     ws,
     `${opts.actor ?? who(opts.by)}导入了 ${entries.length} 条记忆`,
@@ -536,12 +661,7 @@ export async function captureMemory(
   const { idempotency_key, scope, conflict, expected, ...observation } = input;
   const file = captureFile(idempotency_key);
   const path = memoryPath(file);
-  const label =
-    input.origin === "ai-estimate"
-      ? "[AI 估算 / AI estimate · 未核实] "
-      : input.origin === "ai-suggestion"
-        ? "[AI 建议 / AI suggestion · 尚未采纳] "
-        : "";
+  const label = originLabel(input.origin);
   const candidate = {
     ...observation,
     type: input.origin === "user-stated" ? input.type : ("context" as const),
@@ -592,7 +712,7 @@ export async function captureMemory(
   const entry = { ...readMemory(ws, file).data, file };
   let status = entry.ended ? "undone" : previous ? "duplicate" : "saved";
   try {
-    const current = rewriteIndex(ws);
+    const current = rewriteMemoryIndex(ws);
     if (!entry.ended && !current.some((item) => item.file === file)) status = "superseded";
     const message = `自动记录：${entry.name}`;
     let version: string | null = null;

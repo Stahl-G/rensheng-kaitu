@@ -13,7 +13,7 @@ import {
   validatePreparedRecords,
 } from "./records.js";
 import { schemas } from "./schema.js";
-import { localDate, parseTs } from "./time.js";
+import { localDate, parseTs, shiftDate } from "./time.js";
 import { type NextItem, type WorkbenchData, statusFiles } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -155,6 +155,13 @@ function hasCompletionTime(at: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Goal cards need membership/text, not the writer of an earlier revision. */
+export function completedTaskResult(task: StoredRecord) {
+  if (task.status !== "done") return null;
+  const result = taskResult(String(task.notes ?? ""));
+  return result?.text.trim() && hasCompletionTime(result.at) ? result : null;
 }
 
 export function hasStatusResult(next: NextItem): next is NextItem & { result: string; completed: string } {
@@ -356,10 +363,9 @@ export function collectResults(
   }
   const results: ResultRow[] = [];
   for (const task of loaded?.records.task ?? (hasTasks ? readRecords(ws, "task") : [])) {
-    const result = taskResult(String(task.notes ?? ""));
-    if (task.status !== "done" || !result?.text.trim()) continue;
+    const result = completedTaskResult(task);
+    if (!result) continue;
     const at = result.at;
-    if (!hasCompletionTime(at)) continue;
     const history = (revisions.get(task.id) ?? [task]).sort((a, b) => rev(b) - rev(a));
     let completion = task;
     for (const previous of history) {
@@ -410,9 +416,7 @@ export function collectResults(
 }
 export function resultActivityDays(results: ResultRow[], timeZone: string, now = new Date()): number {
   const today = localDate(now, timeZone);
-  const from = new Date(`${today}T12:00:00Z`);
-  from.setUTCDate(from.getUTCDate() - 6);
-  const firstDay = from.toISOString().slice(0, 10);
+  const firstDay = shiftDate(today, -6);
   return new Set(
     results
       .filter(

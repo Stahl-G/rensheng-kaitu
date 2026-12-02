@@ -45,7 +45,7 @@ it("整理员只新建每日整理时，电脑把其中的用户近况复制成 
   expect(user.body).not.toContain("昨天做了什么");
   const line = "先读 `USER.md`：muse 在 2026-10-15 写的用户近况，电脑已核对。";
   expect(ws.readText("OVERVIEW.md")).toContain(line);
-  expect(renderAgentReadme(ws, now, readUserPage(ws, now))).toContain(line);
+  expect(renderAgentReadme(readUserPage(ws, now)).split("\n")[2]).toBe(line);
 
   ws.writeText("USER.md", `${ws.readText("USER.md")}整理员直接改的一行\n`);
   refreshOverview(ws, new Date("2026-10-18T12:00:00+08:00"));

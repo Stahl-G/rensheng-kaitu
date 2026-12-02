@@ -1,9 +1,12 @@
+import { readHandoffs } from "./handoffs.js";
 import { latestPortrait } from "./life-portrait.js";
 import { readOverviewPage } from "./overview-page.js";
+import { type PlanContext, planContext } from "./plans.js";
 import { readProjectsPage } from "./project-page.js";
 
 import type { ResultRow } from "./results.js";
-import { localDate } from "./time.js";
+import { type Task, nextStepOrder } from "./tasks.js";
+import { displayLocalTime, localDate, shiftDate } from "./time.js";
 import { type NextItem, type WorkbenchData, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -24,6 +27,7 @@ type Projects = ReturnType<typeof readProjectsPage>;
 type LearningStatus = WorkbenchData["statuses"][number];
 
 export interface HomeSources {
+  handoffDecisions?: { file: string; items: string[] };
   portrait?: ReturnType<typeof latestPortrait>;
   overview: Overview;
   projects: Projects;
@@ -38,7 +42,9 @@ export async function readHomeSources(ws: Workspace, now = new Date()): Promise<
   // Home has no raw-note or memory list; keep those reads in the full overview.
   const data = readWorkbench(ws, now, false, true);
   const overview = await readOverviewPage(ws, now, data, false);
+  const latest = readHandoffs(ws)[0];
   return {
+    handoffDecisions: latest?.decisions.length ? { file: latest.file, items: latest.decisions } : undefined,
     overview,
     portrait: latestPortrait(ws.root),
     projects: readProjectsPage(ws, { now, loaded: data, partial: true }),
@@ -78,6 +84,7 @@ export interface HomeTrace {
   sourceFiles: string[];
 }
 export interface HomeData {
+  handoffDecisions?: HomeSources["handoffDecisions"];
   portrait?: HomeSources["portrait"];
   today: string;
   /** Unknown until provenance identifies an actual user action, not merely the writer. */
@@ -86,7 +93,7 @@ export interface HomeData {
   traces: HomeTrace[];
   results?: (ResultRow & { at: string; date: string })[];
   resultActivityDays?: number;
-  steps?: (NonNullable<HomeThread["next"]> & { key: string; parent: string })[];
+  steps?: (NonNullable<HomeThread["next"]> & { key: string; parent: string; context?: PlanContext })[];
   pending: { id: string; title: string; rev: number }[];
   /** No inferred mappings: a later atlas projection must prove matching source and permissions. */
   atlas: null;
@@ -101,9 +108,6 @@ function day(value: string | null | undefined, timeZone: string, today: string):
   const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : localDate(new Date(stamp), timeZone);
   return date <= today ? date : null;
 }
-function dateThreshold(today: string, days: number): string {
-  return new Date(Date.parse(`${today}T12:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
-}
 
 /**
  * Pure projection over already-loaded local views. Callers own I/O, invalidation and permission filtering.
@@ -111,6 +115,7 @@ function dateThreshold(today: string, days: number): string {
  */
 export function readHome(input: HomeSources): HomeData {
   const { overview, projects, statuses, records } = input;
+  const localDue = (due?: string | null) => (due ? displayLocalTime(due, overview.timeZone) : null);
   const statusByFile = new Map(statuses.map((item) => [item.file, item]));
   const projectTasks = new Map<string, WorkbenchData["records"][string]>();
   for (const task of records.task ?? []) {
@@ -137,7 +142,7 @@ export function readHome(input: HomeSources): HomeData {
       ? {
           id: goal.next.id,
           title: goal.next.title,
-          due: goal.next.due,
+          due: localDue(goal.next.due),
           file: "task",
           precondition: { kind: "task", expectedRev: goal.next.rev },
         }
@@ -174,7 +179,7 @@ export function readHome(input: HomeSources): HomeData {
             id: raw.id,
             file: unique ? (tasks.length ? "task" : project.file) : null,
             title: raw.title,
-            due: raw.due ?? null,
+            due: localDue(raw.due),
             precondition: unique
               ? tasks.length
                 ? typeof tasks[0]?.rev === "number" && Number.isInteger(tasks[0].rev) && tasks[0].rev >= 1
@@ -210,7 +215,7 @@ export function readHome(input: HomeSources): HomeData {
             id: next.id,
             file: status.file,
             title: next.title,
-            due: next.due ?? null,
+            due: localDue(next.due),
             precondition: { kind: "status", expectedNext: next },
           }
         : null,
@@ -222,7 +227,7 @@ export function readHome(input: HomeSources): HomeData {
       a.title.localeCompare(b.title) ||
       a.id.localeCompare(b.id),
   );
-  const threshold = dateThreshold(overview.today, 13);
+  const threshold = shiftDate(overview.today, -13);
   const traces: HomeTrace[] = [];
   for (const project of projects) {
     if ((project.stage !== "active" && project.stage !== "idea") || !project.metricFiles.length) continue;
@@ -270,6 +275,7 @@ export function readHome(input: HomeSources): HomeData {
     return true;
   });
   return {
+    handoffDecisions: input.handoffDecisions,
     today: overview.today,
     lastAuthored: null,
     results: overview.results
@@ -279,7 +285,7 @@ export function readHome(input: HomeSources): HomeData {
         at: row.completed_at,
         date: localDate(new Date(row.completed_at), overview.timeZone),
       }))
-      .filter((row) => row.date >= dateThreshold(overview.today, 6) && row.date <= overview.today),
+      .filter((row) => row.date >= shiftDate(overview.today, -6) && row.date <= overview.today),
     resultActivityDays: overview.resultActivityDays,
     steps: [
       ...statuses.flatMap((status) =>
@@ -309,6 +315,7 @@ export function readHome(input: HomeSources): HomeData {
           due: typeof item.due === "string" ? item.due : null,
           priority: "normal",
           parent: threads.find((thread) => thread.next?.id === item.id)?.title ?? "",
+          context: planContext(item as Task),
           precondition: { kind: "task" as const, expectedRev: item.rev ?? 1 },
         })),
     ]
@@ -320,16 +327,9 @@ export function readHome(input: HomeSources): HomeData {
               ["paused", "done", "archived"].includes(String((status.data as { stage?: string }).stage)),
           ),
       )
-      .sort((a, b) => {
-        const overdue = (item: typeof a) => (item.due && item.due < overview.today ? 0 : 1);
-        const priority = (item: typeof a) => (item.priority === "high" ? 0 : item.priority === "low" ? 2 : 1);
-        return (
-          overdue(a) - overdue(b) ||
-          priority(a) - priority(b) ||
-          (a.due ?? "9999").localeCompare(b.due ?? "9999")
-        );
-      })
-      .slice(0, 3),
+      .sort(nextStepOrder(overview.today, overview.timeZone, new Date(overview.cutoff)))
+      .slice(0, 3)
+      .map((step) => ({ ...step, due: localDue(step.due) })),
     threads,
     traces: recentTraces.slice(0, 3),
     pending: overview.proposedTasks.slice(0, 2).map(({ id, title, rev }) => ({ id, title, rev })),

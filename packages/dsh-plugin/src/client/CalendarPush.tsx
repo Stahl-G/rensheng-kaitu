@@ -12,6 +12,24 @@ export interface CalendarPushServices {
   editCalendarBlock: (id: string, start: string, end: string) => Promise<unknown>;
 }
 
+const receiptReasons = new Map<string, readonly [string, string]>([
+  [
+    "请导入取消文件以移除之前导入的事件",
+    ["导入取消文件，移除之前导入的日程。", "Import the cancellation file to remove the event you imported."],
+  ],
+  [
+    "当前为浏览器、DSH 插件或非 macOS 环境，请导入日历文件",
+    [
+      "此处无法直接写入系统日历。请下载并导入日历文件。",
+      "To add this event to your calendar, download and import the file.",
+    ],
+  ],
+  [
+    "请在 Kaitu.app 中移除已写入的日历事件",
+    ["请在 Kaitu.app 中移除这条日程。", "Open Kaitu.app to remove this event."],
+  ],
+]);
+
 export function CalendarPushResult({
   id,
   state,
@@ -29,6 +47,7 @@ export function CalendarPushResult({
     return state && !state.enabled ? (
       <span className={css.small}>{t("系统日历已关闭", "System calendar is off")}</span>
     ) : null;
+  const reason = receipt.reason && receiptReasons.get(receipt.reason);
   const labels = {
     added: t("已加入『开图』日历", "Added to the Kaitu calendar"),
     file: t("已生成日历文件", "Calendar file ready"),
@@ -43,13 +62,7 @@ export function CalendarPushResult({
           ? t("已生成取消日历文件", "Cancellation file ready")
           : labels[receipt.status]}
       </span>
-      {receipt.reason && (
-        <span className={css.small}>
-          {receipt.reason === "请导入取消文件以移除之前导入的事件"
-            ? t(receipt.reason, "Import the cancellation file to remove the event you added earlier.")
-            : receipt.reason}
-        </span>
-      )}
+      {receipt.reason && <span className={css.small}>{reason ? t(...reason) : receipt.reason}</span>}
       {receipt.ics && (
         <a
           className={css.link}
