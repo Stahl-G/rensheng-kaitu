@@ -19,8 +19,9 @@ type IndexState = {
   dirty: Set<string> | null;
   errors: Set<string>;
   pending?: Promise<void>;
-  watcher?: FSWatcher;
-  watcherClosed?: Promise<void>;
+  watchers: FSWatcher[];
+  closing: Set<Promise<void>>;
+  renew: boolean;
 };
 const indexes = new WeakMap<Workspace, IndexState>();
 const disposed = new WeakMap<Workspace, Promise<void>>();
@@ -49,10 +50,9 @@ export function disposeNoteIndex(ws: Workspace): Promise<void> {
 }
 
 async function stopObserving(state?: IndexState): Promise<void> {
-  const watcher = state?.watcher;
-  if (state) state.watcher = undefined;
-  watcher?.close();
-  await state?.watcherClosed;
+  if (!state) return;
+  for (const watcher of state.watchers.splice(0)) watcher.close();
+  await Promise.all(state.closing);
 }
 
 async function drainIndex(state?: IndexState, pending = state?.pending): Promise<void> {
@@ -85,21 +85,27 @@ export function resumeNoteIndex(ws: Workspace): void {
   if (state) {
     state.root = ws.root;
     state.dirty = null;
-    observe(ws, state);
+    state.renew = true;
   }
   pauses.delete(ws);
   pause.resume(true);
 }
 
 function observe(ws: Workspace, state: IndexState) {
-  try {
-    const watcher = watch(ws.root, { recursive: true }, (_event, file) => {
-      if (file) invalidateNoteIndex(ws, String(file).replaceAll("\\", "/"));
-      else state.dirty = null;
+  const listen = (dir?: string) => {
+    const watcher = watch(dir ? ws.resolve(dir) : ws.root, { recursive: !!dir }, (_event, name) => {
+      const file = name && String(name).replaceAll("\\", "/");
+      if (dir) {
+        if (file) invalidateNoteIndex(ws, `${dir}/${file}`);
+        else state.dirty = null;
+      } else if (!file || file === "learning" || file === "decisions") {
+        // A source directory may have been created or replaced. Rebind before scanning it.
+        state.renew = true;
+        state.dirty = null;
+      }
     });
-    state.watcher = watcher;
-    // Node's watcher error path closes the native handle without emitting "close".
-    state.watcherClosed = new Promise<void>((resolve) => {
+    state.watchers.push(watcher);
+    const closed = new Promise<void>((resolve) => {
       const stopped = () => {
         watcher.off("close", stopped);
         watcher.off("error", stopped);
@@ -108,19 +114,36 @@ function observe(ws: Workspace, state: IndexState) {
       watcher.once("close", stopped);
       watcher.once("error", stopped);
     });
-    watcher.unref();
+    state.closing.add(closed);
+    void closed.then(() => state.closing.delete(closed));
     watcher.on("error", () => {
-      if (state.watcher !== watcher) return;
-      watcher.close();
-      state.watcher = undefined;
-      state.dirty = null;
+      if (state.watchers.includes(watcher)) {
+        state.renew = true;
+        state.dirty = null;
+      }
     });
+    watcher.unref();
+  };
+  try {
+    listen();
+    for (const dir of ["learning", "decisions"]) {
+      if (ws.exists(dir) && !ws.conflictCopy(dir)) listen(dir);
+    }
+    state.renew = false;
   } catch {
-    /* The caller receives the same unavailable-listener error below. */
+    for (const watcher of state.watchers.splice(0)) watcher.close();
+    throw new KaituError(
+      "无法监听笔记变化，请重新打开工作区 / Could not watch notes; reopen the workspace",
+      "NOTE_SEARCH_UNAVAILABLE",
+    );
   }
 }
 
 async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
+  if (state.renew) {
+    for (const watcher of state.watchers.splice(0)) watcher.close();
+    observe(ws, state);
+  }
   const dirty = state.dirty;
   state.dirty = new Set();
   try {
@@ -218,16 +241,8 @@ async function queryNoteIndex(ws: Workspace, term: string | null): Promise<NoteS
     return queryNoteIndex(ws, term);
   }
   if (!state) {
-    state = { root: ws.root, dirty: null, errors: new Set() };
+    state = { root: ws.root, dirty: null, errors: new Set(), watchers: [], closing: new Set(), renew: true };
     indexes.set(ws, state);
-    observe(ws, state);
-  }
-  if (!state.watcher) {
-    await disposeNoteIndex(ws);
-    throw new KaituError(
-      "无法监听笔记变化，请重新打开工作区 / Could not watch notes; reopen the workspace",
-      "NOTE_SEARCH_UNAVAILABLE",
-    );
   }
   while (state.pending || state.dirty === null || state.dirty.size) {
     if (!state.pending)
