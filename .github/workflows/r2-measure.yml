@@ -210,7 +210,7 @@ jobs:
                 else:
                  nav("Library").click()
                  pg.get_by_role("button",name=re.compile("Projects")).first.click()
-                 pg.get_by_text("合成projects 0",exact=True).first.wait_for()
+                 pg.get_by_role("button",name=re.compile("合成projects 0 →")).first.wait_for()
                 for count in [1,3000]:
                  marker=f"R2-{page}-{n}-{phase}-{count}"
                  pg.evaluate("m=>{window.mark=m;window.points=[];window.started=false}",marker)
@@ -218,7 +218,7 @@ jobs:
                  idx=len(logs)
                  cp0=sum(map(int,P(f"/proc/{proc.pid}/stat").read_text().split()[13:15]))
                  if count==3000:
-                  dest=ws/"inbox/notes/R2-batch"
+                  dest=ws/("inbox/notes/R2-batch-"+page)
                   dest.mkdir(exist_ok=True)
                   for k in range(2999):(dest/f"R2-{k}.md").write_text(f"# {marker} {k}\n")
                  child=None
@@ -250,7 +250,7 @@ jobs:
                   if any(x[0]=="paint" for x in pts):break
                   time.sleep(.04)
                  if child and child.wait()!=0:raise RuntimeError("CLI failed")
-                 time.sleep(.5)
+                 time.sleep(1)
                  cpu=(sum(map(int,P(f"/proc/{proc.pid}/stat").read_text().split()[13:15]))-cp0)*1000/os.sysconf("SC_CLK_TCK")
                  seen=[x for x in logs[idx:] if x.startswith(("R2WATCH","R2REFRESH"))]
                  refresh=[int(x.split()[1]) for x in seen if x.startswith("R2REFRESH")]
