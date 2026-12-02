@@ -10,10 +10,11 @@ import { DocumentBody } from "./DocumentBody.js";
 import { FilePicker } from "./DshFiles.js";
 import filesCss from "./DshFiles.module.css";
 import v2 from "./Prototype.module.css";
+import { askErrorText } from "./ask-error-text.js";
 import { askEvidence, toolFailed, toolIntent } from "./ask-evidence.js";
 import { type PortraitDraft, lifePortraitPrompt } from "./ask-handoff.js";
 import type { AskAutoSubmit, AskHandoffStatus } from "./ask-handoff.js";
-import { type Locale, useLocale, useT } from "./i18n.js";
+import { type Locale, providerDisplayName, useLocale, useT } from "./i18n.js";
 import { OpenmaicCard } from "./openmaic/OpenmaicCard.js";
 import { WidgetCard } from "./openmaic/WidgetCard.js";
 
@@ -88,7 +89,7 @@ async function call<T>(method: string, ...args: unknown[]): Promise<T> {
     body: JSON.stringify(args),
   });
   const value = await response.json();
-  if (!response.ok) throw Object.assign(new Error(value.error ?? "操作未完成，请重试"), { code: value.code });
+  if (!response.ok) throw Object.assign(new Error(value.error || "操作未完成，请重试"), { code: value.code });
   return value;
 }
 function text(content: unknown): string {
@@ -228,7 +229,7 @@ function NativeApproval({
         <>
           {error && (
             <p role="alert" className={css.approvalStatus}>
-              {error}
+              {askErrorText(error, t)}
             </p>
           )}
           {submitted && !error && (
@@ -396,6 +397,10 @@ export function AskPage({
   };
   const localRuntime = settings?.mode ? settings.mode === "full" : !!settings?.fullOnly;
   const runtimeLabel = localRuntime ? t("本机 Agent", "Local Agent") : t("开图资料", "Kaitu files");
+
+  const modelName =
+    localRuntime && settings?.model === "默认模型" ? t("默认模型", "Default model") : settings?.model;
+  const providerName = settings ? providerDisplayName(settings.providerName, t) : "";
 
   const [attachments, setAttachments] = useState<AttachmentInput[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
@@ -1280,11 +1285,7 @@ export function AskPage({
         >
           {loaded && !settings?.configured && !selected ? (
             <div className={css.noKey}>
-              <h1>
-                {autoSubmit
-                  ? t("原文已保存", "Original saved")
-                  : t("先接上一个 AI。", "Connect an AI first.")}
-              </h1>
+              <h1>{autoSubmit ? t("原文已保存", "Original saved") : t("连接 AI", "Connect AI")}</h1>
               {(autoSubmit || draft.trim()) && onOrganize && (
                 <button
                   type="button"
@@ -1295,40 +1296,25 @@ export function AskPage({
                   {t("用其他 AI 整理", "Organize with another AI")}
                 </button>
               )}
-              <section className={css.routes} aria-label={t("接 AI 的方式", "Ways to connect AI")}>
+              <section className={css.routes} aria-label={t("连接选项", "Connection options")}>
                 <div>
-                  <span>
-                    <strong>{t("填一个 DeepSeek Key", "Add a DeepSeek key")}</strong>{" "}
-                    <small>{t("按用量付费", "Usage-based billing")}</small>
-                  </span>
                   <button type="button" className={css.routePrimary} onClick={connectKey}>
-                    {t("去填 Key", "Add a key")}
+                    {t("添加 DeepSeek API Key", "Add a DeepSeek API key")}
                   </button>
+                  <small>{t("按用量付费", "Usage-based billing")}</small>
                 </div>
-                <div>
-                  <span>
-                    <strong>{t("用这台电脑上已经有的 AI", "Use AI already on this computer")}</strong>
-                  </span>
-                  <button type="button" onClick={checkLocal}>
-                    {t("去设置", "Open settings")}
-                  </button>
-                </div>
-                <div>
-                  <span>
-                    <strong>{t("先不接", "Not now")}</strong>
-                  </span>
-                  <button type="button" disabled={!onToday} onClick={onToday}>
-                    {t("回到今天", "Back to Today")}
-                  </button>
-                </div>
+                <button type="button" onClick={checkLocal}>
+                  {t("连接本机 AI", "Connect a local AI")}
+                </button>
+                <button type="button" disabled={!onToday} onClick={onToday}>
+                  {t("回到今天", "Back to Today")}
+                </button>
               </section>
             </div>
           ) : null}
           {!selected && !events.some((event) => event.type === "user/message") && (
             <div className={css.welcome}>
-              {settings?.configured && (
-                <h1>{t("从你正在推进的事聊起", "Start with what you’re working on")}</h1>
-              )}
+              {settings?.configured && <h1>{t("新对话", "New conversation")}</h1>}
               <div className={css.suggestions}>
                 <button
                   type="button"
@@ -1464,7 +1450,7 @@ export function AskPage({
             if (event.type === "session.status" && data.error)
               return (
                 <output key={event.id} className={css.notice}>
-                  {String(data.error)}
+                  {askErrorText(String(data.error), t)}
                 </output>
               );
             return null;
@@ -1483,7 +1469,7 @@ export function AskPage({
         </div>
         {error && !step && (
           <p className={css.notice} role="alert">
-            {error}
+            {askErrorText(error, t)}
           </p>
         )}
         {handoffState && (
@@ -1580,11 +1566,7 @@ export function AskPage({
             rows={2}
             value={draft}
             maxLength={100000}
-            placeholder={
-              settings?.configured
-                ? t("问问开图，或者让它帮你记一件事", "Ask Kaitu or tell it something to remember")
-                : t("问问", "Ask")
-            }
+            placeholder={settings?.configured ? t("给开图发消息", "Message Kaitu") : t("问问", "Ask")}
             onChange={(event) => {
               setDraft(event.target.value);
               cursor.current = event.target.selectionStart;
@@ -1817,16 +1799,12 @@ export function AskPage({
                 aria-label={t("选择模型", "Choose model")}
                 aria-haspopup="dialog"
                 aria-expanded={modelMenu}
-                title={
-                  settings?.configured
-                    ? `${runtimeLabel} · ${settings.providerName} · ${settings.model}`
-                    : undefined
-                }
+                title={settings?.configured ? `${runtimeLabel} · ${providerName} · ${modelName}` : undefined}
                 onClick={openModelMenu}
               >
                 <span className={css.modelName}>
                   {settings?.configured
-                    ? `${localRuntime ? `${runtimeLabel} · ` : ""}${settings.providerName} · ${settings.model}${settings.reasoningEffort ? ` · ${settings.reasoningEffort}` : ""}`
+                    ? `${localRuntime ? `${runtimeLabel} · ` : ""}${providerName} · ${modelName}${settings.reasoningEffort ? ` · ${settings.reasoningEffort}` : ""}`
                     : t("连接 AI", "Connect AI")}
                 </span>
                 <span aria-hidden="true">⌄</span>
@@ -1883,7 +1861,7 @@ export function AskPage({
                       {agentModes === null ? (
                         <span>{t("正在读取模式…", "Loading modes…")}</span>
                       ) : typeof agentModes === "string" ? (
-                        <span role="alert">{agentModes}</span>
+                        <span role="alert">{askErrorText(agentModes, t)}</span>
                       ) : (
                         <>
                           {agentModes.modes.map((item) => (
@@ -1908,9 +1886,9 @@ export function AskPage({
                     (agentModels === null ? (
                       <span className={css.model}>{t("正在读取模型…", "Loading models…")}</span>
                     ) : typeof agentModels === "string" ? (
-                      <span className={css.model}>{agentModels}</span>
+                      <span className={css.model}>{askErrorText(agentModels, t)}</span>
                     ) : !agentModels.length ? (
-                      <span className={css.model}>{settings.model}</span>
+                      <span className={css.model}>{modelName}</span>
                     ) : (
                       <>
                         {agentModels
@@ -1935,7 +1913,7 @@ export function AskPage({
                     ))}
                   {catalogStatus !== null && (
                     <p role={catalogStatus ? "alert" : "status"}>
-                      {catalogStatus || t("正在读取模型…", "Loading models…")}
+                      {catalogStatus ? askErrorText(catalogStatus, t) : t("正在读取模型…", "Loading models…")}
                       {catalogStatus && (
                         <button type="button" onClick={loadSavedModels}>
                           {t("重试读取", "Retry loading")}
@@ -1991,11 +1969,13 @@ export function AskPage({
                   ) : null}
                   {settings?.saved?.map((row) => {
                     const models = row.models.filter((id) =>
-                      `${row.name} ${id}`.toLowerCase().includes(modelQuery.trim().toLowerCase()),
+                      `${providerDisplayName(row.name, t)} ${id}`
+                        .toLowerCase()
+                        .includes(modelQuery.trim().toLowerCase()),
                     );
                     return models.length ? (
                       <section className={css.modelGroup} key={row.provider}>
-                        <p>{row.name}</p>
+                        <p>{providerDisplayName(row.name, t)}</p>
                         {models.map((id) => (
                           <button
                             type="button"
@@ -2148,7 +2128,7 @@ export function AskPage({
                 {label}
               </label>
             ))}
-            {error && <p role="alert">{error}</p>}
+            {error && <p role="alert">{askErrorText(error, t)}</p>}
             <div className={css.actions}>
               <button type="button" disabled={saving} onClick={() => void finish(true)}>
                 {t("都不要", "Skip all")}

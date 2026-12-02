@@ -162,13 +162,15 @@ test("空首页可主动开始，已有目标直达其ID，老用户不出现新
     await act(async () => {
       app = create(createElement(LifeHome, props));
     });
-    const start = app.root.findAllByType("button").find((button) => button.children.includes("开始"));
+    const start = app.root.findAllByType("button").find((button) => button.children.includes("设定目标"));
     expect(start).toBeDefined();
     expect(app.root.findAllByProps({ id: "life-handover-start" })).toHaveLength(0);
     await act(async () => start?.props.onClick());
     expect(begin).toHaveBeenCalledOnce();
     await act(async () => app.update(createElement(LifeHome, { ...props, firstVisit: false })));
-    expect(app.root.findAllByType("button").some((button) => button.children.includes("开始"))).toBe(false);
+    expect(app.root.findAllByType("button").some((button) => button.children.includes("设定目标"))).toBe(
+      false,
+    );
     const saved = await saveOnboardingMatter(ws, "合成目标");
     await adoptOnboardingMatter(ws, saved.source, { goal: "合成目标", current: "", next: "合成下一步" });
     const updated = { ...home, data: readHome(await readHomeSources(ws)) };
@@ -184,6 +186,22 @@ test("空首页可主动开始，已有目标直达其ID，老用户不出现新
     await act(async () => entries[0]?.props.onClick());
     expect(handover).toHaveBeenCalledOnce();
     expect(props.library).not.toHaveBeenCalled();
+    await act(async () =>
+      app.update(
+        createElement(LifeHome, {
+          ...props,
+          firstVisit: true,
+          home: { data: null, loading: false, error: "首页读取中断" },
+        }),
+      ),
+    );
+    expect(app.root.findByProps({ role: "alert" }).children).toContain("首页读取中断");
+    const recovery = app.root.findAllByType("button").find((button) => button.children.includes("打开资料"));
+    expect(recovery).toBeDefined();
+    expect(JSON.stringify(app.toJSON())).not.toMatch(/暂无下一步|设定目标/);
+    await act(async () => recovery?.props.onClick());
+    expect(props.library).toHaveBeenCalledOnce();
+    expect(begin).toHaveBeenCalledOnce();
   } finally {
     if (app) await act(async () => app.unmount());
     rmSync(ws.root, { recursive: true, force: true });

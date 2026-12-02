@@ -224,3 +224,23 @@ it("正文索引支持中英文、转义、修改、重命名和删除，热搜�
   if (failures.length > 1) throw new AggregateError(failures, "Note search body and cleanup failed");
   if (failures.length) throw failures[0];
 });
+
+it("短中文词在截断前按相关度排序，同一主题的分词命中只出现一次", async () => {
+  const ws = new Workspace(tmp());
+  const file = "learning/z/STATUS.md";
+  try {
+    for (let i = 0; i < 50; i++) {
+      ws.writeText(`learning/a-${i}/STATUS.md`, "# 夜间观察\n\n星图。");
+    }
+    ws.writeText(file, "# 星图\n\n天文观测心得。");
+    ws.writeText("learning/z/notes.md", "月面记录与星图。");
+    const matches = await searchLibraryNotes(ws, "星图");
+    expect(matches).toHaveLength(50);
+    expect(matches[0]?.file).toBe(file);
+    for (const query of ["天文 月面", "天文观测 月面记录", "观测天文"]) {
+      expect((await searchLibraryNotes(ws, query)).map((result) => result.file)).toEqual([file]);
+    }
+  } finally {
+    await disposeNoteIndex(ws);
+  }
+});

@@ -22,7 +22,6 @@ import { useT } from "./i18n.js";
 export interface ExploreEntry {
   id: string;
   title: readonly [string, string];
-  description: readonly [string, string];
   icon: string;
 }
 
@@ -32,20 +31,21 @@ function Entry({
   busy,
   open,
   hide,
-  first,
+  summary,
 }: {
   entry: ExploreEntry;
   current: string;
   busy: boolean;
   open: () => void;
   hide: () => void;
-  first: boolean;
+  summary: string | undefined;
 }) {
   const t = useT();
   const title = t(entry.title[0], entry.title[1]);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({
       id: entry.id,
+      attributes: { roleDescription: t("可排序模块", "sortable module") },
       disabled: busy,
       transition: { duration: 200, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
     });
@@ -74,8 +74,7 @@ function Entry({
         </svg>
         <span>
           <strong>{title}</strong>
-          {entry.description[0] && <small>{t(entry.description[0], entry.description[1])}</small>}
-          {first && <small>{t("打开开图时先到这里", "Opens first")}</small>}
+          {summary && <small>{summary}</small>}
         </span>
       </button>
       <div className={css.exploreEntryActions}>
@@ -110,7 +109,6 @@ export function ExploreModulesPage({
   save,
   modules = exploreModules,
   summaries = {},
-  empty = false,
 }: {
   entries: string[] | null;
   current: string;
@@ -118,18 +116,22 @@ export function ExploreModulesPage({
   save: (entries: string[]) => Promise<unknown>;
   modules?: readonly ExploreEntry[];
   summaries?: Record<string, string>;
-  empty?: boolean;
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [saveFailed, setSaveFailed] = useState(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
   const available = new Map(modules.map((entry) => [entry.id as string, entry]));
   const visible = (entries ?? []).flatMap((id) => available.get(id) ?? []);
-  const hidden = modules.filter((entry) => !entries?.includes(entry.id));
+  const entryTitle = (id: string | number) => {
+    const entry = available.get(String(id));
+    return entry ? t(entry.title[0], entry.title[1]) : String(id);
+  };
+  const position = (id: string | number) => visible.findIndex((entry) => entry.id === id) + 1;
+  const hidden = entries ? modules.filter((entry) => !entries.includes(entry.id)) : [];
   const defaultOrder = [
     ...defaultExploreEntries,
     ...modules.filter(({ id }) => id.startsWith("plugin:")).map(({ id }) => id),
@@ -138,11 +140,11 @@ export function ExploreModulesPage({
     entries?.length === defaultOrder.length && entries.every((id, index) => id === defaultOrder[index]);
   const change = async (next: string[]) => {
     setBusy(true);
-    setError("");
+    setSaveFailed(false);
     try {
       await save(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setSaveFailed(true);
     } finally {
       setBusy(false);
     }
@@ -154,10 +156,31 @@ export function ExploreModulesPage({
       aria-label={t("全部模块", "All modules")}
     >
       <h1>{t("全部模块", "All modules")}</h1>
+      {entries === null && <output>{t("正在读取模块…", "Loading modules…")}</output>}
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
         accessibility={{
+          announcements: {
+            onDragStart: ({ active }) =>
+              t(`正在移动${entryTitle(active.id)}`, `Moving ${entryTitle(active.id)}`),
+            onDragOver: ({ active, over }) =>
+              over
+                ? t(
+                    `${entryTitle(active.id)}，第 ${position(over.id)} 位`,
+                    `${entryTitle(active.id)}, position ${position(over.id)}`,
+                  )
+                : t("已移出模块列表", "Outside the module list"),
+            onDragEnd: ({ active, over }) =>
+              over
+                ? t(
+                    `已放下${entryTitle(active.id)}，第 ${position(over.id)} 位`,
+                    `Dropped ${entryTitle(active.id)} at position ${position(over.id)}`,
+                  )
+                : t("顺序未变", "Order unchanged"),
+            onDragCancel: ({ active }) =>
+              t(`已取消移动${entryTitle(active.id)}`, `Cancelled moving ${entryTitle(active.id)}`),
+          },
           screenReaderInstructions: {
             draggable: t(
               "按空格开始移动，方向键调整位置，空格放下，Esc 取消。",
@@ -177,15 +200,10 @@ export function ExploreModulesPage({
             {visible.map((entry) => (
               <Entry
                 key={entry.id}
-                entry={{
-                  ...entry,
-                  description: summaries[entry.id]
-                    ? [summaries[entry.id] ?? "", summaries[entry.id] ?? ""]
-                    : ["", ""],
-                }}
+                entry={entry}
+                summary={summaries[entry.id]}
                 current={current}
                 busy={busy}
-                first={!empty && visible[0]?.id === entry.id}
                 open={() => open(entry.id)}
                 hide={() => void change((entries ?? []).filter((id) => id !== entry.id))}
               />
@@ -201,8 +219,8 @@ export function ExploreModulesPage({
         </div>
       )}
       {hidden.length > 0 && (
-        <section className={css.explorePicker} aria-label={t("还可以添加", "Add more")}>
-          <h2>{t("还可以添加", "Add more")}</h2>
+        <section className={css.explorePicker} aria-label={t("添加模块", "Add modules")}>
+          <h2>{t("添加模块", "Add modules")}</h2>
           {hidden.map((entry) => (
             <button
               key={entry.id}
@@ -213,10 +231,9 @@ export function ExploreModulesPage({
               {t("添加", "Add")} {t(entry.title[0], entry.title[1])}
             </button>
           ))}
-          {!hidden.length && <p>{t("所有可用入口都已显示。", "All available entries are shown.")}</p>}
         </section>
       )}
-      {error && <p role="alert">{error}</p>}
+      {saveFailed && <p role="alert">{t("布局未保存。请重试。", "Layout could not be saved. Try again.")}</p>}
     </section>
   );
 }

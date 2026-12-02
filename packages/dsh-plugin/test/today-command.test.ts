@@ -41,7 +41,7 @@ test("Today retains a failed result, prevents double-submit and only shows undo 
   }) => void;
   const complete = vi
     .fn()
-    .mockRejectedValueOnce(new Error("Offline"))
+    .mockRejectedValueOnce(new Error("网络未连接 / Offline"))
     .mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -86,7 +86,7 @@ test("Today retains a failed result, prevents double-submit and only shows undo 
     const submit = () => app.root.findByType("form").props.onSubmit({ preventDefault: vi.fn() });
     await act(async () => submit());
     expect(app.root.findByType("input").props.value).toBe("Finished the draft");
-    expect(app.root.findByProps({ role: "alert" }).findByType("p").children).toContain("Offline");
+    expect(app.root.findByProps({ role: "alert" }).findByType("p").children).toContain("网络未连接");
     // The server saved the result and its subscription removed the step before the response was lost.
     await act(async () =>
       app.update(

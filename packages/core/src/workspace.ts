@@ -211,8 +211,13 @@ export class Workspace {
     return false;
   }
 
+  /** 目录扫描查占位名；已筛出原件的枚举检查实际下载状态。两者都要排除冲突副本。 */
+  shouldSkipSyncFile(rel: string, check: "name" | "download" = "name"): boolean {
+    return this.conflictCopy(rel) || (check === "name" ? !!placeholderName(rel) : this.isUnavailable(rel));
+  }
+
   scanText(rel: string): string | undefined {
-    if (this.conflictCopy(rel) || placeholderName(rel)) return;
+    if (this.shouldSkipSyncFile(rel)) return;
     try {
       return this.readText(rel);
     } catch (error) {
@@ -246,7 +251,7 @@ export class Workspace {
       | ((text: string) => T)
       | { read: (text: string, read: <V>(kind: string, parse: (text: string) => V) => V) => T },
   ): T | undefined {
-    if (this.conflictCopy(rel) || placeholderName(rel)) return;
+    if (this.shouldSkipSyncFile(rel)) return;
     const stamp = this.stableStamp(rel);
     const previous = this.parsed.get(rel);
     const hit = stamp && previous?.stamp === stamp ? previous : undefined;

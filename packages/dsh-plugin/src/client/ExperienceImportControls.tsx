@@ -153,19 +153,13 @@ export function ExperienceImportControls(
           ) : (
             <>
               {data.pending.length > 0 && (
-                <div className={css.reviewItem}>
+                <div className={`${css.reviewItem} ${css.actions}`}>
                   <strong>
                     {t(
                       `${data.pending.length} 次导入操作尚未完成`,
                       `${count(data.pending.length, "import", "imports")} to finish`,
                     )}
                   </strong>
-                  <p className={css.secondary}>
-                    {t(
-                      "从上次进度继续，保留已保存的经历。",
-                      "Continue from the last saved step, keeping saved places.",
-                    )}
-                  </p>
                   <button
                     type="button"
                     className={css.control}
@@ -409,14 +403,7 @@ export function ExperienceImportControls(
                 </button>
               )}
               <h3>{t("导入记录", "Import history")}</h3>
-              {!data.batches.length && (
-                <p className={css.secondary}>
-                  {t(
-                    "还没有可撤销的导入批次。已有经历可单独修正或隐藏。",
-                    "No import batches to undo yet. Correct or hide individual places as needed.",
-                  )}
-                </p>
-              )}
+              {!data.batches.length && <p className={css.secondary}>{t("暂无导入记录", "No imports yet")}</p>}
               {data.batches.slice(0, limit).map((batch) => (
                 <article
                   key={batch.id}

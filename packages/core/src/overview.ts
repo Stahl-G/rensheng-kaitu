@@ -13,7 +13,7 @@ import { schemas } from "./schema.js";
 import { readStatus } from "./status.js";
 import { syncMode } from "./sync-location.js";
 import { deadlinePassed } from "./tasks.js";
-import { localDate, shiftDate, timeZoneNotice } from "./time.js";
+import { displayLocalTime, localDate, shiftDate, timeZoneNotice } from "./time.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
@@ -33,7 +33,7 @@ ${userPageLine(page)}
 ## 写入边界
 
 - 只交新文件，不建收件箱子目录、不改已有文件，包括各模块与项目的 STATUS.md、log.md；进展和下一步写进交接，整理员按 ORGANIZER.md 合并。项目链接目录只读。
-- 时间用 ISO 8601 带偏移，按用户当前所在地的时间写；不知道就用运行环境的时区，不要猜。
+- 时间用 ISO 8601 带偏移，按用户当前所在地的时间写；不知道所在地就用 \`me/rules.md\` 的 timezone，没有它才用运行环境的时区，不要猜。「明天」「下午」这类说法按同一个时区换算。
 - 档案、偏好、目标、规则保留原内容，建议交到收件箱；用户明确授权的修改按确认范围执行。收件箱不接受删除、恢复、规则或目标修改。
 - 日程建议等待用户确认；敏感记忆须用户明确要求。记忆替换只交 replaces 候选，用户确认前保留旧条。
 - \`.kaitu/\`、版本库、密钥由程序管理。RECORDS.md、ORGANIZER.md、AGENT-README.md、AGENTS.md 与 OVERVIEW.md 由本机维护；USER.md 与手机文件只由整理员按 ORGANIZER.md 更新。
@@ -304,17 +304,19 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   if ([".kaitu/config.json", "NOW.md", "me/rules.md"].some((file) => ws.scanText(file) === undefined))
     return result;
   const data = readStatus(ws, now, true);
+  const timeZone = ws.timeZone();
+  const display = (value: string) => displayLocalTime(value, timeZone);
   const lines = [
     `# 开图现状 · ${data.today}`,
     "",
     `生成时间：${now.toISOString()}`,
     "",
-    timeZoneNotice(ws.timeZone(), now),
+    timeZoneNotice(timeZone, now),
     "",
     `待确认建议：${data.now.pending}`,
     `${data.inboxNotes} 条待整理笔记`,
     "",
-    `## 今天（${ws.timeZone()}）`,
+    `## 今天（${timeZone}）`,
     "",
   ];
   for (const block of data.now.blocks) {
@@ -348,7 +350,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   lines.push("", "## 最近交接", "");
   const handoffs = recentHandoffs(ws);
   for (const handoff of handoffs) {
-    lines.push(`- ${handoff.agent} · ${handoff.at} · 下一步：${handoff.next}（${handoff.file}）`);
+    lines.push(`- ${handoff.agent} · ${display(handoff.at)} · 下一步：${handoff.next}（${handoff.file}）`);
   }
   if (!handoffs.length) lines.push("暂无交接记录。");
   lines.push("", "## 待办与提醒", "");
@@ -359,14 +361,14 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
       task.remindToday && "今天提醒",
     ].filter(Boolean);
     lines.push(
-      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${task.due}` : ""}${task.remind_at ? ` 提醒：${task.remind_at}` : ""}`,
+      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${display(task.due)}` : ""}${task.remind_at ? ` 提醒：${display(task.remind_at)}` : ""}`,
     );
   }
   if (!data.tasks.length) lines.push("今天没有到期或提醒的待办，也没有过期项。");
   const stepLine = (next: { title: string; status: string; due?: string | null }) => {
     const overdue =
       (next.status === "todo" || next.status === "proposed") && deadlinePassed(next.due, data.today, now);
-    return `- ${next.title}（${next.status}${overdue ? " / 已过期" : ""}）${next.due ? ` 截止：${next.due}` : ""}`;
+    return `- ${next.title}（${next.status}${overdue ? " / 已过期" : ""}）${next.due ? ` 截止：${display(next.due)}` : ""}`;
   };
   lines.push("", "## 模块进度与下一步", "");
   for (const module of data.modules) {

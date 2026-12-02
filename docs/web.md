@@ -1,16 +1,16 @@
 # 开图 CLI / Web
 
-需要 Node.js 22.19+（22 系列）或 24+。CLI、网页、开图工具和 DSH Node 引擎一起安装，不需要 Kaitu.app 或 Electron。
+需要 Node.js 24.9.0 或更高版本。CLI、网页、开图工具和 DSH Node 引擎一起安装，不需要 Kaitu.app 或 Electron。
 
-本地安装候选包（尚未发布 npm）：
+从下方「从源码打包」生成 tarball，或将本地候选包放入当前目录。以下以 0.1.4-rc.2 为例，其他版本请换成实际文件名：
 
 ```sh
-npm install -g ./rensheng-kaitu-0.1.0.tgz --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty
+npm install -g ./rensheng-kaitu-0.1.4-rc.2.tgz --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty
 kaitu init ~/kaitu-web
 kaitu --dir ~/kaitu-web ui
 ```
 
-也可用 `pnpm add -g ./rensheng-kaitu-0.1.0.tgz` 安装，若提示原生依赖待批准，按 pnpm 提示批准上述三个包的构建脚本。
+也可用 `pnpm add -g ./rensheng-kaitu-0.1.4-rc.2.tgz` 安装，若提示原生依赖待批准，按 pnpm 提示批准上述三个包的构建脚本。
 打开命令输出的本机地址，在“问问 → 连接 AI”配置模型。凭据由用户亲自填写。
 安装时自动装好锁定版本的 DSH 引擎，运行问问时无需另装 DSH，也不会下载临时引擎或查找桌面 App。
 AI 会在需要时启动，工作台只监听 127.0.0.1。

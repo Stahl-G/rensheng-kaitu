@@ -1,17 +1,17 @@
 # 手机通道
 
-电脑保持开机，先在电脑上安装并登录 Codex CLI。通道均主动连接平台，不监听端口。
+电脑保持开机并运行开图。要让手机消息得到 AI 回答，在工作台的「设置 → 问问用的 AI」连接模型。手机通道主动连接平台。
 
 ## 第一次使用
 
 1. `kaitu channels setup telegram`（通道可换为 `feishu`、`qq`、`weixin`）。
 2. `kaitu channels pair telegram`：记下 6 位一次性配对码，10 分钟有效。
-3. `kaitu channels start --only telegram`：前台运行，用手机**私聊**机器人发送配对码。
-4. 收到配对成功回复后，发「今天深蹲 3×12 60kg」。先收到处理回执，随后收到 Agent 的结果。
-5. `kaitu ui --channels` 同时打开工作台和所有已配置通道；文件变化沿用现有监听实时刷新。
-   单独运行通道也会在消息处理后保存工作区版本。
+3. 运行 `kaitu ui` 并保持工作台开启。它会启动所有已配置的手机通道；在手机上**私聊**机器人，发送配对码。
+4. 收到配对成功回复后，发「今天深蹲 3×12 60kg」。机器人先回复「收到，处理中…」。工作台使用已连接的 AI 回答；尚未配置时会提示「请先在电脑上的开图里连接 AI」。
 
-`kaitu channels start` 启动所有已配置通道，Ctrl+C 停止通道及正在运行的回答命令。
+单独检查配对时，可以先关闭工作台，再运行 `kaitu channels start --only telegram`。
+省略 `--only telegram` 时，`kaitu channels start` 会启动全部已配置的通道。按 Ctrl+C 停止前台进程。
+这个独立进程只处理配对和消息回执；要使用工作台的 AI，请停止该进程并启动 `kaitu ui`。
 `kaitu channels status` 查看配置、配对和进程状态；进程运行中不代表平台连接已验证。
 所有命令支持 `--dir <工作区>`，也可设置 `KAITU_DIR`。
 已配对的通道不能再次生成配对码；未配对时再次执行 pair 会替换旧码。非主人消息静默忽略。
@@ -48,22 +48,10 @@
 5. 登录失效时重新 setup。此通道是从腾讯官方包抽取的文本实现，源码来源和差异见
    [微信抽取说明](../packages/channels/src/weixin/README.md)。
 
-## 回答命令与本机状态
+## 手机回答与本机状态
 
-默认执行 `codex exec -s workspace-write`，在当前工作区运行，读取工作区 AGENTS.md。
-每个「通道 + 聊天」保存独立 Codex 会话 ID，后续执行 `codex exec resume <ID>`；不使用 `--last`。
-默认 3 分钟超时，同一会话排队，不同会话可同时处理，长结果分段发送。
-
-可在工作区 `.kaitu/config.json` 增加下面的配置（保留其他已有字段）：
-
-```json
-{
-  "channels": { "agent_command": "claude -p" }
-}
-```
-
-自定义命令通过本机 shell 启动，在工作区运行，提示词从 stdin 输入，stdout 作为回答。
-自定义命令每次新建进程，提示词带最近 5 轮对话；无需在命令中插入消息占位符。
+工作台按通道和聊天分别保存最近 5 轮对话。同一聊天的消息依次处理，长回复会分段发送。
+AI 回答超时为 3 分钟。
 
 凭据在本机状态目录的 `secrets.json`（权限 600）；配对、会话、微信游标在同目录 `channels/`。
 默认状态目录为工作区 `.kaitu/`，Drive 模式使用已配置的本机 `state_dir`；上述状态不进版本历史和 Drive。

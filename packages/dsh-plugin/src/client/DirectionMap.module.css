@@ -86,7 +86,9 @@
   background: var(--tone);
 }
 .goal strong,
-.card strong {
+.card strong,
+.title {
+  overflow-wrap: anywhere;
   font-size: 16px;
 }
 .goal p,

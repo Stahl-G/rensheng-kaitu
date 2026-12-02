@@ -311,8 +311,7 @@ button.row {
   letter-spacing: 0;
 }
 .category > .meta,
-.category > time,
-.category > button + button {
+.category > time {
   margin-left: 36px;
 }
 .add {

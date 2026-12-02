@@ -42,7 +42,10 @@ function NewsLink({ url, children }: { url?: string; children: string }) {
   const href = webUrl(url);
   return href ? (
     <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
+      {children}{" "}
+      <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="none">
+        <path d="M2 10 10 2M3 2h7v7" stroke="currentColor" strokeWidth="1.5" />
+      </svg>
     </a>
   ) : (
     <span>{children}</span>
@@ -95,7 +98,7 @@ function PostCard({ post }: { post: NewsPost }) {
             {new Date(post.posted_at).toLocaleString(locale)}
           </time>
         )}
-        <NewsLink url={post.url}>{t("查看原帖 ↗", "View post ↗")}</NewsLink>
+        <NewsLink url={post.url}>{t("查看原帖", "View post")}</NewsLink>
       </footer>
     </article>
   );
@@ -156,8 +159,8 @@ export function NewsExtra({ item }: { item: NewsItem }) {
           </p>
         ))}
         <div className={css.sourceLinks}>
-          <NewsLink url={item.url}>{t("阅读原文 ↗", "Read source ↗")}</NewsLink>
-          {item.repo && <NewsLink url={item.repo}>{t("代码仓库 ↗", "Repository ↗")}</NewsLink>}
+          <NewsLink url={item.url}>{t("阅读原文", "Read source")}</NewsLink>
+          {item.repo && <NewsLink url={item.repo}>{t("代码仓库", "Repository")}</NewsLink>}
           {item.sources?.map((source) => (
             <NewsLink key={source.url} url={source.url}>
               {source.name}
@@ -185,14 +188,13 @@ export function TrendDetails({ trend }: { trend: NewsTrend }) {
                 `${trend.posts.toLocaleString(locale)} ${trend.posts === 1 ? "post" : "posts"}`,
               )}
         </span>
-        <span className={css.expandHint}>{t("展开原帖与讨论", "Open posts and discussion")}</span>
       </summary>
       <div className={css.expanded}>
         {trend.samples?.map((post) => (
           <PostCard key={post.url} post={post} />
         ))}
         <Discussion rows={trend.discussion} />
-        {trend.url && <NewsLink url={trend.url}>{t("查看话题 ↗", "View topic ↗")}</NewsLink>}
+        {trend.url && <NewsLink url={trend.url}>{t("查看话题", "View topic")}</NewsLink>}
       </div>
     </details>
   );

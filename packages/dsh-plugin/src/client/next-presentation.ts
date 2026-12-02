@@ -5,6 +5,23 @@ const paths = /(?<![\w:/.-])(?:[A-Za-z]:[\\/]|~?\/|[\w.-]+\/)[^\s（）(),，;�
 const technicalField = /\b(?:source|ref|record_?id)\s*[:=：]\s*[^\s,，;；()（）]+/gi;
 const recordID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/i;
 
+export const todayMetricEnglish: Record<string, { label: string; unit?: string }> = {
+  workouts: { label: "Workouts", unit: "" },
+  sleep: { label: "Avg sleep", unit: "h" },
+  protein: { label: "Avg protein", unit: "g" },
+  weight: { label: "Weight" },
+};
+
+/** Result transports supply both interface languages, including after a restored draft. */
+export function todayResultError(message: string, locale: Locale) {
+  const pair = /^(?:Error: )?([\p{Script=Han}][\s\S]*?) \/ ([A-Z][\s\S]*)$/u.exec(message);
+  return pair ? (locale === "en" ? pair[2] : pair[1]) : message;
+}
+
+export function englishUnit(count: number | null, unit: string) {
+  return count === 1 ? unit : `${unit}s`;
+}
+
 export function todayNumber(value: number, locale: Locale, maximumFractionDigits = 1) {
   return new Intl.NumberFormat(locale, { maximumFractionDigits }).format(value);
 }
@@ -93,7 +110,7 @@ export function todaySourceGroups(
   if (metric.key === "workouts" && result.length !== metric.value) return [];
   return result.map((group) => ({
     ...group,
-    label: `${group.label} · ${metric.key === "workouts" ? [...new Set(group.rows.map((row) => String(row.exercise ?? "")))].filter(Boolean).join("、") : metric.key === "sleep" ? (locale === "en" ? "Sleep" : "睡眠") : metric.key === "protein" ? (locale === "en" ? "Meals" : "饮食") : locale === "en" ? "Weight" : "体重"}`,
+    label: `${group.label} · ${metric.key === "workouts" ? [...new Set(group.rows.map((row) => String(row.exercise ?? "")))].filter(Boolean).join(locale === "en" ? ", " : "、") : metric.key === "sleep" ? (locale === "en" ? "Sleep" : "睡眠") : metric.key === "protein" ? (locale === "en" ? "Meals" : "饮食") : locale === "en" ? "Weight" : "体重"}`,
   }));
 }
 

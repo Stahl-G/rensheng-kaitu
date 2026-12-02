@@ -115,6 +115,16 @@ export function localMonth(date: Date, timeZone: string): string {
 
 const HAS_OFFSET = /(Z|[+-]\d{2}:\d{2})$/i;
 
+/** 展示已有时间时保留原来的精度；纯日期没有可换算的时刻。 */
+export function displayLocalTime(value: string, timeZone: string): string {
+  if (!HAS_OFFSET.test(value)) return value;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  const local = isoInZone(date, timeZone);
+  const fraction = value.match(/\.\d+/)?.[0] ?? "";
+  return local.slice(0, 19) + fraction + local.slice(19);
+}
+
 /** 解析带偏移的 ISO 时间；不带偏移的时间有歧义，拒绝。 */
 export function parseTs(ts: string): Date {
   if (!HAS_OFFSET.test(ts)) throw new Error(`时间必须带时区偏移：${ts}`);

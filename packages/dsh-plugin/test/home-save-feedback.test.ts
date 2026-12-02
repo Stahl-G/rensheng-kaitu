@@ -215,12 +215,12 @@ test("the subscribed home projection renders while unrelated page reads are stil
   const unsubscribe = vi.fn();
   const props = {
     hosted: true,
-    loadPreferences: async () => ({ locale: "zh-CN", followSystem: false }),
+    loadPreferences: async () => ({ locale: "en", followSystem: false }),
     load: pending,
     loadCalendar: pending,
     loadMe: pending,
     loadOnboarding: pending,
-    loadHome: async () => ({ data: home, presentation: sources.overview, loading: false, error: null }),
+    loadHome: async () => ({ data: null, loading: false, error: "首页读取超时" }),
     subscribeHome: (listener: typeof update) => {
       update = listener;
       return unsubscribe;
@@ -232,6 +232,34 @@ test("the subscribed home projection renders while unrelated page reads are stil
     await act(async () => {
       app = create(createElement(OverviewPage, props));
     });
+    expect(app?.root.findByProps({ role: "alert" }).children).toContain("Loading Today timed out");
+    const library = app?.root
+      .findAllByType("button")
+      .find((button) => button.children.includes("Open Library"));
+    expect(library).toBeDefined();
+    expect(JSON.stringify(app?.toJSON())).not.toMatch(/No next step yet|Set a goal|Loading Kaitu/);
+    await act(async () => library?.props.onClick());
+    expect(app?.root.findByType("h1").children).toContain("Library");
+    const today = app?.root
+      .findByType("nav")
+      .findAllByType("button")
+      .find((button) => button.findAllByType("span").some((span) => span.children.includes("Today")));
+    await act(async () => today?.props.onClick());
+    await act(async () =>
+      update?.({
+        data: null,
+        presentation: sources.overview,
+        loading: false,
+        error: "工作区已切换 / Workspace changed",
+      }),
+    );
+    expect(app?.root.findByProps({ role: "alert" }).children).toEqual(["Workspace changed"]);
+    expect(
+      app?.root.findAllByType("button").filter((button) => button.children.includes("Open Library")),
+    ).toHaveLength(1);
+    await act(async () =>
+      update?.({ data: home, presentation: sources.overview, loading: false, error: null }),
+    );
     expect(app?.root.findByType(LifeHome).props.home.data).toEqual(home);
     const next = { ...home, pending: [{ id: "proposal", title: "New proposal" }] };
     await act(async () =>

@@ -8,15 +8,14 @@ export interface NewsRulesProps {
   suggest?: () => Promise<string[]>;
   onPrompt: (text: string) => void;
   onSaved: (keywords: string[]) => void;
-  onClose: () => void;
 }
 export function NewsRules(props: NewsRulesProps) {
   const t = useT();
   const [baseline, setBaseline] = useState(props.keywords);
   const [text, setText] = useState(props.keywords.join("\n"));
   const [preview, setPreview] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [busy, setBusy] = useState<"suggest" | "save" | null>(null);
+  const [error, setError] = useState<"suggest" | "save" | "size" | null>(null);
   const [saved, setSaved] = useState(false);
   const keywords = [
     ...new Set(
@@ -30,36 +29,35 @@ export function NewsRules(props: NewsRulesProps) {
   const added = keywords.filter((word) => !baseline.includes(word));
   const removed = baseline.filter((word) => !keywords.includes(word));
   const changed = added.length > 0 || removed.length > 0;
-  const run = async (operation: () => Promise<void>) => {
-    setBusy(true);
-    setError("");
+  const run = async (action: "suggest" | "save", operation: () => Promise<void>) => {
+    setBusy(action);
+    setError(null);
     setSaved(false);
     try {
       await operation();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setError(
+        action === "save" && (keywords.length > 100 || keywords.some((word) => word.length > 200))
+          ? "size"
+          : action,
+      );
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   return (
-    <section className={css.rules} aria-label={t("关注话题", "Interests")}>
-      <div className={css.heading}>
-        <h3>{t("关注话题", "Interests")}</h3>
-        <button type="button" className={css.link} onClick={props.onClose}>
-          {t("收起", "Close")}
-        </button>
-      </div>
+    <div className={css.rules}>
       <label className={css.editor}>
         <textarea
           aria-label={t("关注话题，每行一个", "Interests, one per line")}
           rows={6}
           value={text}
-          disabled={busy}
+          disabled={busy !== null}
           onChange={(event) => {
             setText(event.target.value);
             setPreview(false);
             setSaved(false);
+            setError(null);
           }}
         />
       </label>
@@ -67,7 +65,7 @@ export function NewsRules(props: NewsRulesProps) {
         <button
           type="button"
           className={css.button}
-          disabled={busy}
+          disabled={busy !== null}
           onClick={() => {
             if (!props.suggest) {
               props.onPrompt(
@@ -78,7 +76,7 @@ export function NewsRules(props: NewsRulesProps) {
               );
               return;
             }
-            void run(async () => {
+            void run("suggest", async () => {
               const proposal = await props.suggest?.();
               if (proposal) {
                 setText(proposal.join("\n"));
@@ -87,8 +85,8 @@ export function NewsRules(props: NewsRulesProps) {
             });
           }}
         >
-          {busy
-            ? t("正在整理…", "Preparing…")
+          {busy === "suggest"
+            ? t("正在生成话题…", "Suggesting interests…")
             : props.suggest
               ? t("让 AI 结合反馈提议", "Ask AI to suggest interests")
               : t("在对话里生成方案", "Draft in Ask")}
@@ -96,7 +94,7 @@ export function NewsRules(props: NewsRulesProps) {
         <button
           type="button"
           className={css.button}
-          disabled={busy || !changed}
+          disabled={busy !== null || !changed}
           onClick={() => setPreview(true)}
         >
           {t("查看变化", "Review changes")}
@@ -123,9 +121,9 @@ export function NewsRules(props: NewsRulesProps) {
               <button
                 type="button"
                 className={`${css.button} ${css.primary}`}
-                disabled={busy}
+                disabled={busy !== null}
                 onClick={() =>
-                  void run(async () => {
+                  void run("save", async () => {
                     const result = await props.save(keywords);
                     setBaseline(result);
                     setText(result.join("\n"));
@@ -135,14 +133,16 @@ export function NewsRules(props: NewsRulesProps) {
                   })
                 }
               >
-                {keywords.length === 0
-                  ? t("确认保存并清空关注话题", "Save and clear interests")
-                  : t("确认保存", "Save interests")}
+                {busy === "save"
+                  ? t("正在保存…", "Saving…")
+                  : keywords.length === 0
+                    ? t("确认保存并清空关注话题", "Save and clear interests")
+                    : t("确认保存", "Save interests")}
               </button>
               <button
                 type="button"
                 className={css.button}
-                disabled={busy}
+                disabled={busy !== null}
                 onClick={() => {
                   setText(baseline.join("\n"));
                   setPreview(false);
@@ -154,8 +154,22 @@ export function NewsRules(props: NewsRulesProps) {
           )}
         </div>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">
+          {error === "suggest" &&
+            t(
+              "未能生成话题，请检查 AI 连接或手动输入。",
+              "Couldn’t suggest interests. Check your AI connection or enter them manually.",
+            )}
+          {error === "save" && t("关注话题未保存，请重试。", "Couldn’t save your interests. Try again.")}
+          {error === "size" &&
+            t(
+              "最多可保存 100 个话题，每个不超过 200 字。",
+              "Enter up to 100 interests of 200 characters each.",
+            )}
+        </p>
+      )}
       {saved && <output className={css.saved}>{t("已保存关注话题", "Interests saved")}</output>}
-    </section>
+    </div>
   );
 }
