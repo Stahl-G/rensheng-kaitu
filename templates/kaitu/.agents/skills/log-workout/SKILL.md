@@ -5,7 +5,18 @@ description: 用户描述力量或有氧训练时，记录实际训练并对比�
 
 # 记录训练
 
-## 步骤
+## 只能读写云盘时
+
+在 `inbox/agents/<你的名字>-<唯一时间>.records.jsonl` 新建文件，一行一个动作，末尾换行。同次力量训练共用 session_id。按用户实际组次、重量、距离、时长替换示例；补记时给带偏移的 ts。
+
+```jsonl
+{"type":"workout","modality":"strength","exercise":"深蹲","sets":3,"reps":8,"weight_kg":40,"session_id":"本次训练唯一标识"}
+{"type":"workout","modality":"cardio","exercise":"跑步","duration_min":32,"distance_km":5}
+```
+
+这些字段足够时直接投递，只说「已投递，等待电脑处理」。仅在用户要求比较时才读相关的上次训练。
+
+## 有工具时
 
 1. 直接使用下方本类型示例；字段不确定才用 `kaitu record schema workout`，模块特有规则需要时才读 health/module.json。
 2. 运行 `kaitu record list workout --json-out`，查同项目、同训练方式的上次记录。

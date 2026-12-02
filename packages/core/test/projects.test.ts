@@ -123,8 +123,20 @@ it("正文 glob、Markdown 和 docx 混合计数，重复同步修订当天记�
     const first = await syncProject(ws, slug, { now: new Date("2026-10-14T04:00:00Z") });
     expect(first.issues).toEqual([]);
     expect(first.metrics[0]?.value).toBe(14);
-    fs.appendFileSync(join(manuscript, "chapter.md"), "\n星海 one more\n");
-    await syncProject(ws, slug, { now: new Date("2026-10-15T04:00:00Z") });
+    const reads = vi.spyOn(fs, "readFileSync");
+    const chapterReads = () => {
+      const paths = reads.mock.calls.map(([file]) => file);
+      return paths.filter((file) => String(file).startsWith(manuscript));
+    };
+    try {
+      await syncProject(ws, slug, { now: new Date("2026-10-14T05:00:00Z") });
+      expect(chapterReads()).toEqual([]);
+      fs.appendFileSync(join(manuscript, "chapter.md"), "\n星海 one more\n");
+      await syncProject(ws, slug, { now: new Date("2026-10-15T04:00:00Z") });
+      expect(chapterReads()).toEqual([join(manuscript, "chapter.md")]);
+    } finally {
+      reads.mockRestore();
+    }
     fs.appendFileSync(join(manuscript, "chapter.md"), "继续\n");
     const last = await syncProject(ws, slug, { now: new Date("2026-10-15T05:00:00Z") });
     expect(last.issues).toEqual([]);
