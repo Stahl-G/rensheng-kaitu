@@ -165,7 +165,7 @@ jobs:
              except OSError: time.sleep(.1)
             pg.goto('http://127.0.0.1:'+str(port),wait_until='domcontentloaded')
             pg.locator('#today-ask').wait_for()
-            pg.get_by_role('navigation',name='Main navigation').wait_for()
+            pg.get_by_role('navigation',name='主要导航').wait_for()
             snap('first-empty')
             # Use explicit English preference. Follows system until this point.
             btn('设置').click()
@@ -279,7 +279,9 @@ jobs:
             misc['readback']={k:files_for(k) for k in PAYLOADS}
             dump(folder/'misc.json',misc);dump(folder/'provider.json',events);events.clear()
             ctx.close(); server.shutdown()
-            if app and app.poll() is None:os.killpg(app.pid,signal.SIGTERM)
+            if app and app.poll() is None:
+             os.killpg(app.pid,signal.SIGTERM)
+             app.wait()
             stderr.close();shutil.rmtree(d)
           with sync_playwright() as p:
            browser=p.chromium.launch(executable_path=shutil.which('google-chrome') or shutil.which('chromium'),headless=True,args=['--no-sandbox'])
