@@ -95,9 +95,7 @@ export function PhoneChannels({ request }: { request: ChannelRequest }) {
       )}
       {receipt && <output className={css.small}>{receipt}</output>}
       {!phones.length && (
-        <p className={css.small}>
-          {t("还没有手机通道，连接后就能从手机发消息。", "No phone channel connected yet.")}
-        </p>
+        <p className={css.small}>{t("还没有手机通道", "No phone channel connected yet.")}</p>
       )}
       <div className={css["sub-form"]}>
         {phones.map((phone) => {

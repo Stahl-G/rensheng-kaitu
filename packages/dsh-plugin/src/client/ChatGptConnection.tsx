@@ -39,7 +39,8 @@ export function ChatGptConnection({ onAuthorized }: { onAuthorized(): void }) {
     const controller = new AbortController();
     pending.current = controller;
     const current = () => pending.current === controller && !controller.signal.aborted;
-    const request = (action: string) => call<Status>("askSupport", [`siwc/${action}`, {}], controller.signal);
+    const request = (action: string) =>
+      call<Status>(t, "askSupport", [`siwc/${action}`, {}], controller.signal);
     let failures = 0;
     const accept = (next: Status, completedSignIn: boolean) => {
       setStatus(next);
@@ -94,8 +95,8 @@ export function ChatGptConnection({ onAuthorized }: { onAuthorized(): void }) {
           <h2>{t("正在使用 ChatGPT 计划", "You’re using your ChatGPT plan")}</h2>
           <p>
             {t(
-              "开图中的符合条件的 AI 请求将使用你的 ChatGPT 计划额度。你可以在 ChatGPT 设置中管理用量。",
-              "Eligible AI requests in Kaitu use your ChatGPT plan. You can manage usage in ChatGPT settings.",
+              "开图中符合条件的 AI 请求将使用你的 ChatGPT 计划额度。",
+              "Eligible AI requests in Kaitu use your ChatGPT plan allowance.",
             )}
           </p>
           <button type="button" className={`${base.btn} ${base["btn-primary"]}`} onClick={dismissWelcome}>
@@ -140,7 +141,7 @@ export function ChatGptConnection({ onAuthorized }: { onAuthorized(): void }) {
           disabled={busy || !status}
           onClick={() => void run("beginSignIn")}
         >
-          <img src={logo} alt="" width="21" height="21" /> Continue with ChatGPT
+          <img src={logo} alt="" width="21" height="21" /> {t("使用 ChatGPT 继续", "Continue with ChatGPT")}
         </button>
       )}{" "}
       <a className={base.link} href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">
