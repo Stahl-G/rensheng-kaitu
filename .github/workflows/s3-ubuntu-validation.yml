@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8cb51bb5734a6f2d1faae540336106741e865b93
+          ref: 187a1ad9ba45cff35c43abdc7c33212dc2fa9ac6
           fetch-depth: 2
           persist-credentials: false
       - name: Prepare isolated directories
@@ -26,10 +26,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the candidate
         run: |
-          git switch --detach 8cb51bb5734a6f2d1faae540336106741e865b93
+          git switch --detach 187a1ad9ba45cff35c43abdc7c33212dc2fa9ac6
           pnpm build
       - name: Check the candidate
         run: |
           pnpm lint
           pnpm typecheck
-          pnpm exec vitest run packages/core/test/photos.test.ts packages/core/test/resume.test.ts packages/core/test/finance-first-import.test.ts packages/cli/test/ui.test.ts -t '添加照片复制原件|简历写进同一经历正本|首次导入支付宝|按当前语言显示搬移错误|日历附件预览与确认' --reporter=verbose
+          pnpm exec vitest run packages/core/test/photos.test.ts packages/core/test/resume.test.ts packages/core/test/finance-first-import.test.ts packages/cli/test/ui.test.ts -t '添加照片复制原件|简历写进同一经历正本|首次导入支付宝|按当前语言显示搬移错误|保留产品的输入纠正|同一业务码下的底层详情|日历附件预览与确认' --reporter=verbose
