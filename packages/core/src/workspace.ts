@@ -211,13 +211,9 @@ export class Workspace {
     return false;
   }
 
-  /** 扫描可跳过占位名和冲突副本。只列文件而不读正文时，可在此检查下载状态。 */
-  shouldSkipSyncFile(rel: string, { checkDownload = false, placeholders = true } = {}): boolean {
-    return (
-      this.conflictCopy(rel) ||
-      (placeholders && !!placeholderName(rel)) ||
-      (checkDownload && this.isUnavailable(rel))
-    );
+  /** 目录扫描查占位名；已筛出原件的枚举检查实际下载状态。两者都要排除冲突副本。 */
+  shouldSkipSyncFile(rel: string, check: "name" | "download" = "name"): boolean {
+    return this.conflictCopy(rel) || (check === "name" ? !!placeholderName(rel) : this.isUnavailable(rel));
   }
 
   scanText(rel: string): string | undefined {

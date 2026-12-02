@@ -175,7 +175,7 @@ function slugs(ws: Workspace, includeStatus?: (file: string) => boolean): string
         validSlug(entry.name) &&
         ws.exists(file) &&
         (!includeStatus || includeStatus(file)) &&
-        !ws.shouldSkipSyncFile(file, { checkDownload: true })
+        !ws.shouldSkipSyncFile(file, "download")
       ) {
         names.add(entry.name);
       }

@@ -11,7 +11,7 @@ import {
   projectionFingerprint,
   projectionUnchanged,
 } from "./projection-cache.js";
-import { isUserProfile } from "./sync-files.js";
+import { isUserProfile, placeholderOriginal } from "./sync-files.js";
 import { isoInZone } from "./time.js";
 import type { Workspace } from "./workspace.js";
 
@@ -219,7 +219,7 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
 
 function snapshotFile(ws: Workspace, file: string): boolean {
   if (isUserProfile(file)) return false;
-  return !ws.shouldSkipSyncFile(file, { placeholders: ws.isICloud, checkDownload: true });
+  return (!ws.isICloud || !placeholderOriginal(file)) && !ws.shouldSkipSyncFile(file, "download");
 }
 
 function pendingFiles(matrix: Awaited<ReturnType<typeof git.statusMatrix>>, includeInbox = false): string[] {

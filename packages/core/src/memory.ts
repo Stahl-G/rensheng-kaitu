@@ -79,9 +79,10 @@ export function pendingMemoryReplacements(ws: Workspace): MemoryReplacement[] {
   if (!ws.exists("inbox/agents")) return [];
   const result: MemoryReplacement[] = [];
   for (const file of readdirSync(ws.resolve("inbox/agents"))) {
-    if (!file.endsWith(".memory.json") || file.startsWith(".")) continue;
+    const path = `inbox/agents/${file}`;
+    if (!file.endsWith(".memory.json") || file.startsWith(".") || ws.shouldSkipSyncFile(path)) continue;
     try {
-      const raw: unknown = ws.scanParsed(`inbox/agents/${file}`, "memory-replacements", JSON.parse);
+      const raw: unknown = ws.scanParsed(path, "memory-replacements", JSON.parse);
       const rows = Array.isArray(raw) ? raw : ((raw as { memories?: unknown[] })?.memories ?? [raw]);
       for (const row of rows) {
         if (!row || typeof row !== "object" || typeof row.replaces !== "string") continue;

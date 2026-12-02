@@ -71,7 +71,7 @@ export function listChatFiles(ws: Workspace): string[] {
       if (entry.isDirectory()) visit(file);
       else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
         chatPath(ws, file);
-        if (!ws.shouldSkipSyncFile(file, { checkDownload: true })) files.push(file);
+        if (!ws.shouldSkipSyncFile(file, "download")) files.push(file);
       }
     }
   }
