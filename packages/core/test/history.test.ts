@@ -235,6 +235,37 @@ describe("版本历史", () => {
     expect(readRecords(ws, "workout")).toHaveLength(1);
   });
 
+  it("路径恢复期间同目录之外发生的外部改写也进入恢复版本", async () => {
+    const ws = await clonedWorkspace();
+    const target = "me/restore-target.md";
+    const other = "handoffs/external-change.md";
+    ws.writeText(target, "old bytes");
+    ws.writeText(other, "original bytes");
+    const before = await snapshot(ws, "initial");
+    ws.writeText(target, "new bytes");
+    await snapshot(ws, "changed");
+    const write = ws.writeText.bind(ws);
+    const external = vi.spyOn(ws, "writeText").mockImplementation((path, data, options) => {
+      write(path, data, options);
+      if (path === target) writeFileSync(ws.resolve(other), "changed outside the app");
+    });
+    try {
+      const result = await restore(ws, before as string, { path: target });
+      expect(result.changed).toBe(1);
+      expect(ws.readText(target)).toBe("old bytes");
+      const { blob } = await git.readBlob({
+        fs,
+        dir: ws.root,
+        gitdir: historyDirectory(ws),
+        oid: result.oid as string,
+        filepath: other,
+      });
+      expect(Buffer.from(blob).toString()).toBe("changed outside the app");
+    } finally {
+      external.mockRestore();
+    }
+  });
+
   it("恢复二进制文件不损坏", async () => {
     const ws = await clonedWorkspace();
     const bytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0xff, 0x00, 0xfe, 0x80]);
