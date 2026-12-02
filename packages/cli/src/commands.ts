@@ -95,8 +95,6 @@ import {
   writeAgentsMd,
 } from "@kaitu/core";
 
-import { dshCommand, installDsh } from "./dsh.js";
-import { importFeishuFolder } from "./feishu.js";
 import type { Values } from "./main.js";
 
 const HELP = `开图 kaitu
@@ -222,8 +220,8 @@ function out(values: Values, data: unknown, text: string): void {
   else console.log(text);
 }
 
-function workspace(values: Values, maintain = true, deferOverview = false): Workspace {
-  const ws = new Workspace(values.dir ? resolve(values.dir) : defaultRoot(), { maintain, deferOverview });
+function workspace(values: Values, options: ConstructorParameters<typeof Workspace>[1] = {}): Workspace {
+  const ws = new Workspace(values.dir ? resolve(values.dir) : defaultRoot(), options);
   if (!ws.exists(".kaitu/config.json"))
     throw new KaituError(`${ws.root} 还不是开图工作区，先运行 kaitu init`, "NOT_INITIALIZED");
   return ws;
@@ -281,6 +279,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return 0;
     }
     case "dsh": {
+      const { dshCommand, installDsh } = await import("./dsh.js");
       let ws = new Workspace(values.dir ?? defaultRoot());
       if (!values.install && !ws.exists(".kaitu/config.json")) {
         ws = await initWorkspace(ws.root, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -429,6 +428,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     case "feishu": {
       if (args[0] !== "import" || !values.folder)
         throw new KaituError("使用 feishu import --folder <文件夹 token>", "BAD_ARGS");
+      const { importFeishuFolder } = await import("./feishu.js");
       const result = await importFeishuFolder(workspace(values), values.folder, values.cli);
       out(
         values,
@@ -479,7 +479,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     case "ui": {
       const { startUi } = await import("./ui/server.js");
       const { installShutdown } = await import("./channels.js");
-      const ws = workspace(values, true, true);
+      const ws = workspace(values, { deferOverview: true });
       const ui = await startUi(ws, {
         port: values.port === undefined ? undefined : Number(values.port),
         open: !values["no-open"],
@@ -554,7 +554,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return ok ? 0 : 1;
     }
     case "validate": {
-      const ws = workspace(values, false);
+      const ws = workspace(values, { maintain: false });
       const issues = validateWorkspace(ws, args[0]);
       out(
         values,
@@ -566,7 +566,11 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return issues.length === 0 ? 0 : 1;
     }
     case "reading-pack": {
-      const pack = agentReadingPack(workspace(values, false), "local-mcp", normalizeLocale(values.locale));
+      const pack = agentReadingPack(
+        workspace(values, { maintain: false }),
+        "local-mcp",
+        normalizeLocale(values.locale),
+      );
       out(values, pack, pack.text);
       return 0;
     }
@@ -634,7 +638,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return 0;
     }
     case "status": {
-      const result = readStatus(workspace(values));
+      const result = readStatus(workspace(values, { skipInitialOverview: true }));
       const recent = result.recent7;
       const moduleLines = result.modules.flatMap((module) => {
         const progress = module.progress;
@@ -681,7 +685,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "task": {
       const [action, id] = args;
-      const ws = workspace(values);
+      const ws = workspace(values, { skipInitialOverview: true });
       if (action === "list") {
         const tasks = listTasks(ws, { status: values.all ? "all" : "open" });
         out(
@@ -743,7 +747,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "record": {
       const [sub, type, id] = args;
-      const ws = workspace(values);
+      const ws = workspace(values, { skipInitialOverview: true });
       if (sub === "types") {
         out(values, recordReferences(ws), recordTypeSummary(ws));
         return 0;
@@ -787,7 +791,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "memory": {
       const [sub, arg] = args;
-      const ws = workspace(values);
+      const ws = workspace(values, { skipInitialOverview: sub === "add" });
       if (sub === "import") {
         const result = await importMemoryFile(ws, need(values.file, "--file"), {
           dryRun: values["dry-run"],
@@ -897,7 +901,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "chats": {
       const [sub, query] = args;
-      const ws = workspace(values);
+      const ws = workspace(values, { skipInitialOverview: sub === "search" });
       if (sub === "reindex") {
         const count = reindexChats(ws);
         out(values, { count }, `已重建 ${count} 段对话的索引。`);
