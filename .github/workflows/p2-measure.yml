@@ -1,0 +1,69 @@
+name: P2 synthetic manuscript baseline
+on:
+  push:
+    branches: [codex/1202b23-p2-manuscript-sync-measure]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @kaitu/core build
+      - name: Measure baseline on synthetic books and repository
+        shell: bash
+        run: |
+          set -eu
+          export HOME="$(mktemp -d)"
+          trap 'rm -rf "$HOME"' EXIT
+          cd "$HOME"
+          python3 - <<'PY'
+          import subprocess, pathlib, zipfile
+          text = '合成章节' * 500
+          for book in range(2):
+              for i in range(150):
+                  folder = pathlib.Path(f'book{book}/volume{i//50}/part{i//10}')
+                  folder.mkdir(exist_ok=True,parents=True)
+                  if i%2:
+                      with zipfile.ZipFile(folder/f'{i}.docx','w',zipfile.ZIP_DEFLATED) as doc:
+                          doc.writestr('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>'+text+'</w:t></w:r></w:p></w:body></w:document>')
+                  else:
+                      (folder/f'{i}.md').write_text('# '+text+'\n<!-- excluded -->\n')
+              (pathlib.Path(f'book{book}')/'README.md').write_text('合成笔记')
+          subprocess.run(['git','init','--quiet','code'],check=True)
+          with subprocess.Popen(['git','-C','code','fast-import','--quiet'],stdin=subprocess.PIPE) as proc:
+              for i in range(5000):
+                  proc.stdin.write(f'commit refs/heads/main\ncommitter Synthetic <synthetic@example.invalid> {1780000000+i} +0000\ndata 4\nwork\n\n'.encode())
+              proc.stdin.close()
+              assert proc.wait()==0
+          PY
+          cd "$GITHUB_WORKSPACE"
+          node --input-type=module <<'JS'
+          import {initWorkspace,createProject,syncProject} from './packages/core/dist/index.js';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const home=process.env.HOME;
+          for(let i=0;i<10;i++){
+            const ws=await initWorkspace(path.join(home,'ws'+i),{timeZone:'UTC'});
+            const books=await createProject(ws,{title:'Synthetic books',kind:'personal',links:[0,1].map(n=>({role:'manuscript',path:path.join(home,'book'+n)}))});
+            const code=await createProject(ws,{title:'Synthetic code',kind:'personal',links:[{role:'repo',path:path.join(home,'code')}]});
+            for(const [label,slug] of [['first',books.slug],['unchanged',books.slug],['edited',books.slug],['code',code.slug]]){
+              if(label==='edited') fs.appendFileSync(path.join(home,'book0/volume0/part0/0.md'),'新');
+              const start=performance.now();
+              const r=await syncProject(ws,slug);
+              const ms=performance.now()-start;
+              if(r.issues.length) throw Error(JSON.stringify(r.issues));
+              const words=r.metrics.find(m=>m.kind==='words')?.value;
+              if(label!=='code' && words!==600000+i+Number(label==='edited')) throw Error('wrong count '+words);
+              console.log('P2',JSON.stringify({i,label,ms,words}));
+            }
+          }
+          JS
