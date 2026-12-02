@@ -154,7 +154,9 @@ it("publishes background data, retains it during refresh, and discards obsolete 
       try {
         chmodSync(path, 0);
         steps.push("publish read error after chmod");
-        await expect.poll(() => cache.read().error, { message: steps.at(-1), timeout: 15000 }).toBe("首页读取失败");
+        await expect
+          .poll(() => cache.read().error, { message: steps.at(-1), timeout: 15000 })
+          .toBe("首页读取失败");
         expect(cache.read().data).toBeNull();
       } finally {
         chmodSync(path, 0o600);
@@ -198,7 +200,9 @@ it("publishes background data, retains it during refresh, and discards obsolete 
       cache = createHomeCache(ws, () => notifications++);
       expect(cache.read().loading).toBe(true);
       steps.push("publish corrupted commit error");
-      await expect.poll(() => cache.read().error, { message: steps.at(-1), timeout: 15000 }).toBe("首页读取失败");
+      await expect
+        .poll(() => cache.read().error, { message: steps.at(-1), timeout: 15000 })
+        .toBe("首页读取失败");
       expect(cache.read().data).toBeNull();
     } finally {
       writeFileSync(commit, savedCommit);
@@ -212,7 +216,9 @@ it("publishes background data, retains it during refresh, and discards obsolete 
     ws.root = other.root;
     expect(cache.read()).toMatchObject({ loading: true, data: null });
     steps.push("publish replacement workspace");
-    await expect.poll(() => cache.read().data?.threads, { message: steps.at(-1), timeout: 15000 }).toEqual([]);
+    await expect
+      .poll(() => cache.read().data?.threads, { message: steps.at(-1), timeout: 15000 })
+      .toEqual([]);
   } finally {
     steps.push("close final home worker");
     await cache.close();
