@@ -312,10 +312,6 @@ export function OnboardingMatter(
             value={text}
             disabled={busy}
             onChange={(event) => setText(event.target.value)}
-            placeholder={t(
-              "写下来，或粘贴一段和 AI 的对话",
-              "Write it down, or paste a conversation with an AI",
-            )}
           />
           <div className={css.footerActions}>
             <button
@@ -414,7 +410,7 @@ export function OnboardingMatter(
           <div className={css.matterActions}>
             {organizing && (
               <output className={v2.small}>
-                {t("AI 正在整理，原文已经保存", "AI is organizing. Your original text is saved.")}
+                {t("AI 正在整理…", "AI is organizing…")}
               </output>
             )}
             <div className={css.footerActions}>

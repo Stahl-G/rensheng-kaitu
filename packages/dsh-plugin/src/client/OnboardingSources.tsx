@@ -4,6 +4,7 @@ import type {
   OnboardingSetupInput,
   OnboardingSetupPreview,
 } from "@kaitu/core";
+import { LocalizedFilePicker } from "./LocalizedFilePicker.js";
 import { useEffect, useRef, useState } from "react";
 import { FolderButton } from "./DshFiles.js";
 import styles from "./OnboardingSources.module.css";
@@ -210,15 +211,13 @@ export function OnboardingFileImport(
     <section className={`${css.card} ${css["sub-form"]}`} aria-label={title}>
       <strong>{title}</strong>
       {!props.initialFile && (
-        <label>
-          {t("选择导出文件", "Choose an export file")}
-          <input
-            type="file"
-            accept={props.source ? sources[props.source].accept : ".ics,.xml,.zip,.json"}
-            disabled={busy || !!preview}
-            onChange={(event) => void handlePickedFile(event.target.files?.[0] ?? null)}
-          />
-        </label>
+        <LocalizedFilePicker
+          label={t("选择导出文件", "Choose an export file")}
+          file={file}
+          accept={props.source ? sources[props.source].accept : ".ics,.xml,.zip,.json"}
+          disabled={busy || !!preview}
+          onSelect={(selected) => void handlePickedFile(selected)}
+        />
       )}
       {props.initialFile && <p>{file?.name}</p>}
       {!props.source && needsSourceChoice && (

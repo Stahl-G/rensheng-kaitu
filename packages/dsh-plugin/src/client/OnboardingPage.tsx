@@ -402,10 +402,10 @@ export function OnboardingPage(props: Props) {
           <h1 className={css.title} key={`${step}-${!!preview}`} ref={focusHeading} tabIndex={-1}>
             {preview
               ? t(
-                  `开图从 ${aiInfo?.name} 那里认出了 ${preview.candidates.length} 件事`,
-                  `Kaitu found ${preview.candidates.length} things from ${aiInfo?.name}`,
+                  `${aiInfo?.name} · 导入预览（${preview.candidates.length}）`,
+                  `${aiInfo?.name} · Import preview (${preview.candidates.length})`,
                 )
-              : t("先让开图认识你", "Let Kaitu get to know you")}
+              : t("导入 AI 记忆", "Import AI memories")}
           </h1>
           {panel === "chatgpt-conversations" ? (
             <OnboardingFileImport
@@ -419,7 +419,7 @@ export function OnboardingPage(props: Props) {
             />
           ) : preview ? (
             <div className={css.groups}>
-              {!preview.candidates.length && <p className={v2.small}>{t("都已经记住了", "Already saved")}</p>}
+              {!preview.candidates.length && <p className={v2.small}>{t("没有新条目", "No new items")}</p>}
               {[...groups].map(([category, candidates]) => (
                 <section className={css.group} key={category}>
                   <h2 className={v2.eyebrow}>{category}</h2>
@@ -490,7 +490,11 @@ export function OnboardingPage(props: Props) {
               <div className={css.instruction}>
                 <span className={css.number}>1</span>
                 <div className={css.instructionBody}>
-                  <b>{t(`复制这段话，发给 ${aiInfo?.name}`, `Copy this and send it to ${aiInfo?.name}`)}</b>
+                  <b>
+                    {aiInfo?.id === "other"
+                      ? t("复制提示词，发给你的 AI", "Copy the prompt and send it to your AI")
+                      : t(`复制提示词，发给 ${aiInfo?.name}`, `Copy the prompt and send it to ${aiInfo?.name}`)}
+                  </b>
                   <div className={css.prompt}>
                     <pre ref={prompt} tabIndex={-1} aria-label={t("记忆导出提示词", "Memory export prompt")}>
                       {content.prompt}
@@ -534,9 +538,9 @@ export function OnboardingPage(props: Props) {
             footer(
               preview
                 ? selected.length
-                  ? t(`记下这 ${selected.length} 条`, `Save these ${selected.length}`)
+                  ? t(`保存所选（${selected.length}）`, `Save selected (${selected.length})`)
                   : t("完成", "Done")
-                : t("看看认出了什么", "See what it found"),
+                : t("预览导入", "Preview import"),
               t("暂不搬入", "Skip import"),
               !preview && !text.trim(),
             )}
@@ -567,7 +571,6 @@ export function OnboardingPage(props: Props) {
                   }
                 />
                 <b>{item.title}</b>
-                <span>{item.summary}</span>
               </label>
             ))}
           </fieldset>
@@ -580,7 +583,7 @@ export function OnboardingPage(props: Props) {
             {t("把数据接进来", "Connect your data")}
           </h1>
           <div className={css.sources}>
-            {!status.sources.length && <p className={v2.small}>{t("可直接继续", "Ready to continue")}</p>}
+            {!status.sources.length && <p className={v2.small}>{t("没有待连接的数据源", "No sources to connect")}</p>}
             {status.sources.map((source) => {
               const item = source;
               return (
@@ -644,7 +647,7 @@ export function OnboardingPage(props: Props) {
       {step === 4 && (
         <>
           <h1 className={css.title} key={`${step}-${!!preview}`} ref={focusHeading} tabIndex={-1}>
-            {t("选一个 AI 帮你整理", "Choose an AI to help you organize")}
+            {t("选择 AI", "Choose an AI")}
           </h1>
           <fieldset className={css.options} disabled={busy}>
             <legend className={v2.sr}>{t("用哪个 AI", "Which AI")}</legend>
