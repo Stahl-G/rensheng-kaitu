@@ -50,12 +50,32 @@ export interface LibraryData {
   }[];
 }
 export function readLibrary(ws: Workspace, query: LibraryQuery = {}): LibraryData {
+  const steps = librarySections(ws, query);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** Build the landing page in turns so input and smaller requests can run between sections. */
+export async function prepareLibraryLanding(ws: Workspace, current: () => boolean): Promise<LibraryData> {
+  const steps = librarySections(ws, {});
+  while (true) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (!current()) throw new KaituError("工作区已切换，重新读取资料", "CONFLICT");
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+function* librarySections(ws: Workspace, query: LibraryQuery): Generator<void, LibraryData> {
   const warnings: ReadWarning[] = [];
   const section = query.section;
   if (section && !["summary", "inbox", "notes", "health"].includes(section))
     throw new KaituError("未知资料分类", "BAD_ARGS");
   const calendar = !section ? readCalendar(ws) : null;
+  if (!section) yield;
   const doing = !section || section === "notes" ? readDoing(ws) : { learning: [], decisions: [] };
+  if (!section) yield;
   const pendingSources =
     !section || section === "inbox"
       ? ws.scanParsed("me/STATUS.md", "library-pending", (text) => {
@@ -134,6 +154,7 @@ export function readLibrary(ws: Workspace, query: LibraryQuery = {}): LibraryDat
       }
     }
   if (!page) inbox.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  if (!section) yield;
   const records = (types: string[]) =>
     types.flatMap((type) => readRecords(ws, type, { onError: (error) => warnings.push(readWarning(error)) }));
   const health =
@@ -144,9 +165,11 @@ export function readLibrary(ws: Workspace, query: LibraryQuery = {}): LibraryDat
             .map((r) => r.type),
         )
       : [];
+  if (!section) yield;
   const finance = !section
     ? records(["finance_account", "finance_transaction", "finance_holding_snapshot"])
     : [];
+  if (!section) yield;
   const fromRecords = (rows: ReturnType<typeof records>) => ({
     sources: [
       ...new Set(

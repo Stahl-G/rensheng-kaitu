@@ -1321,6 +1321,30 @@ function Overview({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
+  const readCommandSources = useCallback(
+    () =>
+      Promise.allSettled([
+        Promise.resolve().then(() => props.loadLifeMap?.()),
+        Promise.resolve().then(() => props.loadExploration?.()),
+        Promise.resolve().then(() => props.loadLibrary({ section: "notes" })),
+      ] as const),
+    [props.loadLifeMap, props.loadExploration, props.loadLibrary],
+  );
+  const commandSources = useRef<{ root: string; pending: ReturnType<typeof readCommandSources> } | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    if (!workspaceRoot) return;
+    commandSources.current = { root: workspaceRoot, pending: readCommandSources() };
+    const clear = () => {
+      commandSources.current = undefined;
+    };
+    const unsubscribe = props.subscribe?.(clear);
+    return () => {
+      clear();
+      unsubscribe?.();
+    };
+  }, [workspaceRoot, readCommandSources, props.subscribe]);
   const loadCommands = async (): Promise<CommandLoadResult> => {
     const values: KaituCommand[] = (homeState?.data?.threads ?? []).map((thread) => ({
       id: thread.key,
@@ -1336,11 +1360,11 @@ function Overview({
           ? openCommandNote(thread.file)
           : openTarget({ kind: thread.kind, id: thread.id }, "overview"),
     }));
-    const [map, exploration, notes] = await Promise.allSettled([
-      Promise.resolve().then(() => props.loadLifeMap?.()),
-      Promise.resolve().then(() => props.loadExploration?.()),
-      Promise.resolve().then(() => props.loadLibrary({ section: "notes" })),
-    ]);
+    const prefetched = commandSources.current;
+    commandSources.current = undefined;
+    const [map, exploration, notes] = await (prefetched && prefetched.root === workspaceRoot
+      ? prefetched.pending
+      : readCommandSources());
     if (map.status === "fulfilled" && map.value) {
       const places = new Map(
         map.value.features.map((feature) => [cityKey(feature.properties.place), feature.properties.place]),
