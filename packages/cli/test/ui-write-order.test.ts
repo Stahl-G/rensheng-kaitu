@@ -240,7 +240,7 @@ it("恢复旧版时保留尚未存版的文件内容", async (context) => {
   const edited = saved.replace("合成任务", "合成的待存修改");
   expect(edited).not.toBe(saved);
   ws.writeText(task.file, edited);
-  const response = await post("restore", { version: before });
+  const response = await post("product/restoreVersion", [before]);
   expect(response.status).toBe(200);
   expect(ws.readText(task.file)).toBe(saved);
   const versions = await history(ws);

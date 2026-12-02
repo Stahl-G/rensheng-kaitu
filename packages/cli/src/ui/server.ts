@@ -751,12 +751,40 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(home.readSerialized());
         }
+        if (method === "restoreVersion") {
+          const restored = await exclusive(() =>
+            withoutSnapshotTimer(async () => {
+              workspaceGeneration++;
+              await calendarQueue;
+              await options.ask?.prepareRelocation();
+              const external = externalHealthPaths(ws);
+              try {
+                await phones.stop();
+                await versionQueue;
+                // restore saves the current tree. Only named pending writes need their own commit.
+                if (messages.length) await saveExternal();
+                return await request(method, args);
+              } finally {
+                if (!closed) {
+                  options.ask?.relocate(ws.root);
+                  phones.start();
+                  // The root stays in place. Rebind only if the restored config changed external folders.
+                  if (JSON.stringify(external) !== JSON.stringify(externalHealthPaths(ws))) startWatching();
+                  changedFile("工作区");
+                  scheduleInbox();
+                }
+              }
+            }),
+          );
+          notify();
+          return json(res, 200, restored);
+        }
         const result =
           method === "openAi"
             ? await openAi()
             : method.startsWith("ask") || method === "projectGoalSuggest"
               ? await request(method, args)
-              : relocate || method === "restoreVersion"
+              : relocate
                 ? await exclusive(() =>
                     withoutSnapshotTimer(async () => {
                       workspaceGeneration++;
@@ -1017,12 +1045,9 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             return withoutSnapshotTimer(async () => {
               workspaceGeneration++;
               await calendarQueue;
-              await options.ask?.prepareRelocation();
+              await finishAskWrites();
+              await phones.stop();
               try {
-                await versionQueue;
-                // restore takes a full safety snapshot. Flush separately only for named writes.
-                if (messages.length) await saveExternal();
-                await phones.stop();
                 await pauseWatching();
                 return await restore(ws, field(data, "version"));
               } finally {
