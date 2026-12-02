@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: q1-after-${{ github.run_id }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
