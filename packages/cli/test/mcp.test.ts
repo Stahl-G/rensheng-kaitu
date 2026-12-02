@@ -14,14 +14,17 @@ import {
   readRecords,
   setFinanceAccess,
 } from "@kaitu/core";
+import * as core from "@kaitu/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { clonedWorkspace } from "../../core/test/helpers.js";
+import { mcpGithubStatus, mcpSyncResult } from "../src/mcp/errors.js";
 import { startMcpHttp } from "../src/mcp/http.js";
 import { type ToolSet, createMcpServer } from "../src/mcp/server.js";
+import * as mcp from "../src/mcp/server.js";
 
 it("SDK 通过 stdio 列出 remote 工具、记录训练并保存客户端来源，不能调用删除", async () => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-mcp-"));
@@ -87,6 +90,81 @@ it("SDK 通过 stdio 列出 remote 工具、记录训练并保存客户端来源
   }
 });
 
+it("项目局部失败保留相对设置路径与固定提示", () => {
+  const result = mcpSyncResult({
+    slug: "paper-bridge",
+    metrics: [],
+    version: null,
+    issues: [{ path: "synthetic linked source", message: "Synthetic sync diagnostic" }],
+  });
+  expect(result.issues).toEqual([
+    {
+      path: "projects/paper-bridge/STATUS.md",
+      message:
+        "项目未完全同步。请检查项目的链接设置。 Project sync was incomplete. Check the project’s linked sources.",
+    },
+  ]);
+  const repo = "example/paper-bridge";
+  const github = mcpGithubStatus({
+    repo,
+    url: `https://github.com/${repo}`,
+    latest: null,
+    ok_at: null,
+    checked_at: null,
+    stale: true,
+    problem: "rate_limited",
+    error: "Synthetic provider diagnostic",
+    since: null,
+    history: [],
+  });
+  expect(github).toMatchObject({
+    repo,
+    stale: true,
+    problem: "rate_limited",
+    error: "GitHub 请求已达上限。请稍后同步。 GitHub’s rate limit was reached. Sync again later.",
+  });
+});
+
+it("HTTP 初始化传入远程身份；工具列表与固定错误文案可单独验证", async () => {
+  const ws = await clonedWorkspace();
+  const opened = vi.spyOn(mcp, "createMcpServer");
+  const list = vi.spyOn(core, "listLearning");
+  const http = await startMcpHttp(ws, { port: 0, tools: "all" });
+  const client = new Client({ name: "synthetic-mcp-client", version: "1" });
+  try {
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(http.url), {
+        requestInit: { headers: { Authorization: `Bearer ${mcpToken(ws)}` } },
+      }),
+    );
+    expect(opened).toHaveBeenCalledWith(ws, "all", expect.any(Function), "remote-mcp");
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("task_done");
+    for (const [diagnostic, text] of [
+      [
+        new core.KaituError("Synthetic revision detail", "CONFLICT"),
+        "该项已更改。请刷新并核对后重试。 The item has changed. Refresh and review it before retrying.",
+      ],
+      [
+        new Error("Synthetic provider detail"),
+        "操作未完成。请检查工作区状态后重试。 The operation could not be completed. Check the workspace and try again.",
+      ],
+    ] as const) {
+      list.mockImplementationOnce(() => {
+        throw diagnostic;
+      });
+      expect(await client.callTool({ name: "learning_list", arguments: {} })).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text }],
+      });
+    }
+  } finally {
+    list.mockRestore();
+    opened.mockRestore();
+    await client.close();
+    await http.close();
+  }
+});
+
 it("HTTP 拒绝缺失或错误 token 和错误 Host，有效 token 能连接，轮换后旧 token 失效", async () => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-mcp-http-"));
   const ws = await clonedWorkspace(undefined, root);
@@ -142,7 +220,8 @@ it("本机和远程 MCP 按连接读取财务，列表、搜索、索引和别�
     const call = async (tools: ToolSet, name: string, args: Record<string, unknown>) => {
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
       const client = new Client({ name: "remote-client", version: "1" });
-      await createMcpServer(ws, tools).connect(serverSide);
+      const identities = { all: "local-mcp", remote: "remote-mcp" } as const;
+      await createMcpServer(ws, tools, undefined, identities[tools]).connect(serverSide);
       await client.connect(clientSide);
       try {
         const response = await client.callTool({ name, arguments: args });
@@ -209,7 +288,7 @@ it("MCP 日程回执仍待确认，模型不能伪造用户署名或经记录接
   const server = await clonedWorkspace(undefined, root);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   try {
-    await createMcpServer(server).connect(serverSide);
+    await createMcpServer(server, "all", undefined, "local-mcp").connect(serverSide);
     await client.connect(clientSide);
     const response = await client.callTool({
       name: "propose_block",
