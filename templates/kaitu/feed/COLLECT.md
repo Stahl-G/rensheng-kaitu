@@ -7,7 +7,7 @@
 
 1. feed/feeds.json：keywords 是用户确认的关注方向，按它采集；muted 是要少采的词，推荐时会匹配来源名和标题。
    keywords 为空时先请用户在「资讯 → 采集规则」填写或生成，不自行推断一份隐藏方案。
-2. me/profile.md、me/goals.json、各模块 STATUS.md：判断和用户目标、项目、所在地的具体关联。
+2. 按本条资讯的关联选读：目标读 me/goals.json，项目读对应 STATUS.md，所在地需要核对时才读 me/profile.md。下面已列出投递字段与示例。
 3. 提议下一版关注方向时，有 MCP 时读取 news_read 返回的 feedback，汇总「有用」和「不相关」。
    只提议，不直接改 keywords 或 muted；方案以关键词列表交用户在采集规则里查看差异并确认。
 
