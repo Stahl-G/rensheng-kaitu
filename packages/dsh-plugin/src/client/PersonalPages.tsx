@@ -108,7 +108,7 @@ export interface PersonalServices
   plugins?: PluginRequest;
   pluginOpenLabel?: readonly [string, string];
   phoneChannels?: boolean;
-  loadSettings: (limit: number) => Promise<SettingsData>;
+  loadSettings: (limit?: number) => Promise<SettingsData>;
   selectPhoneConsumer?: (deviceId: string) => Promise<OrganizerStatus>;
   organizerSeen?: () => Promise<OrganizerStatus>;
   workspaceBackup?: WorkspaceBackupRequest;
