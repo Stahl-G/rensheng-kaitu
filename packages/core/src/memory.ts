@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
-import { linkSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { linkSync, lstatSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { KaituError } from "./errors.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { historyNeedsRetry, invalidateHistoryFile, snapshot } from "./history.js";
 import { normalizeLocale, pick, readPreferences } from "./locale.js";
+import {
+  projectionAccessFingerprint,
+  projectionDay,
+  readProjection,
+  writeProjection,
+} from "./projection-cache.js";
 import type { By } from "./records.js";
 import { formatErrors, schemas } from "./schema.js";
+import { stateBinding } from "./state-binding.js";
 import { isoInZone, localDate } from "./time.js";
 import { ulid } from "./ulid.js";
 import type { Workspace } from "./workspace.js";
@@ -70,7 +77,11 @@ export function memoryExpectation(memory: MemoryInput): MemoryExpectation {
 }
 
 function assertExpected(memory: Memory, expected: MemoryExpectation): void {
-  if (!isDeepStrictEqual(memoryExpectation(memory), expected))
+  const current = memoryExpectation(memory);
+  if (
+    !isDeepStrictEqual(current, expected) &&
+    !isDeepStrictEqual({ ...current, text: memoryStatement(memory) }, expected)
+  )
     throw new KaituError("这条记忆已更新，请核对后再确认", "CONFLICT");
 }
 
@@ -213,13 +224,110 @@ function availableFile(ws: Workspace, type: MemoryType, name: string): string {
   return file;
 }
 
-/** 校验和读取用同一份补齐后的记忆：没有 frontmatter 的普通 Markdown 也算合法记忆。 */
+type SavedMemory = [file: string, stamp: string, memory: Memory];
+const recentMemory = new WeakMap<Workspace, { root: string; rows: Map<string, SavedMemory> }>();
+
+// A local workspace may be opened by a new process on every CLI invocation.
+// Reuse only stable regular files. A rename, chmod or in-place edit changes the stamp.
+function memoryStamp(path: string): string | undefined {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || Date.now() - Number(stat.mtimeMs) < 2000) return;
+  return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+}
+
+function largeMemoryCache(ws: Workspace, count: number) {
+  if (count < 256) return;
+  try {
+    const { mode, state } = stateBinding(ws.root);
+    if (mode !== "local") return;
+    const input = { root: ws.root, state };
+    const zone = ws.timeZone();
+    const recent = recentMemory.get(ws);
+    const previous =
+      recent?.root === ws.root
+        ? recent.rows
+        : new Map(
+            (readProjection<SavedMemory[]>(input, "memory-fields")?.value ?? []).map((row) => [row[0], row]),
+          );
+    const next: SavedMemory[] = [];
+    let changed = false;
+    return {
+      read(file: string, path: string) {
+        const absolute = ws.resolve(path);
+        const stamp = memoryStamp(absolute);
+        const row = previous.get(file);
+        if (stamp && row?.[1] === stamp) {
+          next.push(row);
+          return row[2];
+        }
+        const memory = scannedFields(ws, file, path);
+        // Loose Markdown may contain arbitrary YAML values. Keep those in the
+        // original reader, along with private entries and files changing under us.
+        if (
+          stamp &&
+          memory &&
+          !memory.sensitive &&
+          Object.values(memory).every((value) => typeof value === "string" || typeof value === "boolean") &&
+          memoryStamp(absolute) === stamp
+        ) {
+          next.push([file, stamp, memory]);
+          changed = true;
+        }
+        return memory;
+      },
+      save() {
+        const reused = !changed && previous.size === next.length;
+        recentMemory.set(ws, {
+          root: ws.root,
+          rows: reused ? previous : new Map(next.map((row) => [row[0], row])),
+        });
+        if (reused) return;
+        const directory = ws.resolve("memory");
+        try {
+          writeProjection(input, "memory-fields", {
+            value: next,
+            timeZone: zone,
+            day: projectionDay(new Date(), zone),
+            expires: null,
+            manifest: [[directory, projectionAccessFingerprint(directory)]],
+          });
+        } catch {
+          // An unavailable disposable cache must not prevent reading the originals.
+        }
+      },
+    };
+  } catch {
+    // Includes workspaces without a local state directory or a usable cache.
+  }
+}
+
+function scannedFields(ws: Workspace, file: string, path: string): Memory | undefined {
+  return ws.scanParsed(path, "memory", (text) => looseMemory(file, text, ""));
+}
+
+function datedMemory(ws: Workspace, path: string, memory?: Memory): Memory | undefined {
+  if (!memory || (memory.created && memory.updated)) return memory;
+  const date = localDate(statSync(ws.resolve(path)).mtime, ws.timeZone());
+  return { ...memory, created: memory.created || date, updated: memory.updated || date };
+}
+
+/** 校验、读取和逐条隐私过滤共用解析结果。 */
 export function normalizedMemory(ws: Workspace, file: string): Memory | undefined {
   const path = memoryPath(file);
-  if (!ws.exists(path)) return undefined;
-  const text = ws.scanText(path);
-  if (text === undefined) return undefined;
-  return looseMemory(file, text, localDate(statSync(ws.resolve(path)).mtime, ws.timeZone()));
+  if (ws.isUnavailable(path)) return undefined;
+  const recent = recentMemory.get(ws);
+  const row = recent?.root === ws.root ? recent.rows.get(file) : undefined;
+  // A caller can edit a file between listing it and checking access, even in one JS turn.
+  let fields: Memory | undefined;
+  if (row && memoryStamp(ws.resolve(path)) === row[1]) {
+    if (ws.conflictCopy(path)) return undefined;
+    fields = row[2];
+  } else {
+    if (!ws.exists(path)) return undefined;
+    fields = scannedFields(ws, file, path);
+  }
+  const memory = datedMemory(ws, path, fields);
+  return memory && { ...memory };
 }
 
 function readMemory(ws: Workspace, file: string): { data: Memory; body: string } {
@@ -238,16 +346,16 @@ function readMemory(ws: Workspace, file: string): { data: Memory; body: string }
 export function listMemories(ws: Workspace, options: { includeArchived?: boolean } = {}): MemoryEntry[] {
   if (!ws.exists("memory")) return [];
   const order = Object.keys(TYPES);
-  const entries = readdirSync(ws.resolve("memory"))
+  const files = readdirSync(ws.resolve("memory"));
+  const cache = largeMemoryCache(ws, files.length);
+  const entries = files
     .filter((file) => file.endsWith(".md") && file !== "MEMORY.md" && !file.startsWith("."))
     .flatMap((file) => {
       // 同步冲突副本不是记忆，先跳过，免得一份副本让全部记忆读不出来。
       if (ws.conflictCopy(`memory/${file}`)) return [];
       // 文件没变时直接用上次解析的结果；字段不全的照样读，补不出正文的才跳过。
       const path = memoryPath(file);
-      const data = ws.scanParsed(path, "memory", (text) =>
-        looseMemory(file, text, localDate(statSync(ws.resolve(path)).mtime, ws.timeZone())),
-      );
+      const data = datedMemory(ws, path, cache ? cache.read(file, path) : scannedFields(ws, file, path));
       return data ? [{ ...data, file }] : [];
     })
     .sort(
@@ -256,6 +364,7 @@ export function listMemories(ws: Workspace, options: { includeArchived?: boolean
         String(b.updated).localeCompare(String(a.updated)) ||
         a.file.localeCompare(b.file),
     );
+  cache?.save();
   // A correction is one atomic new file. Originals remain intact; undoing it revives the predecessor.
   const superseded = new Map<string, MemoryEntry>();
   const byFile = new Map(entries.map((entry) => [entry.file, entry]));
@@ -279,9 +388,9 @@ export function listMemories(ws: Workspace, options: { includeArchived?: boolean
 
 export function searchMemories(ws: Workspace, query: string): MemoryEntry[] {
   const term = query.toLowerCase();
-  return listMemories(ws).filter(
-    (m) => m.name.toLowerCase().includes(term) || m.text.toLowerCase().includes(term),
-  );
+  return listMemories(ws)
+    .filter((m) => m.name.toLowerCase().includes(term) || m.text.toLowerCase().includes(term))
+    .map((memory) => ({ ...memory, text: memoryStatement(memory) }));
 }
 
 function originLabel(origin: MemoryInput["origin"]): string {
@@ -408,6 +517,7 @@ export async function replaceMemory(
 
   const data: Memory = {
     ...candidate,
+    replaces: file,
     // A replacement cannot silently make an existing private memory readable to agents.
     sensitive: !!current.data.sensitive || !!candidate.sensitive,
     created: date,
@@ -425,6 +535,7 @@ export async function replaceMemory(
       existing.name !== data.name ||
       existing.text !== data.text ||
       existing.source !== data.source ||
+      (existing.replaces !== undefined && existing.replaces !== file) ||
       !!existing.sensitive !== data.sensitive ||
       existing.ended
     )
