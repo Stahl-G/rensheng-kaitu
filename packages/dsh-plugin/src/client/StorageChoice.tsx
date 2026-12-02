@@ -93,7 +93,12 @@ export function StorageChoice({
   };
   const choose = (next: Choice) => {
     setProvider(next);
-    if (!path.trim() || PROVIDERS.some((item) => suggestion(item.id) === path) || path === storage.root)
+    if (
+      !path.trim() ||
+      path === storage.root ||
+      existingFolders.some((existing) => samePath(path, existing)) ||
+      PROVIDERS.some((item) => suggestion(item.id) === path)
+    )
       setPath(suggestion(next));
   };
   const run = async (label: string, work: () => Promise<void>) => {
