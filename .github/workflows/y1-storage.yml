@@ -291,63 +291,12 @@ jobs:
               raise RuntimeError('UI exited '+str(proc.wait()))
           def prepare_ui(page,url):
               page.goto(url,wait_until='domcontentloaded')
-              page.get_by_role('button',name=re.compile('^(设置|Settings)
-          Y1BENCH
-          HOME="$YBASE/home" Y_LO=0 Y_HI=1 "$YBASE/venv/bin/python" "$YBASE/measure.py" | tee "$YBASE/probe.log"
-          echo 'First round collected'
-      - name: Remaining nine rounds
-        run: HOME="$YBASE/home" Y_LO=1 Y_HI=10 "$YBASE/venv/bin/python" "$YBASE/measure.py" | tee "$YBASE/rounds.log"
-      - name: Check changed files and tests
-        if: ${{ always() && env.YBASE != '' }}
-        run: |
-          export HOME="$YBASE/home"
-          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
-          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
-      - name: Clean isolated data
-        if: ${{ always() && env.YBASE != '' }}
-        run: rm -rf -- "$YBASE"
-)).first.click()
-              page.get_by_role('navigation',name=re.compile('^(设置分类|Settings sections)
-          Y1BENCH
-          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
-      - name: Check changed files and tests
-        if: ${{ always() && env.YBASE != '' }}
-        run: |
-          export HOME="$YBASE/home"
-          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
-          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
-      - name: Clean isolated data
-        if: ${{ always() && env.YBASE != '' }}
-        run: rm -rf -- "$YBASE"
-)).get_by_role('button',name=re.compile('^(存放位置|Location)
-          Y1BENCH
-          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
-      - name: Check changed files and tests
-        if: ${{ always() && env.YBASE != '' }}
-        run: |
-          export HOME="$YBASE/home"
-          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
-          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
-      - name: Clean isolated data
-        if: ${{ always() && env.YBASE != '' }}
-        run: rm -rf -- "$YBASE"
-)).click()
+              page.get_by_role('button',name=re.compile('^(设置|Settings)$')).first.click()
+              page.get_by_role('navigation',name=re.compile('^(设置分类|Settings sections)$')).get_by_role('button',name=re.compile('^(存放位置|Location)$')).click()
           def ui_move(page,index,target):
               form=page.locator('form').filter(has=page.locator('input[name="storage-provider"]'))
               if not form.is_visible():
-                  page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)
-          Y1BENCH
-          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
-      - name: Check changed files and tests
-        if: ${{ always() && env.YBASE != '' }}
-        run: |
-          export HOME="$YBASE/home"
-          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
-          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
-      - name: Clean isolated data
-        if: ${{ always() && env.YBASE != '' }}
-        run: rm -rf -- "$YBASE"
-)).click()
+                  page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)$')).click()
               form.locator('input[type="radio"]').nth(index).check()
               form.locator('input[required]').fill(str(target))
               form.evaluate("""f=>{
@@ -388,19 +337,7 @@ jobs:
                           page.route('**/*',lambda route:route.continue_() if urlparse(route.request.url).hostname in ('127.0.0.1','localhost') else route.abort())
                           prepare_ui(page,url)
                           if n==0:
-                              page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)
-          Y1BENCH
-          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
-      - name: Check changed files and tests
-        if: ${{ always() && env.YBASE != '' }}
-        run: |
-          export HOME="$YBASE/home"
-          pnpm exec biome check packages/core/src/sync-files.ts packages/dsh-plugin/src/client/StorageChoice.tsx packages/dsh-plugin/test/first-use-goal-flow.test.ts
-          pnpm exec vitest run packages/core/test/sync.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts
-      - name: Clean isolated data
-        if: ${{ always() && env.YBASE != '' }}
-        run: rm -rf -- "$YBASE"
-)).click()
+                              page.get_by_role('button',name=re.compile('^(迁移当前资料…|Move current notes…)$')).click()
                               f=page.locator('form').filter(has=page.locator('input[name="storage-provider"]'))
                               f.locator('input[type=radio]').nth(5).check()
                               emit('CHOICE',folder=f.locator('input[required]').input_value(),message=f.inner_text(),disabled=f.locator('[type=submit]').is_disabled())
@@ -464,7 +401,9 @@ jobs:
                       try:sample(kind,n,pw)
                       except Exception as err:emit('HARNESS_ERROR',group=kind,i=n,error=str(err)[:700])
           Y1BENCH
-          HOME="$YBASE/home" "$YBASE/venv/bin/python" "$YBASE/measure.py"
+          HOME="$YBASE/home" Y_LO=0 Y_HI=1 "$YBASE/venv/bin/python" "$YBASE/measure.py"
+      - name: Remaining nine rounds
+        run: HOME="$YBASE/home" Y_LO=1 Y_HI=10 "$YBASE/venv/bin/python" "$YBASE/measure.py"
       - name: Check changed files and tests
         if: ${{ always() && env.YBASE != '' }}
         run: |
