@@ -22,7 +22,7 @@ jobs:
       - name: Compile the unchanged main baseline with the same compiler
         run: |
           cp packages/cli/dist/ui/server.js "$RUNNER_TEMP/after.js"
-          git show 7cfa9336d608ce024853633e37b0ddb04c291f3d:packages/cli/src/ui/server.ts > packages/cli/src/ui/server.ts
+          git show 56c91dada068c08f8dcdc08dd5e2a195abd66b68:packages/cli/src/ui/server.ts > packages/cli/src/ui/server.ts
           pnpm exec tsc -p packages/cli/tsconfig.json
           cp packages/cli/dist/ui/server.js "$RUNNER_TEMP/before.js"
           cp "$RUNNER_TEMP/after.js" packages/cli/dist/ui/server.js
@@ -165,6 +165,20 @@ jobs:
           const net=require('node:net');
           const original=net.Socket.prototype.connect;
           net.Socket.prototype.connect=function(...args){const v=Array.isArray(args[0])?args[0][0]:args[0];const h=v?.host??(typeof args[1]==='string'?args[1]:undefined);if(h&&!['localhost','127.0.0.1','::1'].includes(h))throw Error('local only');return original.apply(this,args)};
+          const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),{AsyncLocalStorage}=require('node:async_hooks');
+          const scope=new AsyncLocalStorage(),emit=http.Server.prototype.emit,read=fs.readFileSync,stamp=()=>performance.timeOrigin+performance.now();let rid=0;
+          http.Server.prototype.emit=function(name,...args){
+           if(name!=='request'||!args[0].url.startsWith('/api/'))return emit.call(this,name,...args);
+           const [req,res]=args, id=String(++rid),health=req.url==='/api/product/health';
+           const s={id,method:req.url,begin:stamp(),trigger:req.headers['x-r2-event']??null,health,paths:new Map(),bytes:0,readMs:0,reads:0};
+           res.setHeader('X-R2-Req',id);
+           res.once('finish',()=>{const end=stamp(),byRoot={},examples=[];for(const [file,count] of s.paths){const root=file.split('/',1)[0];if(!(root in byRoot)&&examples.length<15)examples.push(file);byRoot[root]=(byRoot[root]??0)+count}const report={byRoot,examples,id,method:s.method,begin:s.begin,end,trigger:s.trigger,reads:s.reads,unique:s.paths.size,bytes:s.bytes,readMs:s.readMs};console.log('R2REQ',JSON.stringify(report));
+            if(s.health&&s.paths.size){const name=path.join(process.env.R2_EVIDENCE,'health-'+process.env.R2_VARIANT+'.jsonl');fs.appendFileSync(name,JSON.stringify({...report,paths:Object.fromEntries(s.paths)})+'\n')}
+           });
+           return scope.run(s,()=>emit.call(this,name,...args))
+          };
+          fs.readFileSync=function(file,...args){const s=scope.getStore();if(!s?.health||typeof file!=='string'||!file.startsWith(process.env.KAITU_DIR+path.sep))return read.call(this,file,...args);const t=performance.now();const data=read.call(this,file,...args);s.readMs+=performance.now()-t;const size=typeof data==='string'?Buffer.byteLength(data):data.length;const rel=path.relative(process.env.KAITU_DIR,file);s.paths.set(rel,(s.paths.get(rel)??0)+1);s.bytes+=size;s.reads++;return data};
+          require('node:module').syncBuiltinESMExports();
           JS
           cat > "$RUNNER_TEMP/check.py" <<'PY'
           import json, os, pathlib, re, shutil, subprocess, sys, threading, time
@@ -187,9 +201,11 @@ jobs:
            shutil.copytree(tmp/"seed",ws)
            home=d/"home"
            home.mkdir()
-           env=dict(env0,HOME=str(home),KAITU_DIR=str(ws),KAITU_LOCAL_STATE_DIR=str(home/"state"),KAITU_APP_HOME=str(home/"app"),TZ="UTC",NODE_OPTIONS="--require="+str(tmp/"local.cjs"))
+           env=dict(env0,HOME=str(home),KAITU_DIR=str(ws),KAITU_LOCAL_STATE_DIR=str(home/"state"),KAITU_APP_HOME=str(home/"app"),TZ="UTC",R2_EVIDENCE=str(tmp/"evidence"),R2_VARIANT=f"{n}-{phase}-{mode}",NODE_OPTIONS="--require="+str(tmp/"local.cjs"))
            probe=code.replace('const calendarPush = new CalendarPush(', 'options.calendarExecutor={upsert:async(e)=>e.id,remove:async()=>{}}; const calendarPush = new CalendarPush(').replace('const collectors = new CollectorService(', 'const realSync=calendarPush.sync.bind(calendarPush);calendarPush.sync=(...args)=>{console.log("R2CAL",Date.now());return realSync(...args)}; const collectors = new CollectorService(').replace('function changedFile(file, invalidateHome = true) {','function changedFile(file, invalidateHome = true) { if(/records\\.jsonl$|projects\\/project-0\\/STATUS\\.md$|health\\/data\\/workouts\\/[^/]+jsonl$/.test(file)) console.log("R2WATCH", Date.now(), file);').replace('home.refreshDerived();','console.log("R2REFRESH",Date.now()); home.refreshDerived();')
            assert all(k in probe for k in ["R2CAL","R2WATCH","R2REFRESH","options.calendarExecutor={"])
+           probe=probe.replace('const notify = () => {','let r2event=0; const notify = () => {const r2id=++r2event;const r2sent=performance.timeOrigin+performance.now();if(clients.size)console.log("R2SEND",r2id,r2sent);').replace('{ changed: true, error: watchError','{ changed: true, r2id, r2sent, error: watchError')
+           assert 'changed: true, r2id' in probe and 'const r2id=' in probe
            server.write_text(probe)
            proc=subprocess.Popen(cli+["ui","--dir",str(ws),"--no-open","--port","0"],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
            logs=[]
@@ -203,7 +219,10 @@ jobs:
             threading.Thread(target=lambda:[logs.append(x.strip()) for x in proc.stdout],daemon=True).start()
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(url+"/") else route.abort())
             pg=ctx.new_page()
-            pg.add_init_script("""window.mark='';window.points=[];const now=()=>performance.timeOrigin+performance.now();const E=EventSource;window.EventSource=class extends E{constructor(...a){super(...a);this.addEventListener('message',()=>window.points.push(['sse',now()]))}};const j=Response.prototype.json;Response.prototype.json=async function(...a){let v=await j.apply(this,a);if(window.mark&&JSON.stringify(v)?.includes(window.mark))window.points.push(['data',now()]);return v};new MutationObserver(()=>{if(window.mark&&!window.started&&document.body?.innerText.includes(window.mark)){window.started=true;requestAnimationFrame(()=>requestAnimationFrame(()=>window.points.push(['paint',now()])))}}).observe(document,{subtree:true,childList:true,characterData:true})""")
+            pg.add_init_script("""window.mark='';window.points=[];const now=()=>performance.timeOrigin+performance.now();const E=EventSource;let active=null;
+          window.EventSource=class extends E{addEventListener(name,listener,opts){if(name!=='message')return super.addEventListener(name,listener,opts);const wrapped=e=>{let d=JSON.parse(e.data);window.points.push(['sse',now(),d.r2id,d.r2sent]);active=d.r2id;try{return listener.call(this,e)}finally{active=null}};this.r2listeners??=new Map();this.r2listeners.set(listener,wrapped);return super.addEventListener(name,wrapped,opts)} removeEventListener(name,listener,opts){return super.removeEventListener(name,this.r2listeners?.get(listener)??listener,opts)}};
+          const of=window.fetch;window.fetch=(input,init={})=>{if(active!==null){const headers=new Headers(init.headers);headers.set('X-R2-Event',String(active));init={...init,headers}}return of(input,init)};
+          const j=Response.prototype.json;Response.prototype.json=async function(...a){let v=await j.apply(this,a);if(window.mark&&JSON.stringify(v)?.includes(window.mark))window.points.push(['data',now(),this.headers.get('X-R2-Req'),this.url]);return v};new MutationObserver(()=>{if(window.mark&&!window.started&&document.body?.innerText.includes(window.mark)){window.started=true;requestAnimationFrame(()=>requestAnimationFrame(()=>window.points.push(['paint',now()])))}}).observe(document,{subtree:true,childList:true,characterData:true})""")
             pg.goto(url)
             assert pg.evaluate("""async()=> (await fetch('/api/product/savePreferences',{method:'POST',headers:{'X-Kaitu':'1','Content-Type':'application/json'},body:JSON.stringify([{locale:'en',exploreEntries:['health']}])})).ok""")
             pg.reload()
@@ -254,6 +273,9 @@ jobs:
              seen=logs[idx:]
              timestamps=lambda k:[int(x.split()[1]) for x in seen if x.startswith(k)]
              row=dict(phase=phase,round=n,page=page,mode=mode,count=1 if mode=="single" else 3000,first=first,landed=landed,watch=[int(x.split()[1]) for x in seen if x.startswith("R2WATCH") and (marker in x or (page=="projects" and "project-0/STATUS" in x))][:2],calendar=timestamps("R2CAL"),refresh=timestamps("R2REFRESH"),cpu_ms=elapsed_cpu,points=pts)
+             matched={str(x[2]) for x in pts if x[0]=="data" and len(x)>2}
+             row["requests"]=[r for x in seen if x.startswith("R2REQ ") and (r:=json.loads(x[6:]))["id"] in matched]
+             row["sends"]=[x.split()[1:] for x in seen if x.startswith("R2SEND ")]
              print("SAMPLE",json.dumps(row),flush=True)
              with (tmp/"evidence/samples.jsonl").open("a") as out:out.write(json.dumps(row)+"\n")
              assert any(x[0]=="paint" for x in pts),(page,mode,pg.locator("body").inner_text()[:1300])
