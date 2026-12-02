@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [1024aff29eeb8d9674577ff10c11fbd5a1f5c9eb]
+        revision: [953c581492efb4e14abfc82563806ca58553c648, 1024aff29eeb8d9674577ff10c11fbd5a1f5c9eb]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -310,8 +310,12 @@ jobs:
               with page.expect_response(lambda r:'/api/product/moveStorage' in r.url) as wait:
                   form.locator('button[type="submit"]').click()
               resp=wait.value; body=resp.json()
-              page.wait_for_function('window.y && window.y.done!==null')
-              y=page.evaluate('window.y')
+              end=clock()+30000
+              y=page.evaluate('() => window.y')
+              while y['done'] is None and clock()<end:
+                  time.sleep(.015)
+                  y=page.evaluate('() => window.y')
+              if y['done'] is None:raise RuntimeError('no completion frame after response '+str(resp.status))
               return resp.status<300,y['done'],y['feedback'],y['text'],body.get('error','') if isinstance(body,dict) else ''
           def sample(kind,n,pw):
               with tempfile.TemporaryDirectory(prefix='y1-',dir=p) as td:
@@ -324,6 +328,8 @@ jobs:
                       (f/'kaitu-backup.json').write_text('{"format":"kaitu-workspace","version":1,"text":true,"records":true}\n')
                   ic=box/'plain-icloud'; dr=box/'My Drive'; ic.mkdir(); dr.mkdir()
                   cloud1=ic/'kaitu-ai-memory'; cloud2=dr/'kaitu-ai-memory'; back=home/'returned'
+                  setup=run(env,local,['sync','status','--json-out'])
+                  assert setup[0]==0,setup[2]
                   manifest=shas(local)
                   if kind=='cli' and n==0:
                       rc,o,e,*_=run(env,local,['validate','--json-out'])
@@ -342,6 +348,7 @@ jobs:
                               f.locator('input[type=radio]').nth(5).check()
                               emit('CHOICE',folder=f.locator('input[required]').input_value(),message=f.inner_text(),disabled=f.locator('[type=submit]').is_disabled())
                       def take(label,source,target,args,idx):
+                          legBefore=shas(source)
                           before=stages(env)
                           if kind=='cli':
                               rc,out,err,total,first=run(env,source,args+['--json-out'])
@@ -350,6 +357,8 @@ jobs:
                               ok,total,first,labeltext,err=ui_move(page,idx,target)
                           d=stages(env)-before
                           v=verified(env,target,manifest)
+                          if v['present']:
+                              v['legDiff']=diff(legBefore,shas(target))
                           for k in ['private']:
                               if v.get('external')==False: v[k]=[s for s in v[k] if s in ['history.git','secrets.json']]
                           note=source/'WORKSPACE-MOVED.md'
@@ -392,9 +401,29 @@ jobs:
                       if proc.poll() is None:proc.kill();proc.wait()
                   rc,o,err,*_=run(e,None,['sync','status','--json-out'])
                   retry,_,retryerr,*_=run(e,None,['sync','enable','drive','--dir',cloud,'--json-out'])
+                  ui=sp.Popen(cli+['ui','--port','0','--no-open'],env=e,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
+                  try:
+                      stdout,stderr=ui.communicate(timeout=8)
+                  except sp.TimeoutExpired:
+                      ui.terminate();stdout,stderr=ui.communicate()
+                  emit('UI_REOPEN',exit=ui.returncode,listened=bool(re.search(r'http://(?:127\.0\.0\.1|localhost):\d+',stdout)),err=stderr.strip()[:240])
                   state=Path(marker['state'])
                   emit('INTERRUPT',phase='after private state rename before binding',exit=proc.returncode,reopen=rc,error=err.strip()[:200],manual=retry,manualError=retryerr.strip()[:220],atTarget=(target/'.kaitu/config.json').exists(),sourceConfig=(local/'.kaitu/config.json').exists(),savedHistory=(state/'history.git/HEAD').exists(),savedSecret=(state/'secrets.json').exists(),pointer=str(path_of(e)))
-          if os.environ.get('Y_LO','0')=='0':interrupt()
+          if os.environ.get('Y_LO','0')=='0':
+              with tempfile.TemporaryDirectory(prefix='setup-',dir=p) as setupdir:
+                  e=environment(Path(setupdir))
+                  initial=shas(seed)
+                  code,out,err,*_=run(e,seed,['upgrade','--json-out'])
+                  result=json.loads(out)
+                  emit('SETUP',code=code,changes=result.get('changes'),issues=result.get('validation'),doctor=[v for v in result.get('checks',[]) if not v['ok']],err=err[:400])
+                  if code!=0:raise RuntimeError('official seed upgrade failed')
+                  records=hashlib.sha256()
+                  for f in sorted(seed.rglob('*.jsonl'),key=lambda f:f.relative_to(seed).as_posix()):
+                      if re.fullmatch(r'\d{4}-\d{2}\.jsonl',f.name):
+                          records.update(f.relative_to(seed).as_posix().encode()+b'\0'+f.read_bytes()+b'\0')
+                  assert records.hexdigest()==checks['jsonl_sha256_path_nul_bytes_nul'], records.hexdigest()
+                  emit('PREPARED',sha=records.hexdigest(),inputChanges=list(diff(initial,shas(seed)).keys()))
+              interrupt()
           with sync_playwright() as pw:
               for n in range(int(os.environ.get('Y_LO','0')),int(os.environ.get('Y_HI','10'))):
                   for kind in ['cli','ui']:
