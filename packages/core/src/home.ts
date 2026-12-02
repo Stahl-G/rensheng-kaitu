@@ -1,3 +1,4 @@
+import { readHandoffs } from "./handoffs.js";
 import { latestPortrait } from "./life-portrait.js";
 import { readOverviewPage } from "./overview-page.js";
 import { type PlanContext, planContext } from "./plans.js";
@@ -26,6 +27,7 @@ type Projects = ReturnType<typeof readProjectsPage>;
 type LearningStatus = WorkbenchData["statuses"][number];
 
 export interface HomeSources {
+  handoffDecisions?: { file: string; items: string[] };
   portrait?: ReturnType<typeof latestPortrait>;
   overview: Overview;
   projects: Projects;
@@ -40,7 +42,9 @@ export async function readHomeSources(ws: Workspace, now = new Date()): Promise<
   // Home has no raw-note or memory list; keep those reads in the full overview.
   const data = readWorkbench(ws, now, false, true);
   const overview = await readOverviewPage(ws, now, data, false);
+  const latest = readHandoffs(ws)[0];
   return {
+    handoffDecisions: latest?.decisions.length ? { file: latest.file, items: latest.decisions } : undefined,
     overview,
     portrait: latestPortrait(ws.root),
     projects: readProjectsPage(ws, { now, loaded: data, partial: true }),
@@ -80,6 +84,7 @@ export interface HomeTrace {
   sourceFiles: string[];
 }
 export interface HomeData {
+  handoffDecisions?: HomeSources["handoffDecisions"];
   portrait?: HomeSources["portrait"];
   today: string;
   /** Unknown until provenance identifies an actual user action, not merely the writer. */
@@ -272,6 +277,7 @@ export function readHome(input: HomeSources): HomeData {
     return true;
   });
   return {
+    handoffDecisions: input.handoffDecisions,
     today: overview.today,
     lastAuthored: null,
     results: overview.results

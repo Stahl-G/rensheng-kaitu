@@ -425,6 +425,19 @@ export function TodayBoard({
           ))}
         </section>
       )}
+      {data.data?.handoffDecisions && (
+        <section className={styles.weekReview} aria-label={t("需要你决定", "Needs your decision")}>
+          <div className={styles.sectionHeading}>
+            <h2>{t("需要你决定", "Needs your decision")}</h2>
+          </div>
+          <ul>
+            {data.data.handoffDecisions.items.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <small>{data.data.handoffDecisions.file}</small>
+        </section>
+      )}
       {threads.length > 0 && (
         <section className={styles.threadLinks} aria-label={t("接着上次", "Continue")}>
           {threads.slice(0, 3).map((thread) => (

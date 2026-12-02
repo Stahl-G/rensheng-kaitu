@@ -29,6 +29,7 @@ test("Today retains a failed result, prevents double-submit and only shows undo 
       threads: [],
       traces: [],
       pending: [],
+      handoffDecisions: { file: "handoffs/relay.md", items: ["投哪个征文？"] },
       atlas: null,
       steps: [step],
       results: [],
@@ -75,6 +76,10 @@ test("Today retains a failed result, prevents double-submit and only shows undo 
     app = create(createElement(TodayBoard, props));
   });
   try {
+    const decisions = app.root.findByProps({ "aria-label": "需要你决定" });
+    expect(decisions.findByType("li").children).toEqual(["投哪个征文？"]);
+    expect(decisions.findByType("small").children).toEqual(["handoffs/relay.md"]);
+    expect(decisions.findAllByType("button")).toHaveLength(0);
     await act(async () =>
       app.root.findByType("input").props.onChange({ target: { value: "Finished the draft" } }),
     );
