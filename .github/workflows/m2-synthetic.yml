@@ -1,0 +1,238 @@
+name: M2 synthetic memory measurements
+on:
+  push:
+    branches: ['codex/1202b15-m2-many-memories']
+    paths:
+      - '.github/workflows/m2-synthetic.yml'
+      - 'packages/core/src/memory.ts'
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - id: fixture
+        name: Prepare isolated home and synthetic workspace
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/m2-home" "$RUNNER_TEMP/m2-evidence"
+          cat > "$RUNNER_TEMP/m2-evidence/setup.mjs" <<'M2_SCRIPT'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { join, resolve, basename } from 'node:path';
+          import { spawn, spawnSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { createRequire } from 'node:module';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const r=process.cwd(), root=join(process.env.RUNNER_TEMP,'m2-data'), dir=join(root,'memory'), ev=join(process.env.RUNNER_TEMP,'m2-evidence');
+          const wsmod=await import(resolve('packages/core/dist/workspace.js'));
+          const mem=await import(resolve('packages/core/dist/memory.js'));
+          const cli=resolve('packages/cli/dist/main.js'), cliRequire=createRequire(resolve('packages/cli/package.json'));
+          const fresh=()=>new wsmod.Workspace(root);
+          const run=(args,options={})=>{const p=spawnSync(process.execPath,[cli,...args,'--dir',root],{encoding:'utf8',maxBuffer:40e6,...options});if(p.status!==0)throw Error(JSON.stringify([args,p.status,p.error?.message,p.stderr?.slice(-1800)]));return p.stdout};
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const types=['fact','preference','person','context','decision'];
+          const id=i=>String(i).padStart(4,'0'), file=i=>types[i%5]+'_'+id(i)+'.md';
+          const sample=(op,ms,more={})=>console.log('M2 '+JSON.stringify({op,ms,...more}));
+          const field=(name,b)=>{assert.ok(b,name);console.log('AUDIT '+name+' PASS')};
+          
+          fs.mkdirSync(ev,{recursive:true});
+          run(['init','--timezone','UTC']);
+          const ws=fresh();
+          for(let i=0;i<5000;i++){
+           const fields={type:types[i%5],name:'Synthetic '+id(i),text:(i===5||i===6?'opalneedle ':'Synthetic note ')+id(i)+'.',source:'synthetic-agent-'+i%7,created:'2026-01-03',updated:'2026-03-14',origin:i===5||i%17===8?'ai-estimate':i===6||i%17===9?'ai-suggestion':'user-stated'};
+           if(i>=101 && i<201)fields.replaces=file(i-1);
+           const data='---\n'+Object.entries(fields).map(([k,v])=>k+': '+JSON.stringify(v)).join('\n')+'\n---\n';
+           fs.writeFileSync(join(dir,file(i)),data);
+           const date=new Date('2026-03-14T00:00:00Z');fs.utimesSync(join(dir,file(i)),date,date);
+           if(i%100===0)fs.copyFileSync(join(dir,file(i)),join(dir,file(i).replace('.md',' (Conflicted Copy).md')));
+          }
+          for(let i=0;i<12;i++){
+           const dt='2026-03-14T12:00:00Z';const rows=[{type:'chat',id:'m2-'+i,title:'Synthetic thread '+i,source:'synthetic',created:dt,updated:dt},{type:'message',id:'msg-'+i,role:'user',ts:dt,text:i===4?'opalneedle chat':'sample'}];fs.mkdirSync(join(root,'chats'),{recursive:true});fs.writeFileSync(join(root,'chats','m2-'+i+'.jsonl'),rows.map(x=>JSON.stringify(x)).join('\n')+'\n');
+          }
+          const prior=fs.readFileSync(join(dir,file(100)));const rows=mem.rewriteMemoryIndex(ws);assert.equal(rows.length,4900);assert(rows.some(v=>v.file===file(200)));assert(!rows.some(v=>v.file===file(100)));const all=mem.listMemories(ws,{includeArchived:true});assert.equal(all.length,5000);assert(all.find(x=>x.file===file(100)).ended);assert(prior.equals(fs.readFileSync(join(dir,file(100)))));
+          const index=fs.readFileSync(join(dir,'MEMORY.md'));fs.writeFileSync(join(ev,'MEMORY.md'),index);const display=run(['memory','search','opalneedle']);for(const mark of ['AI estimate · 未核实','AI suggestion · 尚未采纳']){field('index '+mark,index.includes(mark));field('CLI search '+mark,display.includes(mark))}
+          field('archive and original text',all.find(v=>v.file===file(101)).replaces===file(100));
+          assert(run(['chats','search','opalneedle']).includes('m2-4'));
+          const {snapshot}=await import(resolve('packages/core/dist/history.js'));await snapshot(ws,'synthetic fixture ready');
+          console.log('INDEX '+JSON.stringify({bytes:index.length,sha256:hash(index),active:rows.length,all:all.length,copies:50,original:hash(prior)}));
+          M2_SCRIPT
+          cat > "$RUNNER_TEMP/m2-evidence/bench.mjs" <<'M2_SCRIPT'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { join, resolve, basename } from 'node:path';
+          import { spawn, spawnSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { createRequire } from 'node:module';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const r=process.cwd(), root=join(process.env.RUNNER_TEMP,'m2-data'), dir=join(root,'memory'), ev=join(process.env.RUNNER_TEMP,'m2-evidence');
+          const wsmod=await import(resolve('packages/core/dist/workspace.js'));
+          const mem=await import(resolve('packages/core/dist/memory.js'));
+          const cli=resolve('packages/cli/dist/main.js'), cliRequire=createRequire(resolve('packages/cli/package.json'));
+          const fresh=()=>new wsmod.Workspace(root);
+          const run=(args,options={})=>{const p=spawnSync(process.execPath,[cli,...args,'--dir',root],{encoding:'utf8',maxBuffer:40e6,...options});if(p.status!==0)throw Error(JSON.stringify([args,p.status,p.error?.message,p.stderr?.slice(-1800)]));return p.stdout};
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const types=['fact','preference','person','context','decision'];
+          const id=i=>String(i).padStart(4,'0'), file=i=>types[i%5]+'_'+id(i)+'.md';
+          const sample=(op,ms,more={})=>console.log('M2 '+JSON.stringify({op,ms,...more}));
+          const field=(name,b)=>{assert.ok(b,name);console.log('AUDIT '+name+' PASS')};
+          
+          const mode=process.argv[2];const stamp=()=>performance.now();
+          let reads=0, msDir=0, msWrite=0;
+          const {syncBuiltinESMExports}=await import('node:module');
+          const rawRead=fs.readFileSync, rawList=fs.readdirSync, rawWrite=fs.writeFileSync;
+          fs.readFileSync=function(p,...rest){if(typeof p==='string'&&p.startsWith(dir+'/'))reads++;return rawRead.call(this,p,...rest)};
+          fs.readdirSync=function(p,...rest){if(p!==dir)return rawList.call(this,p,...rest);const t=stamp();try{return rawList.call(this,p,...rest)}finally{msDir+=stamp()-t}};
+          fs.writeFileSync=function(p,...rest){if(typeof p!=='string'||!p.startsWith(dir+'/')||!p.includes('MEMORY.md'))return rawWrite.call(this,p,...rest);const t=stamp();try{return rawWrite.call(this,p,...rest)}finally{msWrite+=stamp()-t}};
+          syncBuiltinESMExports();
+          if(mode==='cli'){
+           for(const [name,args,check] of [
+           ['memory-list',['memory','list'],'Synthetic 0000'],['memory-search',['memory','search','opalneedle'],'AI estimate'],['chats-search',['chats','search','opalneedle'],'m2-4'],['memory-add',['memory','add','--type','fact','--name','m2-insert','--text','Synthetic inserted note.'],'m2-insert']
+           ]){
+           for(let i=0;i<10;i++){
+           const out=join(ev,'cli-count.json');
+           const t=stamp();const val=run(args,{env:{...process.env,NODE_OPTIONS:'--require '+join(ev,'counter.cjs'),M2_COUNTER:out,M2_DIR:dir}});const ms=stamp()-t;assert(val.includes(check),name);sample(name,ms,{reads:JSON.parse(rawRead(out,'utf8')).reads});
+           if(name==='memory-add'){fs.unlinkSync(join(dir,'fact_m2-insert.md'));fs.copyFileSync(join(ev,'MEMORY.md'),join(dir,'MEMORY.md'));}
+           }}
+          }
+          if(mode==='core'){
+           const w=fresh();
+           for(let i=0;i<10;i++){
+           reads=0;msDir=0;msWrite=0;const t=stamp();mem.rewriteMemoryIndex(w);const ms=stamp()-t;sample('evening-index',ms,{reads,dir:msDir,write:msWrite});
+           assert(fs.readFileSync(join(dir,'MEMORY.md')).equals(fs.readFileSync(join(ev,'MEMORY.md'))));
+           }
+          }
+          if(mode==='mcp'){
+           const {Client}=cliRequire('@modelcontextprotocol/sdk/client/index.js'); const {StdioClientTransport}=cliRequire('@modelcontextprotocol/sdk/client/stdio.js');
+           const trans=new StdioClientTransport({command:process.execPath,args:[cli,'mcp','--dir',root],env:{...process.env,NODE_OPTIONS:'--require '+join(ev,'counter.cjs'),M2_DIR:dir,M2_COUNTER:join(ev,'mcp-count.json')},stderr:'inherit'});
+           const client=new Client({name:'synthetic-m2',version:'1'}); await client.connect(trans);
+           try{let last=JSON.parse(rawRead(join(ev,'mcp-count.json'))).reads;for(let i=0;i<10;i++){const t=stamp();const out=await client.callTool({name:'memory_list',arguments:{}});const ms=stamp()-t;assert(!out.isError);const result=JSON.parse(out.content[0].text);assert.equal(result.length,4900);const total=JSON.parse(rawRead(join(ev,'mcp-count.json'))).reads;sample('mcp-memory-list',ms,{reads:total-last});last=total;}}finally{await client.close()}
+          }
+          M2_SCRIPT
+          cat > "$RUNNER_TEMP/m2-evidence/phases.mjs" <<'M2_SCRIPT'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { join, resolve, basename } from 'node:path';
+          import { spawn, spawnSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { createRequire } from 'node:module';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const r=process.cwd(), root=join(process.env.RUNNER_TEMP,'m2-data'), dir=join(root,'memory'), ev=join(process.env.RUNNER_TEMP,'m2-evidence');
+          const wsmod=await import(resolve('packages/core/dist/workspace.js'));
+          const mem=await import(resolve('packages/core/dist/memory.js'));
+          const cli=resolve('packages/cli/dist/main.js'), cliRequire=createRequire(resolve('packages/cli/package.json'));
+          const fresh=()=>new wsmod.Workspace(root);
+          const run=(args,options={})=>{const p=spawnSync(process.execPath,[cli,...args,'--dir',root],{encoding:'utf8',maxBuffer:40e6,...options});if(p.status!==0)throw Error(JSON.stringify([args,p.status,p.error?.message,p.stderr?.slice(-1800)]));return p.stdout};
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const types=['fact','preference','person','context','decision'];
+          const id=i=>String(i).padStart(4,'0'), file=i=>types[i%5]+'_'+id(i)+'.md';
+          const sample=(op,ms,more={})=>console.log('M2 '+JSON.stringify({op,ms,...more}));
+          const field=(name,b)=>{assert.ok(b,name);console.log('AUDIT '+name+' PASS')};
+          
+          const x=new wsmod.Workspace(root);
+          const {syncBuiltinESMExports}=await import('node:module');
+          const origLs=fs.readdirSync,origSort=Array.prototype.sort,origRead=fs.readFileSync,origWrite=x.writeText.bind(x),origScan=x.scanParsed.bind(x);
+          const s={};let finishedSort=0,sortStart=0,reads=0;
+          fs.readdirSync=function(p,...args){if(p!==dir)return origLs.call(this,p,...args);const t=performance.now();try{return origLs.call(this,p,...args)}finally{s.list+=performance.now()-t}};
+          fs.readFileSync=function(p,...args){if(typeof p==='string'&&p.startsWith(dir+'/'))reads++;return origRead.call(this,p,...args)};
+          syncBuiltinESMExports();
+          Array.prototype.sort=function(...a){if(!this[0]?.file||!this[0]?.created)return origSort.apply(this,a);sortStart=performance.now();try{return origSort.apply(this,a)}finally{finishedSort=performance.now();s.sort+=finishedSort-sortStart}};
+          const origFlat=Array.prototype.flatMap;
+          Array.prototype.flatMap=function(...args){const isEnd=finishedSort&&this[0]?.created&&this[0]?.file;try{return origFlat.apply(this,args)}finally{if(isEnd){s.chain=performance.now()-finishedSort;finishedSort=0}}};
+          x.scanParsed=function(p,k,parse){if(k!=='memory'||typeof parse!=='function')return origScan(p,k,parse);return origScan(p,k,txt=>{const t=performance.now();try{return parse(txt)}finally{s.parse+=performance.now()-t}})};
+          x.writeText=function(p,...args){if(p!=='memory/MEMORY.md')return origWrite(p,...args);const t=performance.now();try{return origWrite(p,...args)}finally{s.write+=performance.now()-t}};
+          for(let i=0;i<10;i++){Object.assign(s,{list:0,parse:0,sort:0,chain:0,write:0});reads=0;const t=performance.now();mem.rewriteMemoryIndex(x);const ms=performance.now()-t;sample('index-breakdown',ms,{reads,...s});}
+          M2_SCRIPT
+          cat > "$RUNNER_TEMP/m2-evidence/ui.mjs" <<'M2_SCRIPT'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { join, resolve, basename } from 'node:path';
+          import { spawn, spawnSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { createRequire } from 'node:module';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const r=process.cwd(), root=join(process.env.RUNNER_TEMP,'m2-data'), dir=join(root,'memory'), ev=join(process.env.RUNNER_TEMP,'m2-evidence');
+          const wsmod=await import(resolve('packages/core/dist/workspace.js'));
+          const mem=await import(resolve('packages/core/dist/memory.js'));
+          const cli=resolve('packages/cli/dist/main.js'), cliRequire=createRequire(resolve('packages/cli/package.json'));
+          const fresh=()=>new wsmod.Workspace(root);
+          const run=(args,options={})=>{const p=spawnSync(process.execPath,[cli,...args,'--dir',root],{encoding:'utf8',maxBuffer:40e6,...options});if(p.status!==0)throw Error(JSON.stringify([args,p.status,p.error?.message,p.stderr?.slice(-1800)]));return p.stdout};
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const types=['fact','preference','person','context','decision'];
+          const id=i=>String(i).padStart(4,'0'), file=i=>types[i%5]+'_'+id(i)+'.md';
+          const sample=(op,ms,more={})=>console.log('M2 '+JSON.stringify({op,ms,...more}));
+          const field=(name,b)=>{assert.ok(b,name);console.log('AUDIT '+name+' PASS')};
+          
+          const server=spawn(process.execPath,[cli,'ui','--dir',root,'--port','0','--no-open'],{stdio:['ignore','pipe','pipe']});server.stderr.on('data',()=>{});
+          const chrome=spawn('google-chrome',['--headless','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+join(process.env.HOME,'m2-chrome'),'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost','--window-size=1280,900','about:blank'],{stdio:['ignore','ignore','pipe']});
+          const match=(stream,re,child)=>new Promise((ok,bad)=>{let buf='';const timeout=setTimeout(()=>bad(Error('startup deadline: '+buf.slice(-500))),90000);timeout.unref();stream.on('data',b=>{buf+=b;const m=buf.match(re);if(m){clearTimeout(timeout);ok(m[1]);}});child.on('exit',code=>{clearTimeout(timeout);bad(Error('startup exit '+code+' '+buf.slice(-500)))});child.on('error',bad)});
+          try{
+          const [url,wsurl]=await Promise.all([match(server.stdout,/(http:\/\/127\.0\.0\.1:\d+)/,server),match(chrome.stderr,/DevTools listening on (ws:\/\/[^\s]+)/,chrome)]);
+          const port=new URL(wsurl).port, tab=(await(await fetch('http://127.0.0.1:'+port+'/json/list')).json()).find(x=>x.type==='page');const socket=new WebSocket(tab.webSocketDebuggerUrl);
+          await new Promise((ok,bad)=>{socket.onopen=ok;socket.onerror=bad});let seq=0;const pending=new Map();socket.onmessage=e=>{const m=JSON.parse(e.data);if(pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id)}};
+          const send=(method,params={})=>new Promise((ok,bad)=>{const id=++seq;pending.set(id,m=>m.error?bad(Error(JSON.stringify(m.error))):ok(m.result));socket.send(JSON.stringify({id,method,params}))});
+          const evalPage=async expression=>{const obj=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(obj.exceptionDetails)throw Error(JSON.stringify(obj.exceptionDetails));return obj.result.value};
+          await send('Page.navigate',{url});
+          const profile='button[aria-label="个人档案"],button[aria-label="Profile"]',settings='button[aria-label="设置"],button[aria-label="Settings"]';
+          for(let j=0;j<300 && !await evalPage('!!document.querySelector('+JSON.stringify(profile)+')');j++)await delay(200);
+          const measure=async function(profile,settings){
+           const pause=()=>new Promise(r=>requestAnimationFrame(r));
+           const until=async cb=>{const t=performance.now();while(!cb()){if(performance.now()-t>45000)throw Error('view deadline '+document.body.innerText.slice(0,300));await pause();}};
+           const shown=()=>document.evaluate("//p[contains(text(),'Synthetic note 0000')]",document,null,XPathResult.FIRST_ORDERED_NODE_TYPE,null).singleNodeValue;
+           document.querySelector(settings).click();await until(()=>!shown());await pause();await pause();
+           const t=performance.now();document.querySelector(profile).click();await until(shown);await pause();await pause();return performance.now()-t;
+          };
+          for(let i=0;i<10;i++){const ms=await evalPage('('+measure.toString()+')('+JSON.stringify(profile)+','+JSON.stringify(settings)+')');sample('workbench-profile-paint',ms)}socket.close();
+          } finally {chrome.kill();server.kill();}
+          M2_SCRIPT
+          cat > "$RUNNER_TEMP/m2-evidence/counter.cjs" <<'M2_SCRIPT'
+          const fs=require('node:fs'), old=fs.readFileSync, orig=process.stdout.write;
+          let reads=0;
+          fs.readFileSync=function(p,...a){if(typeof p==='string'&&p.startsWith(process.env.M2_DIR+'/'))reads++;return old.call(this,p,...a)};
+          require('node:module').syncBuiltinESMExports();
+          const save=()=>fs.writeFileSync(process.env.M2_COUNTER,JSON.stringify({reads}));
+          process.stdout.write=function(...a){save();return orig.apply(this,a)};process.once('exit',save);
+          M2_SCRIPT
+          HOME="$RUNNER_TEMP/m2-home" node "$RUNNER_TEMP/m2-evidence/setup.mjs" | tee "$RUNNER_TEMP/m2-evidence/setup.log"
+      - name: CLI measurement
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: bash
+        run: |
+          HOME="$RUNNER_TEMP/m2-home" node $RUNNER_TEMP/m2-evidence/bench.mjs cli | tee "$RUNNER_TEMP/m2-evidence/CLI.log"
+      - name: core measurement
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: bash
+        run: |
+          HOME="$RUNNER_TEMP/m2-home" node $RUNNER_TEMP/m2-evidence/bench.mjs core | tee "$RUNNER_TEMP/m2-evidence/core.log"
+      - name: MCP measurement
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: bash
+        run: |
+          HOME="$RUNNER_TEMP/m2-home" node $RUNNER_TEMP/m2-evidence/bench.mjs mcp | tee "$RUNNER_TEMP/m2-evidence/MCP.log"
+      - name: browser measurement
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: bash
+        run: |
+          HOME="$RUNNER_TEMP/m2-home" node $RUNNER_TEMP/m2-evidence/ui.mjs | tee "$RUNNER_TEMP/m2-evidence/browser.log"
+      - name: segments measurement
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: bash
+        run: |
+          HOME="$RUNNER_TEMP/m2-home" node $RUNNER_TEMP/m2-evidence/phases.mjs | tee "$RUNNER_TEMP/m2-evidence/segments.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m2-evidence
+          path: |
+            ${{ runner.temp }}/m2-evidence/*.log
+            ${{ runner.temp }}/m2-evidence/MEMORY.md
+          if-no-files-found: ignore
