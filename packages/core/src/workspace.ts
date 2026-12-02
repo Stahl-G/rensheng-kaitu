@@ -211,8 +211,17 @@ export class Workspace {
     return false;
   }
 
+  /** 扫描可跳过占位名和冲突副本。只列文件而不读正文时，可在此检查下载状态。 */
+  shouldSkipSyncFile(rel: string, { checkDownload = false, placeholders = true } = {}): boolean {
+    return (
+      this.conflictCopy(rel) ||
+      (placeholders && !!placeholderName(rel)) ||
+      (checkDownload && this.isUnavailable(rel))
+    );
+  }
+
   scanText(rel: string): string | undefined {
-    if (this.conflictCopy(rel) || placeholderName(rel)) return;
+    if (this.shouldSkipSyncFile(rel)) return;
     try {
       return this.readText(rel);
     } catch (error) {
@@ -246,7 +255,7 @@ export class Workspace {
       | ((text: string) => T)
       | { read: (text: string, read: <V>(kind: string, parse: (text: string) => V) => V) => T },
   ): T | undefined {
-    if (this.conflictCopy(rel) || placeholderName(rel)) return;
+    if (this.shouldSkipSyncFile(rel)) return;
     const stamp = this.stableStamp(rel);
     const previous = this.parsed.get(rel);
     const hit = stamp && previous?.stamp === stamp ? previous : undefined;

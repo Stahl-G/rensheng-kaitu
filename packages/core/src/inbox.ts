@@ -31,7 +31,6 @@ import { writePhoneReceipts } from "./phone-receipts.js";
 import { type ExperienceInput, addExperiences } from "./places.js";
 import { recordReference, recordRejectionHelp } from "./record-reference.js";
 import { addRecords, deleteRecord } from "./records.js";
-import { placeholderOriginal } from "./sync-files.js";
 import { isoInZone, localDate, localTimeToInstant } from "./time.js";
 import type { Workspace } from "./workspace.js";
 
@@ -494,7 +493,7 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
         // 隐藏文件（.DS_Store、占位用的 .gitkeep）不是交来的资料。
         if (!entry.isFile() || entry.name.endsWith(".tmp") || entry.name.startsWith(".")) continue;
         const file = `${dir}/${entry.name}`;
-        if (ws.conflictCopy(file) || placeholderOriginal(file)) continue;
+        if (ws.shouldSkipSyncFile(file)) continue;
         if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) {
           result.pending.push(file);
           continue;

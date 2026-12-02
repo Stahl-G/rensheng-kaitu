@@ -186,7 +186,7 @@ export function countInboxNotes(ws: Workspace, directory = "inbox/notes") {
     for (const entry of readdirSync(ws.resolve(dir), { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
       const path = `${dir}/${entry.name}`;
-      if (!ws.conflictCopy(path) && !ws.isUnavailable(path)) count++;
+      if (!ws.shouldSkipSyncFile(path, { checkDownload: true })) count++;
     }
   }
   return count;

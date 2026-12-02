@@ -195,7 +195,12 @@ export function atlasSource(ws: Workspace, now = new Date()): AtlasSource {
         gaps.push(dir);
         return [];
       }
-      if (names.some((name) => ws.isUnavailable(`${dir}/${name}`) || ws.conflictCopy(`${dir}/${name}`))) {
+      if (
+        names.some((name) => {
+          const file = `${dir}/${name}`;
+          return ws.isUnavailable(file) || ws.shouldSkipSyncFile(file);
+        })
+      ) {
         gaps.push(dir);
         return [];
       }
