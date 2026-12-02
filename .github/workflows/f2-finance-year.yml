@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: pnpm install --frozen-lockfile --filter @kaitu/core... --filter rensheng-kaitu
+      - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @kaitu/core... build
       - name: Run synthetic year in an isolated home
         shell: bash
