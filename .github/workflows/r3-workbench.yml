@@ -193,7 +193,6 @@ jobs:
           globalThis.ta=async(k,f)=>{let t=performance.now();try{return await f()}finally{add(k,t)}};
           globalThis.ts=(k,f)=>{let t=performance.now();try{return f()}finally{add(k,t)}};
           process.on('exit',()=>console.error('R3_TIME '+JSON.stringify(m)));""")
-          for side in ['src','after']:instrument(root/side)
           def fixture():
            now="2024-01-01T00:00:00Z"
            head=git(seed,"rev-parse","HEAD").decode().strip()
@@ -236,6 +235,7 @@ jobs:
           v1oid,v1hash=fixture()
           assert v1hash=='a532dfe18d25ce8a020f770a897a78b33cee1abca584131dac54587cdb19c98a'
           sides=['src','after']
+          for side in sides:instrument(root/side)
           def cli(repo,ws,home,ref,path):
            env={**os.environ,'HOME':str(home),'XDG_CONFIG_HOME':str(home/'config'),'KAITU_LOCAL_STATE_DIR':str(home/'state'),'TZ':'UTC'}
            t=perf_counter()
