@@ -8,7 +8,7 @@ import { addMemory } from "./memory.js";
 import { listModules } from "./modules.js";
 import { createProject, setProject, syncProject } from "./projects.js";
 import { addRecords } from "./records.js";
-import { isoInZone, localDate, localTimeToInstant } from "./time.js";
+import { isoInZone, localDate, localTimeToInstant, shiftDate } from "./time.js";
 import { discardUpload, importUpload, stageUpload } from "./ui-imports.js";
 import { validateWorkspace } from "./validate.js";
 import type { Workspace } from "./workspace.js";
@@ -20,8 +20,7 @@ export async function populateSample(ws: Workspace, now = new Date()): Promise<v
 async function writeSample(ws: Workspace, now: Date): Promise<void> {
   const zone = ws.timeZone();
   const today = localDate(now, zone);
-  const day = (offset: number) =>
-    new Date(Date.parse(`${today}T12:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
+  const day = (offset: number) => shiftDate(today, offset);
   const time = (date: string, hour: string) =>
     isoInZone(localTimeToInstant(`${date}T${hour}:00`, zone), zone);
   const apple = readFileSync(join(assetsRoot(), "examples/apple-health/export.xml"), "utf8");

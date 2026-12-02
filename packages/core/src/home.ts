@@ -5,7 +5,7 @@ import { readProjectsPage } from "./project-page.js";
 
 import type { ResultRow } from "./results.js";
 import type { Task } from "./tasks.js";
-import { localDate } from "./time.js";
+import { localDate, shiftDate } from "./time.js";
 import { type NextItem, type WorkbenchData, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -102,9 +102,6 @@ function day(value: string | null | undefined, timeZone: string, today: string):
   // Date-only project log headings are already workspace-local dates.
   const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : localDate(new Date(stamp), timeZone);
   return date <= today ? date : null;
-}
-function dateThreshold(today: string, days: number): string {
-  return new Date(Date.parse(`${today}T12:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
 }
 
 /**
@@ -224,7 +221,7 @@ export function readHome(input: HomeSources): HomeData {
       a.title.localeCompare(b.title) ||
       a.id.localeCompare(b.id),
   );
-  const threshold = dateThreshold(overview.today, 13);
+  const threshold = shiftDate(overview.today, -13);
   const traces: HomeTrace[] = [];
   for (const project of projects) {
     if ((project.stage !== "active" && project.stage !== "idea") || !project.metricFiles.length) continue;
@@ -281,7 +278,7 @@ export function readHome(input: HomeSources): HomeData {
         at: row.completed_at,
         date: localDate(new Date(row.completed_at), overview.timeZone),
       }))
-      .filter((row) => row.date >= dateThreshold(overview.today, 6) && row.date <= overview.today),
+      .filter((row) => row.date >= shiftDate(overview.today, -6) && row.date <= overview.today),
     resultActivityDays: overview.resultActivityDays,
     steps: [
       ...statuses.flatMap((status) =>

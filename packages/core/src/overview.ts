@@ -13,7 +13,7 @@ import { schemas } from "./schema.js";
 import { readStatus } from "./status.js";
 import { syncMode } from "./sync-location.js";
 import { deadlinePassed } from "./tasks.js";
-import { localDate, timeZoneNotice } from "./time.js";
+import { localDate, shiftDate, timeZoneNotice } from "./time.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
@@ -184,10 +184,6 @@ function userPageSection(body: string): string | undefined {
   return section?.split(/^## /m)[0]?.trim();
 }
 
-function previousDay(date: string): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-}
-
 function judgeUserPage(
   ws: Workspace,
   now: Date,
@@ -198,7 +194,7 @@ function judgeUserPage(
 ): UserPage {
   const problems = checkUserPage(ws, body, text);
   if (problems.length) return { state: "invalid", organizer, date, problems };
-  const fresh = date >= previousDay(localDate(now, ws.timeZone()));
+  const fresh = date >= shiftDate(localDate(now, ws.timeZone()), -1);
   return { state: fresh ? "ok" : "stale", organizer, date, problems };
 }
 

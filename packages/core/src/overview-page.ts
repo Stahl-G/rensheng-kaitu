@@ -13,7 +13,7 @@ import type { StoredRecord } from "./records.js";
 import { collectResults, resultActivityDays } from "./results.js";
 import { dailyRecordTotals, summarizeStatus, workoutSessions } from "./status.js";
 import { syncMode } from "./sync-location.js";
-import { localDate, localMonth, parseTs } from "./time.js";
+import { localDate, localMonth, parseTs, shiftDate } from "./time.js";
 import { type WorkbenchData, readWorkbench } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
@@ -124,9 +124,7 @@ export async function readOverviewPage(
       target: type === "sleep" ? (sleepTarget ? [sleepTarget] : null) : (proteinTarget ?? null),
     };
   };
-  const dates = Array.from({ length: 7 }, (_, i) =>
-    new Date(Date.parse(`${status.recent7.from}T12:00:00Z`) + i * 86400000).toISOString().slice(0, 10),
-  );
+  const dates = Array.from({ length: 7 }, (_, i) => shiftDate(status.recent7.from, i));
   const dailyValues = (records: StoredRecord[], field: string, dateField = "ts", divisor = 1) => {
     const totals = dailyRecordTotals(records, data.timeZone, field, dateField, divisor);
     return dates.map((date) => ({ date, value: totals.get(date) ?? null }));
