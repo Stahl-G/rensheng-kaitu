@@ -388,6 +388,18 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       scheduleSave(messages.length ? versionDelay : snapshotDelay);
     }
   }
+  async function finishAskWrites(target?: string, movingStorage = false) {
+    await options.ask?.prepareRelocation(target);
+    try {
+      // The SDK can append a record until prepareRelocation has stopped it. moveStorage
+      // takes its own full source checkpoint after watching stops.
+      if (movingStorage) await versionQueue;
+      else await saveExternal();
+    } catch (error) {
+      options.ask?.relocate(ws.root);
+      throw error;
+    }
+  }
   async function saveExternalNow(changedOnly = false) {
     const own = [...new Set(messages)];
     messages = [];
@@ -744,13 +756,12 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
                     withoutSnapshotTimer(async () => {
                       workspaceGeneration++;
                       await calendarQueue;
-                      // moveStorage takes a full source checkpoint after the watchers stop. Wait for
-                      // an existing writer here, rather than do another scan of the same tree.
-                      if (method === "moveStorage") await versionQueue;
-                      else await saveExternal();
                       const opening = method === "workspaceBackup" && args[0] === "activate";
                       const target = opening ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
-                      await options.ask?.prepareRelocation(typeof target === "string" ? target : undefined);
+                      await finishAskWrites(
+                        typeof target === "string" ? target : undefined,
+                        method === "moveStorage",
+                      );
                       await phones.stop();
                       try {
                         await pauseWatching();
@@ -937,8 +948,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             return withoutSnapshotTimer(async () => {
               workspaceGeneration++;
               await calendarQueue;
-              await saveExternal();
-              await options.ask?.prepareRelocation();
+              await finishAskWrites();
               await phones.stop();
               const oldRoot = ws.root;
               try {
@@ -1002,8 +1012,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             return withoutSnapshotTimer(async () => {
               workspaceGeneration++;
               await calendarQueue;
-              await saveExternal();
-              await options.ask?.prepareRelocation();
+              await finishAskWrites();
               await phones.stop();
               try {
                 await pauseWatching();

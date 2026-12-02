@@ -29,7 +29,9 @@ export function sdkRuntimePatch({
   connection = "local-ask",
   textOnly = false,
   capabilities = false,
+  hostSavesRecordVersions = false,
 }) {
+  const toolConfig = { workspace, connection, hostSavesRecordVersions };
   // 不挂产品埋点，也不让 RC1 新增的宿主任务、展示和提问能力扩大问问的工具范围。
   const siwc = { insert: [{ id: "chatgpt-siwc", name: join(dirname(hostPlugin), "chatgpt-siwc.mjs") }] };
   const privacy = [
@@ -89,7 +91,7 @@ export function sdkRuntimePatch({
       {
         insert: [
           { id: "kaitu-sdk-rpc", name: join(dirname(hostPlugin), "sdk-rpc.mjs") },
-          { id: "kaitu-tools", name: plugin, config: { workspace, connection } },
+          { id: "kaitu-tools", name: plugin, config: toolConfig },
         ],
       },
     ];
@@ -144,7 +146,7 @@ export function sdkRuntimePatch({
       insert: [
         { id: "kaitu-sdk-host", name: hostPlugin },
         { id: "kaitu-sdk-rpc", name: join(dirname(hostPlugin), "sdk-rpc.mjs") },
-        { id: "kaitu-tools", name: plugin, config: { workspace, connection } },
+        { id: "kaitu-tools", name: plugin, config: toolConfig },
       ],
     },
   ];
@@ -158,6 +160,7 @@ export function createSdkRuntime({
   plugin,
   hostPlugin,
   helper,
+  hostSavesRecordVersions = false,
   modules = join(archive, "dsh/node_modules"),
   entry = join(modules, "@deepseek-ai/dsh-desktop-host/lib/cli.js"),
 }) {
@@ -564,7 +567,16 @@ export function createSdkRuntime({
         profile,
         JSON.stringify([
           ...(capabilities ? [] : providerPatch(settings)),
-          ...sdkRuntimePatch({ workspace, plugin, hostPlugin, mode, connection, textOnly, capabilities }),
+          ...sdkRuntimePatch({
+            workspace,
+            plugin,
+            hostPlugin,
+            mode,
+            connection,
+            textOnly,
+            capabilities,
+            hostSavesRecordVersions,
+          }),
         ]),
         {
           mode: 0o600,
