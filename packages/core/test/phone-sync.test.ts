@@ -48,27 +48,20 @@ const phoneFile = (suffix: string) => `inbox/agents/ios-3fa9c1d2-${ulid()}.${suf
 
 it("background phone computation publishes through the owner queue and discards a moved root", async () => {
   const started = performance.now();
-  const rows: [number, string, number?][] = [];
-  const mark = (stage: string, generation?: number) => {
-    rows.push([Math.round((performance.now() - started) * 10) / 10, stage, generation]);
-  };
   let phase = "initialize";
   const errors: unknown[] = [];
   onTestFailed(() => {
     console.error("phone-background-stage", {
       phase,
-      rows,
       elapsedMs: performance.now() - started,
       errors: errors.map(String),
     });
   });
   const ws = await clonedWorkspace();
-  mark("clone-ready");
   const otherRoot = join(tmp(), "kaitu");
   // Reuse the maintained clone while keeping both roots independently writable.
   cpSync(ws.root, otherRoot, { recursive: true });
   const other = new Workspace(otherRoot, { maintain: false });
-  mark("other-ready");
   const root = ws.root;
   addRecord(ws, "task", { title: "Old root" });
   addRecord(other, "task", { title: "New root" });
@@ -82,24 +75,19 @@ it("background phone computation publishes through the owner queue and discards 
   // Observe real writes: final file contents alone cannot rule out an old
   // snapshot briefly appearing in the new folder before it is overwritten.
   const writes = vi.spyOn(ws, "writeJson");
-  mark("start");
   const stop = startPhoneSnapshots(
     ws,
     (error) => errors.push(error),
     async (operation) => {
-      mark("owner-queued");
       queued = true;
       await gate;
       return operation();
     },
-    undefined,
-    mark,
   );
   try {
     phase = "waiting-owner-queue";
     await expect.poll(() => queued, { timeout: 15000 }).toBe(true);
     expect(ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined).toBe(original);
-    mark("move");
     ws.root = other.root;
     release();
     phase = "waiting-new-root";
@@ -114,7 +102,6 @@ it("background phone computation publishes through the owner queue and discards 
         { timeout: 15000 },
       )
       .toEqual(["New root"]);
-    mark("visible");
     expect(errors).toEqual([]);
     phase = "closing";
     await stop();
@@ -128,7 +115,6 @@ it("background phone computation publishes through the owner queue and discards 
     ]);
     ws.root = root;
     expect(ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined).toBe(original);
-    mark("stopped");
     phase = "finished";
   } finally {
     release();
@@ -137,8 +123,6 @@ it("background phone computation publishes through the owner queue and discards 
     writes.mockRestore();
     rmSync(root, { recursive: true, force: true });
     rmSync(other.root, { recursive: true, force: true });
-    mark("cleanup");
-    console.info("BATCH7APHONE", JSON.stringify({ phase, rows }));
   }
 });
 

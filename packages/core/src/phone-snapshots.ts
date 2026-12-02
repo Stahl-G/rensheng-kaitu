@@ -249,7 +249,6 @@ export function startPhoneSnapshots(
   report: (error: unknown) => void = () => {},
   write: WorkspaceWrite = (operation) => operation(),
   startupChecks?: ProjectionChecks,
-  trace?: (stage: string, generation: number) => void,
 ) {
   let timer: NodeJS.Timeout | undefined;
   let running = false;
@@ -330,11 +329,9 @@ export function startPhoneSnapshots(
     fileChanged = false;
     const obsolete = (prepared: PreparedPhoneSnapshots | undefined) =>
       ws.root !== root || request !== generation || (fileChanged && !prepared?.before);
-    trace?.("worker-start", request);
     try {
       const now = new Date();
       const prepared = await prepare(root, now);
-      trace?.("worker-result", generation);
       if (closed) return;
       if (obsolete(prepared)) {
         again = true;
@@ -342,7 +339,6 @@ export function startPhoneSnapshots(
       }
       if (prepared)
         await write(async () => {
-          trace?.("owner-running", generation);
           if (closed) return;
           if (
             obsolete(prepared) ||
@@ -357,7 +353,6 @@ export function startPhoneSnapshots(
             clearTimeout(timer);
             again = false;
           }
-          trace?.("published", generation);
         });
     } catch (error) {
       if (!closed) report(error);
@@ -395,11 +390,8 @@ export function startPhoneSnapshots(
       try {
         const watcher = watch(root, { recursive: true }, (event, file) => {
           const path = String(file ?? "").replaceAll("\\", "/");
-          const change = root === ws.root ? path : `.kaitu/${path}`;
-          if (!path || !ignoredWorkspaceChange(change)) {
-            trace?.(`event:${event}:${change}`, generation);
+          if (!path || !ignoredWorkspaceChange(root === ws.root ? path : `.kaitu/${path}`))
             schedule(event === "change" && !!path);
-          }
         });
         watcher.unref();
         watcher.on("error", () => {

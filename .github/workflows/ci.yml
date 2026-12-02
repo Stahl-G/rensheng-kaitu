@@ -15,22 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
-        sample: [1]
-        include:
-          - os: windows-latest
-            sample: 2
-          - os: windows-latest
-            sample: 3
-          - os: windows-latest
-            sample: 4
-          - os: windows-latest
-            sample: 5
-          - os: windows-latest
-            sample: 6
-          - os: windows-latest
-            sample: 7
-          - os: windows-latest
-            sample: 8
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
