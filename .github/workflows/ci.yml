@@ -32,7 +32,7 @@ jobs:
       - id: tests
         env:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/kaitu-node-compile-cache
-        run: pnpm test --maxWorkers=3
+        run: pnpm test ${{ runner.os == 'Windows' && '--maxWorkers=3' || '' }}
       - name: Diagnose Windows filesystem timeouts
         if: failure() && runner.os == 'Windows' && steps.tests.outcome == 'failure'
         shell: pwsh
