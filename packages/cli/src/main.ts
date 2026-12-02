@@ -112,6 +112,7 @@ const HELP = `开图 kaitu
   kaitu inbox notes | done <路径>                    列出待整理笔记 / 整理后归档
   kaitu inbox process                               处理 Agent 与健康数据收件箱
   kaitu phone run [--as <名字>]                     处理手机收件箱并重写手机快照
+  kaitu notion preview <项目> | publish <项目> <预览码> | pull   用 Notion 页面接力
   kaitu feishu import --folder <文件夹 token> [--cli <lark-cli 路径>]  把飞书文件夹里的云文档存成原文
   kaitu ui [--port 4870] [--no-open] [--channels]   打开工作台，可同时启动手机通道
   kaitu dsh [--install] [--no-automation]         把开图装进 DeepSeek Harness 桌面应用（不加则打印网页版启动命令；开图 App 已在用同一工作区时加 --no-automation）
@@ -492,6 +493,14 @@ async function run(argv: string[]): Promise<number> {
         name === undefined ? { kind: "computer" } : { kind: "agent", name, spec: 1 },
       );
       out(values, result, JSON.stringify(result, null, 2));
+      return 0;
+    }
+    case "notion": {
+      const { notionRelay } = await import("./notion-relay.js");
+      const [action, ...params] = args;
+      console.log(
+        JSON.stringify(await notionRelay([action ?? "", values.dir || defaultRoot(), ...params]), null, 2),
+      );
       return 0;
     }
     case "feishu": {
