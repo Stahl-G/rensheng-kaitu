@@ -197,7 +197,7 @@ jobs:
           prior=manifest()
           (out/'initial.json').write_text(json.dumps(prior))
           for i in range(11):
-           for key,args in [('workout',['record','add','workout','--json','{"exercise":"C2","modality":"cardio","duration_min":25}']),('meal',['record','list','meal','--from','2026-11-25']),('add',['task','add','--title','C2 synthetic']),('done',['task','done']),('memory',['memory','add','--type','user','--name','C2 '+str(i),'--text','synthetic']),('chats',['chats','search','synthetic']),('status',['status'])]:
+           for key,args in [('workout',['record','add','workout','--json','{"exercise":"C2","modality":"cardio","duration_min":25}']),('meal',['record','list','meal','--from','2026-11-25']),('add',['task','add','--title','C2 synthetic','--by','user']),('done',['task','done']),('memory',['memory','add','--type','fact','--name','C2 '+str(i),'--text','synthetic']),('chats',['chats','search','synthetic']),('status',['status'])]:
             if key=='done': args.append(task)
             start=time.perf_counter()
             r=subprocess.run(['node',main,*args,'--json-out','--dir',str(w)],env=env,capture_output=True,text=True)
@@ -221,6 +221,10 @@ jobs:
           for k in {r['cmd'] for r in rows}:
            group=[r['timing']['total'] for r in rows if r['cmd']==k]
            print('SUMMARY',k,group[0],statistics.median(group[1:]),max(group[1:]))
+           rs=[r for r in rows if r['cmd']==k]
+           print('STAGES',k,json.dumps({a:[round(rs[0]['timing'].get(a,0),2),round(statistics.median([r['timing'].get(a,0) for r in rs[1:]]),2),round(max(r['timing'].get(a,0) for r in rs[1:]),2)] for a in set().union(*(r['timing'] for r in rs))}))
+           print('WRITES',k,json.dumps([r['changed'] for r in rs]) if k in ('meal','chats','status') else 'write command')
+          print('OVERVIEW',prior['OVERVIEW.md'][0])
           PY
       - uses: actions/upload-artifact@v4
         if: always()
