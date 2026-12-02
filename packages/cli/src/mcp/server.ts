@@ -66,7 +66,7 @@ import {
 } from "@kaitu/core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { exceptionCode, mcpErrorText, mcpGithubStatus, mcpProjects, mcpSyncResult } from "./errors.js";
+import { mcpErrorMessage, mcpErrorText, mcpGithubStatus, mcpProjects, mcpSyncResult } from "./errors.js";
 
 export type ToolSet = "remote" | "all";
 type Operation = () => Promise<unknown>;
@@ -108,7 +108,7 @@ export function createMcpServer(
       return result(await operation());
     } catch (error) {
       return {
-        content: [{ type: "text" as const, text: mcpErrorText(exceptionCode(error)) }],
+        content: [{ type: "text" as const, text: mcpErrorMessage(error) }],
         isError: true,
       };
     }
