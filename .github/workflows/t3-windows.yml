@@ -1,0 +1,53 @@
+name: T3 Windows paired samples
+on:
+  push:
+    branches: ['codex/1202b24-t3-windows-waits-measure']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - shell: pwsh
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/kaitu-node-compile-cache
+        run: |
+          $files = @('packages/dsh-plugin/test/sdk-tools.test.ts','packages/cli/test/ui-watching.test.ts','packages/desktop/test/first-use-privacy.test.ts')
+          $pattern = 'hosted records survive|监听不可用时持续编辑|desktop first-use model gets'
+          $samples = @()
+          for ($i = 1; $i -le 50; $i++) {
+            foreach ($variant in @('before','after')) {
+              $rev = if ($variant -eq 'before') { '58f30eab2542a934e6482c12668e6918f30a7db0' } else { 'e9c8492f06b01f9b91c8839f056949614082093a' }
+              git restore --source=$rev -- $files
+              if ($LASTEXITCODE) { throw 'checkout failed' }
+              $json = Join-Path $env:RUNNER_TEMP "$variant-$i.json"
+              pnpm exec vitest run @files -t $pattern --maxWorkers=3 --reporter=default --reporter=json "--outputFile.json=$json" --silent=false
+              $code = $LASTEXITCODE
+              $data = Get-Content $json -Raw -Encoding utf8 | ConvertFrom-Json
+              $cases = @($data.testResults.assertionResults | Where-Object { $_.status -in 'passed','failed' })
+              if ($cases.Count -ne 3 -or ($code -ne 0 -and !($cases | Where-Object status -eq failed))) { throw 'incomplete sample' }
+              foreach ($test in $cases) {
+                $row = [pscustomobject]@{ round=$i; variant=$variant; name=$test.title; status=$test.status; ms=$test.duration }
+                $samples += $row
+                $row | ConvertTo-Json -Compress | Write-Host
+                if ($test.status -eq 'failed') { $test.failureMessages | Write-Host }
+              }
+            }
+          }
+          foreach ($g in ($samples | Group-Object variant,name)) {
+            $ms = @($g.Group.ms | Sort-Object)
+            $fails = @($g.Group | Where-Object status -eq failed).Count
+            "$($g.Name) n=$($ms.Count) failures=$fails median=$(($ms[24]+$ms[25])/2) p95=$($ms[47])" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+          if ($samples | Where-Object { $_.variant -eq 'after' -and $_.status -eq 'failed' }) { exit 1 }
+          exit 0
