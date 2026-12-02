@@ -10,6 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 85a89c409adab181f9146b99520fc472e55b9180
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -230,12 +231,14 @@ jobs:
           const from=src.indexOf('  await build({\n    entryPoints: [join(root, "packages/cli/dist/main.js")]');
           if(from<0)throw Error('Missing production CLI bundling step');
           const snippet=src.slice(from,src.indexOf('  });',from)+5);
-          const {build}=createRequire(resolve('packages/dsh-plugin/package.json'))('esbuild');
+          const {build:esbuild}=createRequire(resolve('packages/dsh-plugin/package.json'))('esbuild');
           for(const side of ['before','after']){
+           const build=async opts=>{await esbuild(opts); console.log('BUNDLE_BYTES',side,readFileSync(opts.outfile).byteLength); if(side==='after'){const {outfile,...rest}=opts;await esbuild({...rest,splitting:true,outdir:resolve('packages/cli/dist'),entryNames:'c3-split-after',chunkNames:'c3-part-[hash]',outExtension:{'.js':'.mjs'}})}};
            const root=process.cwd(); const payload=join(root,'packages/cli'); const code=snippet.replace('packages/cli/dist/main.js','packages/cli/dist/c3-'+side+'.js').replace('dist/cli.mjs','dist/c3-bundle-'+side+'.mjs');
            await (new Function('root','payload','join','build',banner+'return(async()=>{'+code+'})()'))(root,payload,join,build);
           }
           JS
+          cp -R packages/core/dist/validators packages/cli/dist/validators
           node "$d/bundle.mjs"
           sed -n '/^rows={}/,$p' "$d/paired.py" > "$d/sample-bundle.tmp"
           python - "$d" <<'PY'
@@ -244,6 +247,9 @@ jobs:
           PY
           echo 'globalThis.c3mark=()=>{}' > "$d/noop.mjs"
           NODE_OPTIONS="--import=$d/noop.mjs" python "$d/bundle.py"
+          cp "$d/bundle.py" "$d/split.py"
+          sed -i "s@cli/f'c3-bundle-{side}.mjs'@cli/('c3-split-after.mjs' if side=='after' else 'c3-bundle-before.mjs')@g;s@bundle-\x27+side@split-\x27+side@g;s@\x27BUNDLE\x27@\x27SPLIT\x27@g" "$d/split.py"
+          NODE_OPTIONS="--import=$d/noop.mjs" python "$d/split.py"
           for side in before after; do
             NODE_OPTIONS="--import=$d/time.mjs" NODE_DEBUG=esm KAITU_DIR="$d/$side" node "packages/cli/dist/c3-$side.js" record list workout --from 2026-12-02 >/dev/null 2>"$d/modules-$side"
           done
