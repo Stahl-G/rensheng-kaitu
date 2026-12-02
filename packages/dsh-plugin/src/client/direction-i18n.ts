@@ -13,6 +13,8 @@ const messages: Record<string, string> = {
   "AI 的回答读不出来，请再试一次": "Couldn’t read the AI response. Try again.",
   找不到方向或尝试记录: "Direction or experiment not found.",
   "记录已经更新，请重新读取后修改": "The record changed. Reload it before editing.",
+  "记录已更改或正在保存。请读取最新版，核对后再修改。":
+    "The record changed or is being saved. Reload the latest version and review it before editing.",
   关联资料必须是列表: "Provide linked sources as a list.",
   关联资料不完整: "The linked source is incomplete.",
   找不到关联决策: "Linked decision not found.",
