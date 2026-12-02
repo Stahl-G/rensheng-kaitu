@@ -753,7 +753,7 @@ export function InboxPage({
                 </p>
                 <blockquote className={inboxStyles.original}>{selectedEntry.text}</blockquote>
                 <MediaPreview
-                  key={selectedEntry.file}
+                  key={`media:${selectedEntry.file}`}
                   content={selectedEntry.text}
                   attachment={selectedEntry.attachment}
                   load={loadMediaImage}
