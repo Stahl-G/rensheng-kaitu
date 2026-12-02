@@ -21,12 +21,13 @@ describe("对话检索", () => {
     ];
     ws.writeText(file, `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`);
 
-    for (const q of ["力量", "力量训练计划", "STRENGTH"]) {
+    for (const q of ["力量", "力量训练计划", "力量 计划", "STRENGTH"]) {
       expect(
         searchChats(ws, q).map((r) => r.file),
         q,
       ).toEqual([file]);
     }
+    expect(searchChats(ws, "力量 月面")).toEqual([]);
     // 超过默认 20 条结果上限即可覆盖多文件索引；耗时测量使用仓库外的大样本。
     for (let i = 0; i < 24; i++) {
       const other = `chats/2026/10/archive-${i}.jsonl`;

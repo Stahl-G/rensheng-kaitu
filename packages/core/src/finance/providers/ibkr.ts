@@ -2,7 +2,7 @@
 // Parsing only: pkg/provider/ibkr/ibkr.go. Copyright deb-sig contributors.
 import { SaxesParser } from "saxes";
 import { parseTs } from "../../time.js";
-import { abs, add, neg } from "../decimal.js";
+import { abs, add, decimal, neg } from "../decimal.js";
 import { directed, requiredMoney, transaction } from "./shared.js";
 
 export function parseIbkr(text: string) {
@@ -31,7 +31,7 @@ export function parseIbkr(text: string) {
       };
       if (tag.name === "CashTransaction") {
         const value = requiredMoney(a.amount ?? "");
-        if (Number(value) === 0) {
+        if (decimal(value).units === 0n) {
           ignored++;
           return;
         }
@@ -64,14 +64,19 @@ export function parseIbkr(text: string) {
         }
         candidates.push({
           line,
-          data: transaction({
-            ...common,
-            amount: value,
-            category: outgoing ? "buy" : "sale",
-            direction: a.buySell,
-            description: [common.description, `数量 ${a.quantity}`, `价格 ${a.tradePrice}`].join(" · "),
-            feesIncluded: !!a.netCash || !!a.ibCommission,
-          }),
+          data: {
+            ...transaction({
+              ...common,
+              amount: value,
+              category: outgoing ? "buy" : "sale",
+              direction: a.buySell,
+              description: [common.description, `数量 ${a.quantity}`, `价格 ${a.tradePrice}`].join(" · "),
+              feesIncluded: !!a.netCash || !!a.ibCommission,
+            }),
+            ...(!outgoing && a.openCloseIndicator === "C" && a.cost
+              ? { cost: abs(requiredMoney(a.cost)) }
+              : {}),
+          },
         });
       } else if (a.assetCategory === "CASH") {
         const currencies = a.symbol?.split(".") ?? [];

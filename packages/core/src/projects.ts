@@ -12,7 +12,7 @@ import { type ReadWarning, readIssue, readWarning } from "./errors.js";
 import { KaituError } from "./errors.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { deepFreeze } from "./frozen.js";
-import { type GithubOptions, projectGithub, syncGithub } from "./github.js";
+import { type GithubOptions, projectGithubForRepo, syncGithub } from "./github.js";
 import { batchSnapshot, snapshot } from "./history.js";
 import { findRecordType, recordFileFor } from "./modules.js";
 import { batchOverview } from "./overview.js";
@@ -128,30 +128,39 @@ export function readProject(ws: Workspace, slug: string) {
     log: ws.exists(`${dir}/log.md`) ? (ws.scanText(`${dir}/log.md`) ?? "") : "",
   };
 }
+function parseProjectFrontmatter(text: string) {
+  return deepFreeze(parseFrontmatter<ProjectStatus>(text));
+}
 function cachedProjectStatus(ws: Workspace, slug: string, partial: boolean) {
   const dir = projectDirectory(ws, slug);
-  return ws.scanParsed(`${dir}/STATUS.md`, partial ? "project-partial" : "project", (text) => {
-    try {
-      const raw = parseFrontmatter<ProjectStatus>(text);
-      if (!raw.data || typeof raw.data !== "object" || Array.isArray(raw.data))
-        throw new KaituError("项目状态格式不合法", "INVALID_DOCUMENT");
-      const parsed = { ...raw, data: projectStatus(raw.data, slug), error: undefined as string | undefined };
-      parsed.data.links ??= [];
-      checkStatus(parsed.data);
-      return deepFreeze(parsed);
-    } catch (error) {
-      if (
-        !partial ||
-        (!(error instanceof YAMLParseError) &&
-          !(error instanceof KaituError && error.code === "INVALID_DOCUMENT"))
-      )
-        throw error;
-      return deepFreeze({
-        data: { title: slug, kind: "personal", stage: "active", links: [], updated: null } as ProjectStatus,
-        body: text,
-        error: `${dir}/STATUS.md`,
-      });
-    }
+  return ws.scanParsed(`${dir}/STATUS.md`, partial ? "project-partial" : "project", {
+    read: (text, read) => {
+      try {
+        const raw = read("frontmatter", parseProjectFrontmatter);
+        if (!raw.data || typeof raw.data !== "object" || Array.isArray(raw.data))
+          throw new KaituError("项目状态格式不合法", "INVALID_DOCUMENT");
+        const parsed = {
+          ...raw,
+          data: projectStatus(raw.data, slug),
+          error: undefined as string | undefined,
+        };
+        parsed.data.links ??= [];
+        checkStatus(parsed.data);
+        return deepFreeze(parsed);
+      } catch (error) {
+        if (
+          !partial ||
+          (!(error instanceof YAMLParseError) &&
+            !(error instanceof KaituError && error.code === "INVALID_DOCUMENT"))
+        )
+          throw error;
+        return deepFreeze({
+          data: { title: slug, kind: "personal", stage: "active", links: [], updated: null } as ProjectStatus,
+          body: text,
+          error: `${dir}/STATUS.md`,
+        });
+      }
+    },
   });
 }
 /** 列表只读用：STATUS.md、log.md 没变时直接用上次解析的结果（已冻结）。要改项目请用 readProject。 */
@@ -175,8 +184,7 @@ function slugs(ws: Workspace, includeStatus?: (file: string) => boolean): string
         validSlug(entry.name) &&
         ws.exists(file) &&
         (!includeStatus || includeStatus(file)) &&
-        !ws.conflictCopy(file) &&
-        !ws.isUnavailable(file)
+        !ws.shouldSkipSyncFile(file, "download")
       ) {
         names.add(entry.name);
       }
@@ -194,13 +202,13 @@ export function listProjectStatuses(ws: Workspace, includeStatus: (file: string)
   });
 }
 export function projectStatusFiles(ws: Workspace) {
-  return slugs(ws).flatMap((slug) => {
-    const dir = projectDirectory(ws, slug);
+  return slugs(ws).map((slug) => {
+    const file = `${projectDirectory(ws, slug)}/STATUS.md`;
     try {
-      const { data } = parseFrontmatter<Partial<ProjectStatus>>(ws.readText(`${dir}/STATUS.md`));
-      return [{ file: `${dir}/STATUS.md`, module: data.title || "项目" }];
+      const raw = ws.scanParsed(file, "frontmatter", parseProjectFrontmatter);
+      return { file, module: raw?.data.title || "项目" };
     } catch {
-      return [{ file: `${dir}/STATUS.md`, module: "项目" }];
+      return { file, module: "项目" };
     }
   });
 }
@@ -293,7 +301,7 @@ export function listProjects(
         next: project.data.next ?? [],
         github: project.error
           ? null
-          : projectGithub(ws, slug, now, {
+          : projectGithubForRepo(ws, slug, project.data.github?.repo, now, {
               onError: options.partial ? (error) => warnings.push(readWarning(error)) : undefined,
             }),
         completion: project.data.progress

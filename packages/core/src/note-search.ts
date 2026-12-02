@@ -1,7 +1,7 @@
 import { type FSWatcher, readdirSync, watch } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { assertAgentPath } from "./agent-file-policy.js";
-import { excerpt, openIndex } from "./chat-search.js";
+import { excerpt, openIndex, querySearchIndex } from "./chat-search.js";
 import { readTopicStatus } from "./doing-page.js";
 import { KaituError } from "./errors.js";
 import { readLibraryDocument } from "./library.js";
@@ -242,16 +242,7 @@ async function queryNoteIndex(ws: Workspace, term: string | null): Promise<NoteS
   if (term === null) return [];
   const db = openIndex(ws);
   try {
-    const rows =
-      [...term].length < 3
-        ? db
-            .prepare(
-              "SELECT file, title, text FROM notes WHERE title LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\' LIMIT 50",
-            )
-            .all(...Array(2).fill(`%${term.replace(/[\\%_]/g, "\\$&")}%`))
-        : db
-            .prepare("SELECT file, title, text FROM notes WHERE notes MATCH ? ORDER BY rank LIMIT 50")
-            .all(`"${term.replace(/"/g, '""')}"`);
+    const rows = querySearchIndex(db, "notes", term, 50);
     return rows.map((row) => ({
       file: String(row.file),
       title: String(row.title),

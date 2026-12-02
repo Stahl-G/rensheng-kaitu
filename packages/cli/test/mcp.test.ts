@@ -141,11 +141,15 @@ it("HTTP 初始化传入远程身份；工具列表与固定错误文案可单�
     expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("task_done");
     for (const [diagnostic, text] of [
       [
-        new core.KaituError("Synthetic revision detail", "CONFLICT"),
-        "该项已更改。请刷新并核对后重试。 The item has changed. Refresh and review it before retrying.",
+        new core.KaituError("「workout」记录不合法：sets 必须是整数", "INVALID_RECORD"),
+        "「workout」记录不合法：sets 必须是整数",
       ],
       [
-        new Error("Synthetic provider detail"),
+        new core.KaituError(`无法写入 ${ws.root}/me/profile.md`, "READ_ONLY"),
+        "无法访问工作区文件。请检查文件夹权限。 Cannot access the workspace file. Check folder permissions.",
+      ],
+      [
+        new Error(`Synthetic provider detail at ${ws.root}`),
         "操作未完成。请检查工作区状态后重试。 The operation could not be completed. Check the workspace and try again.",
       ],
     ] as const) {

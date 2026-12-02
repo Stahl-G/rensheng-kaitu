@@ -73,7 +73,7 @@ footer { border-top: 1px solid var(--line); padding-top: 18px; font-size: 14px; 
     <p class="brand">开图 · Apple 健康</p>
     <h1>三步装好，每晚自动同步</h1>
     <p>把 iPhone 和 Apple Watch 的健康数据存到自己的 Google Drive，再由电脑上的开图导入。</p>
-    <p class="hint">先在电脑开图的「设置 → 存放位置」确认工作区是 Google Drive「我的云端硬盘」根目录下的 kaitu 文件夹。下面的脚本把文件写入这个文件夹的 inbox/health/。用同一个 Google 账号完成第 1 步，第 2、3 步在 iPhone 上操作。</p>
+    <p class="hint">在电脑开图的「设置 → 存放位置」确认当前工作区是「我的云端硬盘」的直属文件夹，名为 kaitu-ai-memory 或 kaitu，根目录内有 AGENT-README.md。</p>
   </header>
 
   <section class="step" aria-labelledby="step-1">
@@ -86,12 +86,12 @@ footer { border-top: 1px solid var(--line); padding-top: 18px; font-size: 14px; 
     <p id="copy-status" class="hint" role="status"></p>
     <label for="gs-code" class="hint">健康收件箱完整代码</label>
 <!-- gs:start -->
-<textarea id="gs-code" readonly spellcheck="false" aria-label="健康收件箱完整代码">// 开图健康收件箱：接收快捷指令数据，写入 Google Drive 的 kaitu/inbox/health/。
+<textarea id="gs-code" readonly spellcheck="false" aria-label="健康收件箱完整代码">// 开图健康收件箱：接收快捷指令数据，写入 Google Drive 工作区的 inbox/health/。
 // 1. 打开 script.new，新建项目并粘贴本文件。
 // 2. 部署 → 新建部署 → 网页应用，执行身份「我」、访问权限「任何人」，完成授权。
 // 3. 用部署账号打开部署网址，复制「你的同步地址」，在手机安装快捷指令时粘贴。
 
-var FOLDER_PATH = [&#39;kaitu&#39;, &#39;inbox&#39;, &#39;health&#39;];
+var WORKSPACE_NAMES = [&quot;kaitu-ai-memory&quot;, &quot;kaitu&quot;];
 var MAX_BYTES = 5 * 1024 * 1024;
 
 function getKey() {
@@ -130,8 +130,10 @@ function doGet() {
   var url = syncUrl();
   var status;
   try {
-    var inbox = folder(false);
-    status = inbox ? &#39;收件夹 kaitu/inbox/health 已存在。&#39; : &#39;收件夹 kaitu/inbox/health 尚不存在，首次同步会自动创建。&#39;;
+    var workspace = findWorkspace();
+    var inbox = healthInbox(workspace, false);
+    var path = workspace.getName() + &#39;/inbox/health&#39;;
+    status = &#39;收件夹 &#39; + path + (inbox ? &#39; 已存在。&#39; : &#39; 尚不存在，首次同步会自动创建。&#39;);
     if (inbox) {
       var files = inbox.getFiles();
       var latest = null;
@@ -211,17 +213,57 @@ function doPost(e) {
   // 不是 JSON 也不丢：存成 .txt，开图会把它当待整理笔记
   var stamp = Utilities.formatDate(new Date(), &#39;UTC&#39;, &quot;yyyyMMdd&#39;T&#39;HHmmss&#39;Z&#39;&quot;);
   var name = stamp + &#39;-&#39; + Utilities.getUuid().slice(0, 8) + (isJson ? &#39;.health.json&#39; : &#39;.health.txt&#39;);
-  folder().createFile(name, body, isJson ? &#39;application/json&#39; : &#39;text/plain&#39;);
+  try {
+    var workspace = findWorkspace();
+    var inbox = healthInbox(workspace, false);
+    if (!inbox) {
+      var lock = LockService.getScriptLock();
+      lock.waitLock(30000);
+      try {
+        inbox = healthInbox(workspace, true);
+      } finally {
+        lock.releaseLock();
+      }
+    }
+    inbox.createFile(name, body, isJson ? &#39;application/json&#39; : &#39;text/plain&#39;);
+  } catch (err) {
+    return reply({ ok: false, error: err.message });
+  }
   return reply({ ok: true, file: name });
 }
 
-function folder(create) {
-  var current = DriveApp.getRootFolder();
-  for (var i = 0; i &lt; FOLDER_PATH.length; i++) {
-    var part = FOLDER_PATH[i];
-    var found = current.getFoldersByName(part);
-    if (!found.hasNext() &amp;&amp; create === false) return null;
-    current = found.hasNext() ? found.next() : current.createFolder(part);
+function findWorkspace() {
+  var root = DriveApp.getRootFolder();
+  var workspace = null;
+  for (var i = 0; i &lt; WORKSPACE_NAMES.length; i++) {
+    var folders = root.getFoldersByName(WORKSPACE_NAMES[i]);
+    while (folders.hasNext()) {
+      var candidate = folders.next();
+      if (!candidate.getFilesByName(&#39;AGENT-README.md&#39;).hasNext()) continue;
+      if (workspace) {
+        throw new Error(&#39;找到多个开图工作区，请只保留一个使用 &#39; + WORKSPACE_NAMES.join(&#39; 或 &#39;) + &#39; 作为文件夹名。&#39;);
+      }
+      workspace = candidate;
+    }
+  }
+  if (!workspace) {
+    throw new Error(&#39;找不到开图工作区，请在开图的「设置 → 存放位置」选择「我的云端硬盘」根目录下的 &#39; + WORKSPACE_NAMES.join(&#39; 或 &#39;) + &#39;。&#39;);
+  }
+  return workspace;
+}
+
+function healthInbox(workspace, create) {
+  var current = workspace;
+  var parts = [&#39;inbox&#39;, &#39;health&#39;];
+  for (var i = 0; i &lt; parts.length; i++) {
+    var found = current.getFoldersByName(parts[i]);
+    if (found.hasNext()) {
+      current = found.next();
+      if (found.hasNext()) throw new Error(&#39;找到多个 &#39; + parts[i] + &#39; 文件夹，请在工作区内确认并重命名重复项。&#39;);
+    } else {
+      if (!create) return null;
+      current = current.createFolder(parts[i]);
+    }
   }
   return current;
 }

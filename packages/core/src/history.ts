@@ -219,7 +219,7 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
 
 function snapshotFile(ws: Workspace, file: string): boolean {
   if (isUserProfile(file)) return false;
-  return (!ws.isICloud || !placeholderOriginal(file)) && !ws.conflictCopy(file) && !ws.isUnavailable(file);
+  return (!ws.isICloud || !placeholderOriginal(file)) && !ws.shouldSkipSyncFile(file, "download");
 }
 
 function pendingFiles(matrix: Awaited<ReturnType<typeof git.statusMatrix>>, includeInbox = false): string[] {
@@ -325,9 +325,18 @@ export async function batchSnapshot<T>(
 }
 
 export async function snapshot(ws: Workspace, message: string, now = new Date()): Promise<string | null> {
+  return scheduleSnapshot(ws, message, now);
+}
+
+async function scheduleSnapshot(
+  ws: Workspace,
+  message: string,
+  now = new Date(),
+  options: SnapshotOptions = {},
+): Promise<string | null> {
   if (batchDepth.get(ws)) return null;
   const schedule = deferred.get(ws);
-  if (!schedule) return snapshotNow(ws, message, now);
+  if (!schedule) return snapshotNow(ws, message, now, options);
   schedule(message);
   return null;
 }
@@ -408,7 +417,7 @@ async function indexTree(ws: Workspace, cache: object, checkpointHead?: string):
   return root.oid;
 }
 
-/** Only live between the two checkpoints of one local folder move. */
+/** File and directory observations between the two checkpoints of a move or restore. */
 export class RenameHistory {
   private files = new Map<string, string>();
   private dirs = new Map<string, string[]>();
@@ -487,7 +496,18 @@ export class RenameHistory {
   }
 }
 
-type SnapshotOptions = { changedOnly?: boolean; checkpoint?: boolean; rename?: RenameHistory };
+function markCheckpoint(witness: RenameHistory, ws: Workspace, head: string): void {
+  witness.head = head;
+  witness.index = projectionFingerprint(join(historyDirectory(ws), "index"));
+  witness.exclude = projectionFingerprint(historyExcludeFile(ws));
+}
+
+type SnapshotOptions = {
+  changedOnly?: boolean;
+  checkpoint?: boolean;
+  rename?: RenameHistory;
+  restoredFrom?: RenameHistory;
+};
 
 /** 立刻存版本；可用本次盘点生成说明，返回 null 则跳过本次提交。 */
 export async function snapshotNow(
@@ -542,6 +562,22 @@ async function saveSnapshot(
     previousTree.root = dir;
   else if (!current) indexTrees.delete(ws);
   const changedFiles = new Map(invalidated.get(ws));
+  // A CLI restore has no watcher. Observe the complete safety snapshot, then check
+  // its directory membership and disk metadata again before narrowing the second scan.
+  const witness = options.restoredFrom;
+  const restoredPaths =
+    witness &&
+    current &&
+    witness.source === dir &&
+    witness.head === head &&
+    witness.index !== "missing" &&
+    witness.index === projectionFingerprint(join(historyDirectory(ws), "index")) &&
+    witness.exclude === projectionFingerprint(historyExcludeFile(ws))
+      ? witness.changes(dir)
+      : undefined;
+  for (const file of restoredPaths ?? []) {
+    if (!changedFiles.has(file)) changedFiles.set(file, Symbol());
+  }
   if (rename && rename.source !== dir) {
     for (const file of renameChanges ?? ["."]) changedFiles.set(file, Symbol());
   }
@@ -556,7 +592,7 @@ async function saveSnapshot(
       file.split("/").at(-1) !== ".gitignore",
   );
   const filepaths =
-    options.changedOnly && current && changedFiles.size && knownPaths
+    (options.changedOnly || restoredPaths) && current && changedFiles.size && knownPaths
       ? [...changedFiles.keys(), "OVERVIEW.md"]
       : undefined;
   const statusFs = historyFs(ws, changedFiles, rename?.source === dir ? rename : undefined);
@@ -603,6 +639,7 @@ async function saveSnapshot(
   }
   const unchanged = !additions.length && !removals.length;
   if (unchanged && !options.checkpoint) {
+    if (rename?.source === dir && head) markCheckpoint(rename, ws, head);
     clearInvalidated(ws, changedFiles);
     savedRoots.set(ws, { root: ws.root, oid: head });
     return null;
@@ -624,11 +661,7 @@ async function saveSnapshot(
     message: description,
     author: { ...AUTHOR, timestamp, timezoneOffset: now.getTimezoneOffset() },
   });
-  if (rename?.source === dir) {
-    rename.head = oid;
-    rename.index = projectionFingerprint(join(historyDirectory(ws), "index"));
-    rename.exclude = projectionFingerprint(historyExcludeFile(ws));
-  }
+  if (rename?.source === dir) markCheckpoint(rename, ws, oid);
   clearInvalidated(ws, changedFiles);
   savedRoots.set(ws, { root: ws.root, oid });
   return oid;
@@ -652,8 +685,32 @@ export function historyReadInputs(ws: Workspace): ProjectionManifest | undefined
   const input = logInputs.get(ws);
   return input?.root === ws.root ? input.manifest : undefined;
 }
+function historyObjectFs(root: string) {
+  // Linked Git objects are discovered one at a time. Read small loose objects in
+  // short slices while keeping the library's object validation and packed reader.
+  const objects = join(root, "objects") + sep;
+  let sliceStart = performance.now();
+  const readFile = (async (path, options) => {
+    if (
+      typeof path !== "string" ||
+      !resolve(path).startsWith(objects) ||
+      !/[\\/][a-f0-9]{2}[\\/][a-f0-9]{38}$/.test(path)
+    )
+      return fs.promises.readFile(path, options);
+    // Large objects (including packed data and media) still use asynchronous disk I/O.
+    if ((fs.statSync(path, { throwIfNoEntry: false })?.size ?? Number.POSITIVE_INFINITY) > 64 * 1024)
+      return fs.promises.readFile(path, options);
+    if (performance.now() - sliceStart > 8) {
+      await new Promise<void>((done) => setImmediate(done));
+      sliceStart = performance.now();
+    }
+    return fs.readFileSync(path, options as BufferEncoding);
+  }) as typeof fs.promises.readFile;
+  return { ...fs, promises: { ...fs.promises, readFile } };
+}
+
 function observeHistoryReads(root: string, paths: Map<string, string>) {
-  const promises = { ...fs.promises };
+  const { promises } = historyObjectFs(root);
   for (const name of ["readFile", "lstat", "stat", "readdir"] as const) {
     const method = promises[name];
     Object.assign(promises, {
@@ -669,7 +726,8 @@ function observeHistoryReads(root: string, paths: Map<string, string>) {
             parent === root || parent.startsWith(`${root}${sep}`);
             parent = dirname(parent)
           ) {
-            if (!paths.has(parent)) paths.set(parent, projectionAccessFingerprint(parent));
+            if (paths.has(parent)) break;
+            paths.set(parent, projectionAccessFingerprint(parent));
             if (parent === root) break;
           }
         }
@@ -747,8 +805,21 @@ async function resolveVersion(ws: Workspace, version: string): Promise<string> {
   }
 }
 
-function under(prefix: string, file: string): boolean {
-  return !prefix || file === prefix || file.startsWith(`${prefix}/`);
+async function restoreFiles(ws: Workspace, oid: string, prefix: string, cache: object) {
+  const files = new Map<string, string>();
+  const gitdir = historyDirectory(ws);
+  async function walk(treeOid: string, directory: string): Promise<void> {
+    const { tree } = await git.readTree({ fs, dir: ws.root, gitdir, oid: treeOid, cache });
+    for (const entry of tree) {
+      const file = directory + entry.path;
+      const selected = !prefix || file === prefix || file.startsWith(`${prefix}/`);
+      if (entry.type === "tree") {
+        if (selected || prefix.startsWith(`${file}/`)) await walk(entry.oid, `${file}/`);
+      } else if (selected) files.set(file, entry.oid);
+    }
+  }
+  await walk(oid, "");
+  return files;
 }
 
 /**
@@ -765,21 +836,19 @@ export async function restore(
   const prefix = (opts.path ?? "").replace(/^\.\/?/, "").replace(/\/+$/, "");
   const dir = ws.root;
   const head = await headOid(ws);
-  const targetFiles = new Set(
-    (await git.listFiles({ fs, dir, gitdir: historyDirectory(ws), ref: target })).filter((f) =>
-      under(prefix, f),
-    ),
-  );
-  let currentFiles = head
-    ? (await git.listFiles({ fs, dir, gitdir: historyDirectory(ws), ref: head })).filter((f) =>
-        under(prefix, f),
-      )
-    : [];
-  if (prefix && targetFiles.size === 0 && currentFiles.length === 0) {
+  const cache = {};
+  const targetFiles = await restoreFiles(ws, target, prefix, cache);
+  let currentFiles =
+    head === target
+      ? targetFiles
+      : head
+        ? await restoreFiles(ws, head, prefix, cache)
+        : new Map<string, string>();
+  if (prefix && !targetFiles.size && !currentFiles.size) {
     throw new KaituError(`版本 ${version.slice(0, 7)} 中没有 ${prefix}`, "NOT_FOUND");
   }
 
-  const unavailable = [...new Set([...targetFiles, ...currentFiles])].filter(
+  const unavailable = [...new Set([...targetFiles.keys(), ...currentFiles.keys()])].filter(
     (file) =>
       !neverTrack(file) &&
       !ws.conflictCopy(file) &&
@@ -788,24 +857,25 @@ export async function restore(
   );
   if (unavailable.length)
     throw new KaituError(`还没从云盘下载：${unavailable.join("、")}`, "CLOUD_UNAVAILABLE");
-  await saveSnapshot(ws, "恢复前自动保存", opts.now ?? new Date());
-  if (await headOid(ws))
-    currentFiles = (await git.listFiles({ fs, dir, gitdir: historyDirectory(ws), ref: "HEAD" })).filter(
-      (file) => under(prefix, file),
-    );
+  const witness = deferred.has(ws) || batchDepth.get(ws) ? undefined : new RenameHistory(dir);
+  await saveSnapshot(ws, "恢复前自动保存", opts.now ?? new Date(), { rename: witness });
+  const savedHead = await headOid(ws);
+  if (savedHead && savedHead !== head) currentFiles = await restoreFiles(ws, savedHead, prefix, cache);
 
   let changed = 0;
-  for (const f of currentFiles) {
+  for (const f of currentFiles.keys()) {
     if (!ws.conflictCopy(f) && !targetFiles.has(f) && !neverTrack(f)) {
       fs.rmSync(ws.resolve(f, { internal: true }), { force: true });
       invalidateHistoryFile(ws, f);
       changed++;
     }
   }
-  for (const f of targetFiles) {
+  const gitdir = historyDirectory(ws);
+  const io = historyObjectFs(gitdir);
+  for (const [f, oid] of targetFiles) {
     if (ws.conflictCopy(f) || neverTrack(f) || ["OVERVIEW.md", "AGENT-README.md", "ORGANIZER.md"].includes(f))
       continue;
-    const { blob } = await git.readBlob({ fs, dir, gitdir: historyDirectory(ws), oid: target, filepath: f });
+    const { blob } = await git.readBlob({ fs: io, dir, gitdir, oid, cache });
     if (quarantineBankContent(ws, f, blob)) {
       fs.rmSync(ws.resolve(f), { force: true });
       invalidateHistoryFile(ws, f);
@@ -825,10 +895,11 @@ export async function restore(
 
   const { commit } = await git.readCommit({ fs, dir, gitdir: historyDirectory(ws), oid: target });
   const what = prefix ? `${prefix} ` : "";
-  const oid = await snapshot(
+  const oid = await scheduleSnapshot(
     ws,
     `恢复${what}到版本 ${target.slice(0, 7)}（${commit.message.trim()}）`,
     opts.now,
+    { restoredFrom: witness },
   );
   return { oid, changed };
 }

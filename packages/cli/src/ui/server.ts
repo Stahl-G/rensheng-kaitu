@@ -817,11 +817,16 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     clearTimeout(inboxTimer);
     inboxTimer = setTimeout(() => {
       if (closed) return;
-      void exclusive(async () => {
-        const result = await processInbox(ws, { stableMs: options.inboxStableMs });
-        if (result.processed.length || result.notes.length) notify();
-        if (result.pending.length && !closed) scheduleInbox();
-      }).catch(reportError);
+      const generation = workspaceGeneration;
+      void processInbox(ws, { stableMs: options.inboxStableMs, write: workspaceWriter() })
+        .then((result) => {
+          if (closed || generation !== workspaceGeneration) return;
+          if (result.processed.length || result.notes.length) notify();
+          if (result.pending.length) scheduleInbox();
+        })
+        .catch(() => {
+          if (!closed && generation === workspaceGeneration) reportError();
+        });
     }, options.refreshDelayMs ?? 300);
   }
   function changedFile(file: string, invalidateHome = true) {
