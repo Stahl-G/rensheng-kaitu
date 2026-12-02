@@ -316,3 +316,31 @@ it("旧版本库打开即迁移，历史不丢且可恢复，版本库不跟踪�
   expect(opened.readText("me/profile.md")).toMatch(/^# 档案/);
   expect(await isTracked(opened, ".kaitu/history.git/HEAD")).toBe(false);
 });
+
+it("新进程只提交这次写入的文件，别处的工作树和暂存区改动可另存", async () => {
+  const original = await clonedWorkspace();
+  const ws = new Workspace(original.root);
+  const external = "me/external-synthetic.md";
+  const staged = "me/staged-synthetic.md";
+  const owned = "me/owned-synthetic.md";
+  const initial = (await history(ws))[0]?.oid as string;
+  writeFileSync(ws.resolve(external), "别处编辑\n");
+  writeFileSync(ws.resolve(staged), "别处暂存\n");
+  const repo = { fs, dir: ws.root, gitdir: historyDirectory(ws) };
+  await git.add({ ...repo, filepath: staged });
+  ws.writeText(owned, "本次写入\n");
+  const oid = await snapshot(ws, "本次写入", undefined, { writtenFiles: [owned] });
+  const files = await git.listFiles({ ...repo, ref: oid as string });
+  expect(files).toContain(owned);
+  expect(files).not.toContain(staged);
+  expect(files).not.toContain(external);
+  expect(ws.readText(external)).toBe("别处编辑\n");
+  expect(await git.listFiles(repo)).toContain(staged);
+  const next = await snapshot(new Workspace(ws.root), "另存外部编辑");
+  expect(await git.listFiles({ ...repo, ref: next as string })).toEqual(
+    expect.arrayContaining([staged, external]),
+  );
+  await restore(ws, initial, { path: owned });
+  expect(ws.exists(owned)).toBe(false);
+  expect(ws.readText(external)).toBe("别处编辑\n");
+});

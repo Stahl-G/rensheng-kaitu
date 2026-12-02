@@ -324,8 +324,13 @@ export async function batchSnapshot<T>(
   return result;
 }
 
-export async function snapshot(ws: Workspace, message: string, now = new Date()): Promise<string | null> {
-  return scheduleSnapshot(ws, message, now);
+export async function snapshot(
+  ws: Workspace,
+  message: string,
+  now = new Date(),
+  options: Pick<SnapshotOptions, "writtenFiles"> = {},
+): Promise<string | null> {
+  return scheduleSnapshot(ws, message, now, options);
 }
 
 async function scheduleSnapshot(
@@ -417,6 +422,76 @@ async function indexTree(ws: Workspace, cache: object, checkpointHead?: string):
   return root.oid;
 }
 
+/** Rebuild only the named leaves and their ancestors. Unrelated staged entries stay out of the commit. */
+async function writtenTree(ws: Workspace, head: string | null, files: readonly string[], cache: object) {
+  const dir = ws.root;
+  const gitdir = historyDirectory(ws);
+  const selected = new Set(files);
+  const ancestors = new Set(["."]);
+  for (const file of files) {
+    for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1))
+      ancestors.add(file.slice(0, slash));
+  }
+  const leaves = new Map<string, TreeEntry>();
+  await git.walk({
+    fs,
+    dir,
+    gitdir,
+    cache,
+    trees: [git.STAGE()],
+    map: async (file, [entry]) => {
+      if (ancestors.has(file)) return;
+      if (entry && selected.has(file)) {
+        const type = await entry.type();
+        if (type !== "blob") throw new KaituError("版本路径必须是文件", "BAD_ARGS");
+        leaves.set(file, {
+          path: basename(file),
+          type,
+          mode: (await entry.mode()).toString(8),
+          oid: await entry.oid(),
+        });
+      }
+      return null;
+    },
+  });
+  async function update(
+    prefix: string,
+    previous: string | undefined,
+    paths: readonly string[],
+  ): Promise<string | undefined> {
+    const entries = new Map(
+      (previous ? (await git.readTree({ fs, dir, gitdir, oid: previous, cache })).tree : []).map((entry) => [
+        entry.path,
+        entry,
+      ]),
+    );
+    const directories = new Map<string, string[]>();
+    for (const file of paths) {
+      const rel = file.slice(prefix.length);
+      const slash = rel.indexOf("/");
+      if (slash < 0) {
+        const leaf = leaves.get(file);
+        if (leaf) entries.set(rel, leaf);
+        else entries.delete(rel);
+      } else {
+        const name = rel.slice(0, slash);
+        const group = directories.get(name) ?? [];
+        group.push(file);
+        directories.set(name, group);
+      }
+    }
+    for (const [name, group] of directories) {
+      const old = entries.get(name);
+      const oid = await update(`${prefix}${name}/`, old?.type === "tree" ? old.oid : undefined, group);
+      if (oid) entries.set(name, { path: name, mode: "040000", type: "tree", oid });
+      else entries.delete(name);
+    }
+    if (prefix && !entries.size) return;
+    return git.writeTree({ fs, dir, gitdir, tree: [...entries.values()] });
+  }
+  return (await update("", head ?? undefined, files)) as string;
+}
+
 /** File and directory observations between the two checkpoints of a move or restore. */
 export class RenameHistory {
   private files = new Map<string, string>();
@@ -503,6 +578,8 @@ function markCheckpoint(witness: RenameHistory, ws: Workspace, head: string): vo
 }
 
 type SnapshotOptions = {
+  /** Exact workspace-relative file names owned by this operation. Other pending edits stay on disk. */
+  writtenFiles?: readonly string[];
   changedOnly?: boolean;
   checkpoint?: boolean;
   rename?: RenameHistory;
@@ -517,8 +594,15 @@ export async function snapshotNow(
   options: SnapshotOptions = {},
 ): Promise<string | null> {
   try {
-    refreshOverview(ws, now);
-    const version = await saveSnapshot(ws, message, now, options);
+    const refreshed = refreshOverview(ws, now);
+    const version = await saveSnapshot(
+      ws,
+      message,
+      now,
+      options.writtenFiles
+        ? { ...options, writtenFiles: [...new Set([...options.writtenFiles, ...refreshed])] }
+        : options,
+    );
     if (version || (failedSnapshots.has(ws) && !(await pendingWorkspaceFiles(ws)).length))
       failedSnapshots.delete(ws);
     return version;
@@ -596,19 +680,44 @@ async function saveSnapshot(
       ? [...changedFiles.keys(), "OVERVIEW.md"]
       : undefined;
   const statusFs = historyFs(ws, changedFiles, rename?.source === dir ? rename : undefined);
-  const matrix =
-    (filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
-    (await git.statusMatrix({
-      cache,
-      fs: statusFs,
-      ...(renameChanges && knownPaths
-        ? { filepaths: [...new Set([...renameChanges, ...changedFiles.keys(), "OVERVIEW.md"])] }
-        : {}),
-      refresh: !changedFiles.size,
-      dir,
-      gitdir: historyDirectory(ws),
-      filter: (file) => snapshotFile(ws, file),
-    }));
+  const written = options.writtenFiles;
+  if (written) {
+    for (const file of written) {
+      if (
+        !file ||
+        file.includes("\\") ||
+        file.split("/").some((part) => !part || [".", "..", ".git"].includes(part))
+      )
+        throw new KaituError("版本路径必须是工作区内的文件", "BAD_ARGS");
+      ws.resolve(file, { internal: true });
+      if (fs.lstatSync(join(dir, file), { throwIfNoEntry: false })?.isDirectory())
+        throw new KaituError("版本路径必须是文件", "BAD_ARGS");
+    }
+  }
+  const matrix = written
+    ? written.length
+      ? await git.statusMatrix({
+          fs: historyFs(ws, new Map(written.map((file) => [file, Symbol()]))),
+          dir,
+          gitdir: historyDirectory(ws),
+          cache,
+          refresh: false,
+          filepaths: [...written],
+          filter: (file) => written.includes(file) && snapshotFile(ws, file),
+        })
+      : []
+    : ((filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
+      (await git.statusMatrix({
+        cache,
+        fs: statusFs,
+        ...(renameChanges && knownPaths
+          ? { filepaths: [...new Set([...renameChanges, ...changedFiles.keys(), "OVERVIEW.md"])] }
+          : {}),
+        refresh: !changedFiles.size,
+        dir,
+        gitdir: historyDirectory(ws),
+        filter: (file) => snapshotFile(ws, file),
+      })));
   let description: string;
   if (typeof message === "function") {
     const files = pendingFiles(matrix);
@@ -640,6 +749,7 @@ async function saveSnapshot(
   const unchanged = !additions.length && !removals.length;
   if (unchanged && !options.checkpoint) {
     if (rename?.source === dir && head) markCheckpoint(rename, ws, head);
+    if (written) return null;
     clearInvalidated(ws, changedFiles);
     savedRoots.set(ws, { root: ws.root, oid: head });
     return null;
@@ -657,11 +767,18 @@ async function saveSnapshot(
     tree:
       unchanged && head
         ? (await git.readCommit({ fs, dir, gitdir: historyDirectory(ws), oid: head, cache })).commit.tree
-        : await indexTree(ws, cache, options.checkpoint ? (head ?? undefined) : undefined),
+        : written
+          ? await writtenTree(ws, head, [...additions, ...removals], cache)
+          : await indexTree(ws, cache, options.checkpoint ? (head ?? undefined) : undefined),
     message: description,
     author: { ...AUTHOR, timestamp, timezoneOffset: now.getTimezoneOffset() },
   });
   if (rename?.source === dir) markCheckpoint(rename, ws, oid);
+  if (written) {
+    savedRoots.delete(ws);
+    clearInvalidated(ws, new Map([...changedFiles].filter(([file]) => written.includes(file))));
+    return oid;
+  }
   clearInvalidated(ws, changedFiles);
   savedRoots.set(ws, { root: ws.root, oid });
   return oid;
