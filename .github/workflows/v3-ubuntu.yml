@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: afa12d999008b6e3c59a8f3d02cbb90debf82f8d
+          ref: d3b89fcd3c93699d18da5791e70d59efd427d87c
           path: after
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -287,6 +287,8 @@ jobs:
             page.get_by_text(re.compile("^(Version restored|已恢复版本)$"),exact=True).first.wait_for(state="attached",timeout=120000)
             done=page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(performance.now()-window.v1Restore))))")
             tip_visible=page.get_by_text(re.compile("^(Version restored|已恢复版本)$"),exact=True).first.evaluate("e=>{const r=e.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight}")
+            if phase=="after":assert tip_visible,"restore confirmation outside viewport"
+            if i<=4:page.screenshot(path=str(base/f"receipt-{phase}-{width}-{locale}.png"))
             assert sha((root/target).read_bytes())==expected
             candidates=git(root,"rev-list","HEAD","^"+original).decode().splitlines()
             safe=next((oid for oid in candidates if git(root,"show",oid+":"+target)==marker),None)
