@@ -1,0 +1,31 @@
+name: W1 Windows note index sample
+
+on:
+  push:
+    branches: [codex/1202b9-w1-note-index-close]
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    name: Windows round ${{ matrix.round }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        round: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the index-close file once
+        run: pnpm exec vitest run packages/core/test/note-index-close.test.ts --maxWorkers=1 --no-file-parallelism --reporter=verbose --reporter=json --outputFile.json=sample.json
+      - name: Report duration
+        if: always() && hashFiles('sample.json') != ''
+        run: node -e "const r=require('./sample.json').testResults[0]; console.log(JSON.stringify({fileMs:r.endTime-r.startTime,assertions:r.assertionResults.map(t=>({name:t.title,ms:t.duration,status:t.status}))}))"
