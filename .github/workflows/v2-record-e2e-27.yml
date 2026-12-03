@@ -1,0 +1,228 @@
+name: Full CLI record add by storage mode
+on:
+  push:
+    branches: [codex/1203b27-v2-record-e2e]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 336b592d838b2cc7ac512a9c3bf7064341f59767
+          path: src
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build latest main
+        working-directory: src
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Alternate complete CLI processes and verify Git versions
+        run: |
+          mkdir bench
+          cat >bench/make-substitute-seed.py <<'SEED'
+          from collections import Counter, defaultdict
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess, os
+          
+          bench = Path(__file__).resolve().parent
+          repo = bench.parent / "src"
+          seed = bench / "seed"
+          home = bench / "seed-builder-home"
+          home.mkdir(exist_ok=True)
+          env = {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+          start = date(2023, 12, 3)
+          days = 1096
+          last = start + timedelta(days=days-1)
+          assert last == date(2026,12,2)
+          if seed.exists():
+              raise SystemExit("refusing to overwrite existing seed")
+          shutil.copytree(repo / "templates/kaitu", seed)
+          files = {}
+          counts = Counter()
+          tables = defaultdict(list)
+          def day(i):
+              return (start + timedelta(days=i)).isoformat()
+          def save(rel, content):
+              path = seed / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(content)
+              files[rel] = path.stat().st_size
+          def j(data):
+              return json.dumps(data, ensure_ascii=False, separators=(",",":"))
+          def doc(fm, title, body):
+              return "---\n"+"".join(f"{key}: {j(value)}\n" for key,value in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def ulid(ts_millis, index):
+              chars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+              n=(ts_millis << 80) | index
+              return "".join(chars[(n >> offset) & 31] for offset in range(125, -1, -5))
+          serial = 0
+          def record(label, directory, d, data):
+              global serial
+              serial += 1
+              dd=day(d)
+              ts=dd+"T12:00:00+08:00"
+              epoch_days=(start+timedelta(days=d)-date(1970,1,1)).days
+              oid=ulid((epoch_days*24+4)*3600*1000,serial)
+              row={"id":oid,"ts":ts,"by":"user",**data}
+              tables[directory+"/"+dd[:7]+".jsonl"].append(j(row))
+              counts[label]+=1
+          for i in range(days):
+              dd=day(i)
+              record("health", "health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+              record("health", "health/data/metrics",i,dict(kind="weight",value=60+i%7, unit="kg",source="synthetic"))
+              record("health", "health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+              record("health", "health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+              if i%2==0:
+                  record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+              for n in range(30):
+                  record("finance", "finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+              for n in range(4):
+                  record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+              for n in range(2):
+                  record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+                  record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):
+              record("tasks","me/data/tasks",days-1,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):
+              record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+              i=(days-1)*n//36
+              record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+              record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          for path, rows in tables.items():
+              save(path, "\n".join(rows)+"\n")
+          for n in range(2000):
+              dd=day((days-1)*n//1999)
+              name=f"合成记忆 {n}"
+              kind="person" if n%7==0 else "fact"
+              save(f"memory/item-{n:04}.md",doc(dict(type=kind,name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"))
+              counts["memories"]+=1
+          for n in range(500):
+              dd=day((days-1)*n//499)
+              save(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"))
+              counts["handoffs"]+=1
+          for n in range(400):
+              dd=day((days-1)*n//399)
+              save(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n")
+              counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+              for n in range(count):
+                  slug=("project" if area=="projects" else "topic")+f"-{n}"
+                  title=f"合成{area} {n}"
+                  save(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(days-1)+"T12:00:00+08:00",next=[]),title,"合成内容。"))
+                  save(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+                  if area=="projects":
+                      save(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+                  counts[area]+=1
+          for n in range(36):
+              save(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n")
+              counts["decisions"]+=1
+          for n in range(158):
+              dd=day((days-1)*n//157)
+              save(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n")
+              counts["reviews"]+=1
+          for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
+              (seed/path).mkdir(parents=True,exist_ok=True)
+          settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
+          (seed/".kaitu/config.json").write_text(j(settings)+"\n")
+          (seed/".kaitu/secrets.json").write_text("{}\n")
+          (seed/".kaitu/secrets.json").chmod(0o600)
+          hist=seed/".kaitu/history.git"
+          history_source=(repo/"packages/core/src/history.ts").read_text()
+          (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0])
+          def git(*args):
+              return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
+          git("init","-q","-b","main")
+          (hist/"kaitu-internal-history").write_text("kaitu\n")
+          git("add","--all")
+          env.update(GIT_AUTHOR_DATE=day(days-1)+"T12:00:00+08:00",GIT_COMMITTER_DATE=day(days-1)+"T12:00:00+08:00")
+          git("-c","user.name=Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","Synthetic three-year workspace")
+          h=hashlib.sha256()
+          for rel in sorted(tables):
+              h.update(rel.encode()+b"\0"+(seed/rel).read_bytes()+b"\0")
+          out={"kind":"substitute per batch7 D category counts; different fixture hash","counts":counts,"start":day(0),"end":day(days-1),"generated_files":len(files),"generated_bytes":sum(files.values()),"jsonl_sha256_path_nul_bytes_nul":h.hexdigest(),"seed_head":git("rev-parse","HEAD")}
+          (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n")
+          print(json.dumps(out,ensure_ascii=False))
+          SEED
+          python3 bench/make-substitute-seed.py
+          cat >src/v2-package.mjs <<'PACK'
+          import {createRequire} from 'node:module';import {resolve,join} from 'node:path';import {mkdirSync,cpSync,symlinkSync} from 'node:fs';
+          const root=process.cwd(),payload=join(root,'packages/cli/v2-payload');const {build}=createRequire(join(root,'packages/dsh-plugin/package.json'))('esbuild');
+          const nodeBanner = [
+            'import { createRequire as kaituRequire } from "node:module";',
+            'import { dirname as kaituDirname } from "node:path";',
+            'import { fileURLToPath as kaituFileURLToPath } from "node:url";',
+            "const require = kaituRequire(import.meta.url);",
+            "const __filename = kaituFileURLToPath(import.meta.url);",
+            "const __dirname = kaituDirname(__filename);",
+          ].join("\n");
+          
+          
+          mkdirSync(join(payload,'dist'),{recursive:true});  await build({
+              entryPoints: [join(root, "packages/cli/dist/main.js")],
+              outfile: join(payload, "dist/cli.mjs"),
+              bundle: true,
+              platform: "node",
+              format: "esm",
+              target: "node22",
+              banner: { js: nodeBanner },
+              external: ["@deepseek-ai/*", "better-sqlite3"],
+            });
+          for(const folder of ['schemas','templates'])cpSync(join(root,folder),join(payload,folder),{recursive:true});cpSync(join(root,'packages/core/data'),join(payload,'data'),{recursive:true});cpSync(join(root,'packages/core/dist/validators'),join(payload,'dist/validators'),{recursive:true});
+          PACK
+          (cd src && node v2-package.mjs)
+          cat >src/v2-mode.mjs <<'MODE'
+          import {setStateBinding,stateBinding,migrateWorkspaceState} from './packages/core/dist/state-binding.js';
+          import {syncMode} from './packages/core/dist/sync-location.js';
+          import {join} from 'node:path';
+          const [root,mode]=process.argv.slice(2);
+          if(mode!=='local'){setStateBinding(root,join(process.env.KAITU_LOCAL_STATE_DIR,'fixture'),mode,undefined,true);migrateWorkspaceState(root);}
+          if(syncMode(root)!==mode)throw Error('incorrect mode');
+          console.log(stateBinding(root).state);
+          MODE
+          python3 - <<'PY'
+          import hashlib,json,math,os,shutil,subprocess,time,statistics
+          from pathlib import Path
+          base=Path.cwd(); repo=base/'src'; bench=base/'bench'
+          digest=json.loads((bench/'seed-manifest.json').read_text())['jsonl_sha256_path_nul_bytes_nul']
+          assert digest=='9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f'
+          entries={'desktop':repo/'packages/cli/v2-payload/dist/cli.mjs','development':repo/'packages/cli/dist/main.js'}
+          modes=['local','drive','icloud']; envs={}; data={}
+          for mode in modes:
+           for label in entries:
+            d=bench/(mode+'-'+label); root=d/'workspace';home=d/'home'
+            home.mkdir(parents=True);shutil.copytree(bench/'seed',root)
+            env={'PATH':os.environ['PATH'],'HOME':str(home),'LANG':'C.UTF-8','TZ':'Asia/Shanghai','KAITU_LOCAL_STATE_DIR':str(home/'local-state'),'GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_NOSYSTEM':'1'}
+            state=subprocess.check_output(['node','v2-mode.mjs',str(root),mode],cwd=repo,env=env,text=True).strip()
+            envs[mode,label]=(root,env,Path(state)/'history.git');data[mode,label]=[]
+          def cmd(mode,label,i):
+           root,env,gd=envs[mode,label]; marker='V2-27-synthetic-'+str(i)
+           def git(*args):return subprocess.check_output(['git','--git-dir='+str(gd),*args],env=env,text=True).strip()
+           prev=git('rev-parse','HEAD')
+           args=['node',str(entries[label]),'record','add','workout','--json',json.dumps({'exercise':marker,'modality':'cardio','duration_min':5,'session_id':marker}),'--dir',str(root),'--json-out']
+           started=time.perf_counter_ns();p=subprocess.run(args,env=env,cwd=repo,capture_output=True,text=True);ms=(time.perf_counter_ns()-started)/1e6
+           assert p.returncode==0,(mode,label,p.stderr[-1200:]);json.loads(p.stdout)
+           assert git('rev-parse','HEAD^')==prev
+           files=git('diff-tree','--no-commit-id','--name-only','-r','HEAD').splitlines()
+           records=[f for f in files if f.startswith('health/data/workouts/') and f.endswith('.jsonl')]
+           assert len(records)==1 and marker in git('show','HEAD:'+records[0]).splitlines()[-1]
+           assert (root/records[0]).read_text().splitlines()[-1]==git('show','HEAD:'+records[0]).splitlines()[-1]
+           return ms
+          for mode,label in data:
+           cmd(mode,label,-2);cmd(mode,label,-1)
+          for i in range(10):
+           order=modes[i%3:]+modes[:i%3]
+           for mode in order:
+            for label in (list(entries) if i%2==0 else list(reversed(entries))):
+             value=cmd(mode,label,i);data[mode,label].append(value)
+          for (m,l),a in data.items():
+           print('V27_RESULT',m,l,'median',round(statistics.median(a),1),'p95',round(max(a),1),'within300',sum(v<=300 for v in a),'samples',','.join(str(round(x,1)) for x in a))
+          print('V27_VERIFIED 60/60 timed commits; direct parent, stored record and working file verified')
+          PY
