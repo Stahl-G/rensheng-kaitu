@@ -6,7 +6,7 @@ import git from "isomorphic-git";
 import { expect, it } from "vitest";
 import * as packaged from "../dist/index.js";
 import {
-  type DeferredSnapshot,
+  DeferredSnapshot,
   buildPhoneToday,
   deferSnapshots,
   history,
@@ -633,8 +633,13 @@ it("后台收件版本保留提交时的共享文件内容，各自只归档本�
   }
   expect(queue).toHaveLength(2);
   ws.writeText("me/separate.md", "合成手工笔记");
-  for (const [i, item] of queue.entries()) {
-    const oid = await item.save();
+  const index = { fs, dir: ws.root, gitdir: historyDirectory(ws) };
+  await git.add({ ...index, filepath: "me/separate.md" });
+  const versions = await DeferredSnapshot.saveBatch(ws, queue);
+  expect(versions).toHaveLength(2);
+  expect(await git.listFiles(index)).toContain("me/separate.md");
+  expect(await git.resolveRef({ ...index, ref: "HEAD" })).toBe(versions[1]);
+  for (const [i, oid] of versions.entries()) {
     expect(oid).toBeTruthy();
     const repo = { fs, dir: ws.root, gitdir: historyDirectory(ws), oid: String(oid) };
     const receipt = await git.readBlob({ ...repo, filepath: ".kaitu/inbox-records.json" });

@@ -13,7 +13,7 @@ import { startPhoneSnapshots } from "@kaitu/core";
 import {
   type CalendarExecutor,
   CalendarPush,
-  type DeferredSnapshot,
+  DeferredSnapshot,
   FRAME_CSP,
   type ImportSource,
   KaituError,
@@ -296,8 +296,9 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
   function saveInboxVersions() {
     const flush = versionQueue.then(async () => {
       while (inboxVersions.length) {
-        await inboxVersions[0]?.save();
-        inboxVersions.shift();
+        const batch = inboxVersions.slice(0, 32);
+        await DeferredSnapshot.saveBatch(ws, batch);
+        inboxVersions.splice(0, batch.length);
       }
     });
     versionQueue = flush.catch(() => {});

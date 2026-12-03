@@ -340,84 +340,158 @@ export async function pendingWorkspaceFiles(ws: Workspace): Promise<string[]> {
   return files;
 }
 
-export interface DeferredSnapshot {
-  writtenFiles: readonly string[];
-  save(): Promise<string | null>;
-}
-
+type SnapshotFile = { bytes: Buffer; stat: fs.Stats };
 type ScheduleSnapshot = (message: string, snapshot?: DeferredSnapshot) => void;
 const deferred = new WeakMap<Workspace, ScheduleSnapshot>();
 
-// Shared monthly records and the receipt ledger may already have been written again
-// by the time the background queue reaches this version. Keep the bytes at handoff.
-function captureSnapshot(
-  ws: Workspace,
-  message: string,
-  now: Date,
-  writtenFiles: readonly string[],
-): DeferredSnapshot {
-  const dir = ws.root;
-  const files = new Map<string, { bytes: Buffer; mode: number } | undefined>();
-  for (const file of new Set(writtenFiles)) {
-    if (
-      !file ||
-      file.includes("\\") ||
-      file.split("/").some((part) => !part || [".", "..", ".git"].includes(part))
-    )
-      throw new KaituError("版本路径必须是工作区内的文件", "BAD_ARGS");
-    if (neverTrack(file) || !snapshotFile(ws, file)) continue;
-    const path = ws.resolve(file, { internal: true });
-    // Keep device-local state outside the workspace history, as in saveSnapshot.
-    if (path !== join(dir, file)) continue;
-    const stat = fs.lstatSync(path, { throwIfNoEntry: false });
-    if (stat && !stat.isFile()) throw new KaituError("版本路径必须是文件", "BAD_ARGS");
-    files.set(
-      file,
-      stat ? { bytes: ws.readBytes(file), mode: stat.mode & 0o100 ? 0o100755 : 0o100644 } : undefined,
-    );
+export class DeferredSnapshot {
+  private readonly dir: string;
+  private readonly files = new Map<string, SnapshotFile | undefined>();
+
+  constructor(
+    private readonly ws: Workspace,
+    private readonly message: string,
+    private readonly now: Date,
+    writtenFiles: readonly string[],
+  ) {
+    const dir = ws.root;
+    this.dir = dir;
+    for (const file of new Set(writtenFiles)) {
+      if (
+        !file ||
+        file.includes("\\") ||
+        file.split("/").some((part) => !part || [".", "..", ".git"].includes(part))
+      )
+        throw new KaituError("版本路径必须是工作区内的文件", "BAD_ARGS");
+      if (neverTrack(file) || !snapshotFile(ws, file)) continue;
+      const path = ws.resolve(file, { internal: true });
+      // Keep device-local state outside the workspace history, as in saveSnapshot.
+      if (path !== join(dir, file)) continue;
+      const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw new KaituError("版本路径必须是文件", "BAD_ARGS");
+      this.files.set(file, stat ? { bytes: ws.readBytes(file), stat } : undefined);
+    }
   }
-  return {
-    writtenFiles: [...files.keys()],
-    async save() {
-      if (ws.root !== dir) throw new KaituError("资料位置已变化", "CONFLICT");
-      try {
-        await ensureHistory(ws);
-        const cache = {};
-        const repo = { fs, dir, gitdir: historyDirectory(ws), cache };
-        const head = await headOid(ws);
-        const tracked = new Set(await git.listFiles(repo));
+
+  get writtenFiles(): readonly string[] {
+    return [...this.files.keys()];
+  }
+
+  async save(): Promise<string | null> {
+    const [version] = await DeferredSnapshot.saveBatch(this.ws, [this]);
+    return version ?? null;
+  }
+
+  /** Build consecutive commits from immutable per-delivery bytes, then publish the
+   * complete chain. Unrelated staged paths are left untouched. */
+  static async saveBatch(ws: Workspace, snapshots: readonly DeferredSnapshot[]): Promise<(string | null)[]> {
+    if (!snapshots.length) return [];
+    const dir = ws.root;
+    if (snapshots.some((item) => item.ws !== ws || item.dir !== dir))
+      throw new KaituError("资料位置已变化", "CONFLICT");
+    try {
+      await ensureHistory(ws);
+      const cache = {};
+      const repo = { fs, dir, gitdir: historyDirectory(ws), cache };
+      const initial = await headOid(ws);
+      let parent = initial;
+      let tree = parent ? (await git.readCommit({ ...repo, oid: parent })).commit.tree : null;
+      const tracked = new Set(await git.listFiles(repo));
+      const staged = new Map<string, { data: SnapshotFile; oid: string } | undefined>();
+      const versions: (string | null)[] = [];
+      for (const snapshot of snapshots) {
+        const leaves = new Map<string, TreeEntry>();
         const paths: string[] = [];
-        for (const [filepath, data] of files) {
-          if (!tracked.has(filepath) && (!data || (await git.isIgnored({ ...repo, filepath })))) continue;
+        for (const [file, data] of snapshot.files) {
+          if (!tracked.has(file) && (!data || (await git.isIgnored({ ...repo, filepath: file })))) continue;
+          paths.push(file);
           if (data) {
             const oid = await git.writeBlob({ ...repo, blob: data.bytes });
-            await git.updateIndex({ ...repo, filepath, oid, mode: data.mode, add: true });
+            leaves.set(file, {
+              path: basename(file),
+              mode: data.stat.mode & 0o100 ? "100755" : "100644",
+              type: "blob",
+              oid,
+            });
+            staged.set(file, { data, oid });
+            tracked.add(file);
           } else {
-            await git.updateIndex({ ...repo, filepath, remove: true, force: true });
+            staged.set(file, undefined);
+            tracked.delete(file);
           }
-          paths.push(filepath);
         }
-        if (!paths.length) return null;
-        const tree = await writtenTree(ws, head, paths, cache);
-        if (head && tree === (await git.readCommit({ ...repo, oid: head })).commit.tree) return null;
-        const oid = await git.commit({
+        const next = paths.length ? await updateWrittenTree(ws, tree, paths, cache, leaves) : tree;
+        if (!next || next === tree) {
+          versions.push(null);
+          continue;
+        }
+        const author = {
+          ...AUTHOR,
+          timestamp: Math.floor(snapshot.now.getTime() / 1000),
+          timezoneOffset: snapshot.now.getTimezoneOffset(),
+        };
+        parent = await git.writeCommit({
           ...repo,
-          tree,
-          message,
-          author: {
-            ...AUTHOR,
-            timestamp: Math.floor(now.getTime() / 1000),
-            timezoneOffset: now.getTimezoneOffset(),
+          commit: {
+            tree: next,
+            parent: parent ? [parent] : [],
+            message: snapshot.message,
+            author,
+            committer: author,
           },
         });
-        savedRoots.delete(ws);
-        return oid;
-      } catch (error) {
-        failedSnapshots.add(ws);
-        throw error;
+        versions.push(parent);
+        tree = next;
       }
-    },
-  };
+      if ((await headOid(ws)) !== initial) throw new KaituError("版本已变化", "CONFLICT");
+      const additions = new Map<string, SnapshotFile>();
+      const removals: string[] = [];
+      // The captured blobs use the original bytes, even if a user enabled CRLF conversion.
+      const convert = (await git.getConfig({ ...repo, path: "core.autocrlf" })) === "true";
+      for (const [file, entry] of staged) {
+        if (!entry) removals.push(file);
+        else if (convert)
+          await git.updateIndex({
+            ...repo,
+            filepath: file,
+            oid: entry.oid,
+            mode: entry.data.stat.mode & 0o100 ? 0o100755 : 0o100644,
+            add: true,
+          });
+        else additions.set(join(dir, file), entry.data);
+      }
+      if (additions.size) {
+        // The next inbox item may already have changed or removed the live path.
+        // Git stages only the final captured image for each path in this batch.
+        const readFile = (async (...args: Parameters<typeof fs.promises.readFile>) => {
+          const data = additions.get(resolve(String(args[0])));
+          return data ? data.bytes : fs.promises.readFile(...args);
+        }) as typeof fs.promises.readFile;
+        const lstat = (async (...args: Parameters<typeof fs.promises.lstat>) =>
+          additions.get(resolve(String(args[0])))?.stat ??
+          fs.promises.lstat(...args)) as typeof fs.promises.lstat;
+        await git.add({
+          ...repo,
+          fs: { ...fs, promises: { ...fs.promises, readFile, lstat } },
+          force: true,
+          filepath: [...additions.keys()].map((p) => relative(dir, p).split(sep).join("/")),
+        });
+      }
+      if (removals.length) await git.remove({ ...repo, filepath: removals });
+      if (parent && parent !== initial) {
+        if ((await headOid(ws)) !== initial) throw new KaituError("版本已变化", "CONFLICT");
+        // Use the ordinary commit publisher for the tip, including its check for an
+        // unmerged index. The preceding commits are already linked as its parents.
+        const { commit } = await git.readCommit({ ...repo, oid: parent });
+        versions[versions.lastIndexOf(parent)] = await git.commit({ ...repo, ...commit });
+        savedRoots.delete(ws);
+      }
+      return versions;
+    } catch (error) {
+      failedSnapshots.add(ws);
+      throw error;
+    }
+  }
 }
 
 /** 常驻进程里存版本交给后台；返回的函数恢复此前的调度。 */
@@ -475,7 +549,7 @@ async function scheduleSnapshot(
   if (!schedule) return snapshotNow(ws, message, now, options);
   schedule(
     message,
-    options.writtenFiles ? captureSnapshot(ws, message, now, options.writtenFiles) : undefined,
+    options.writtenFiles ? new DeferredSnapshot(ws, message, now, options.writtenFiles) : undefined,
   );
   return null;
 }
@@ -588,6 +662,18 @@ async function writtenTree(ws: Workspace, head: string | null, files: readonly s
       return null;
     },
   });
+  return updateWrittenTree(ws, head, files, cache, leaves);
+}
+
+async function updateWrittenTree(
+  ws: Workspace,
+  head: string | null,
+  files: readonly string[],
+  cache: object,
+  leaves: ReadonlyMap<string, TreeEntry>,
+) {
+  const dir = ws.root;
+  const gitdir = historyDirectory(ws);
   async function update(
     prefix: string,
     previous: string | undefined,
