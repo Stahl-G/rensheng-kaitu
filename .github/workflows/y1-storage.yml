@@ -1,4 +1,4 @@
-name: Y1 same-runner relocation comparison
+name: Y1 first UI reopen
 on:
   push:
     branches: [codex/1203-y1-relocation-measure]
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 8
+          fetch-depth: 9
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -38,12 +38,6 @@ jobs:
           python3 -m venv "$root/venv"
           "$root/venv/bin/pip" -q install playwright
           command -v google-chrome
-      - name: Check migration regression tests
-        id: tests
-        run: |
-          export HOME="$YBASE/home"
-          pnpm exec biome check packages/core/src/drive.ts packages/core/test/sync.test.ts
-          pnpm exec vitest run packages/core/test/sync.test.ts packages/core/test/sync-binding-transaction.test.ts packages/core/test/drive.test.ts
       - name: Reconstruct the A1 seed
         run: |
           cat > "$YBASE/bench/generate.py" <<'Y1PY'
@@ -338,7 +332,7 @@ jobs:
               rc,repl,err,*_=run(env,root,['restore',checks['seed_head'],rel,'--json-out'])
               emit("RESTORE",group=kind,i=roundno,seedSeen=seen,n=len(versions),saved=save,code=rc,matches=f.read_bytes()==expected,reply=repl[:150],error=err[:180])
           def launch(env,local):
-              proc=sp.Popen(cli+['ui','--no-open','--port','0'],env=dict(env,KAITU_DIR=str(local)),stdout=sp.PIPE,stderr=sp.DEVNULL,text=True)
+              proc=sp.Popen(cli+['ui','--no-open','--port','0'],env=dict(env,KAITU_DIR=str(local)) if local is not None else env,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True)
               for line in proc.stdout:
                   m=re.search(r'http://(?:127\.0\.0\.1|localhost):\d+',line)
                   if m:return proc,m[0]
@@ -443,6 +437,7 @@ jobs:
           def interrupt():
               with tempfile.TemporaryDirectory(prefix='y1-interrupt-',dir=p) as tmp:
                   box=Path(tmp);e=environment(box);local=Path(e['HOME'])/'kaitu';shutil.copytree(seed,local)
+                  (local/'.kaitu/secrets.json').write_text('{"fixture":"Y1"}\n')
                   cloud=box/'drive';cloud.mkdir();flag=box/'y1-stopped';target=cloud/'kaitu-ai-memory'
                   env=dict(e,KAITU_DIR=str(local),Y_STOP=str(flag),Y_STOP_ROOT=str(local))
                   proc=sp.Popen(cli+['sync','enable','drive','--dir',str(cloud)],env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
@@ -453,16 +448,31 @@ jobs:
                       proc.kill();proc.wait()
                   finally:
                       if proc.poll() is None:proc.kill();proc.wait()
-                  rc,o,err,*_=run(e,None,['sync','status','--json-out'])
+                  opened=False; folderVisible=False; openError=''; browser=ui=None
+                  try:
+                      with sync_playwright() as pw:
+                          try:
+                              ui,url=launch(e,None)
+                              browser=pw.chromium.launch(executable_path=shutil.which('google-chrome'),env=e,args=['--disable-background-networking','--no-sandbox'])
+                              page=browser.new_page(locale='zh-CN')
+                              page.route('**/*',lambda route:route.continue_() if urlparse(route.request.url).hostname in ('127.0.0.1','localhost') else route.abort())
+                              prepare_ui(page,url); opened=True
+                              folderVisible=page.get_by_text(str(local),exact=True).count()>0
+                          except Exception as exc: openError=str(exc)[:220]
+                          finally:
+                              if browser:browser.close()
+                  finally:
+                      if ui and ui.poll() is None:ui.terminate();ui.wait()
                   wasLocal=(local/'.kaitu/config.json').is_file(); wasTarget=(target/'.kaitu/config.json').is_file()
                   resumedAt=str(path_of(e)); beforeRetry=shas(local) if wasLocal else {}
+                  delta=diff(shas(seed),beforeRetry) if wasLocal else None
+                  secret=wasLocal and json.loads((local/'.kaitu/secrets.json').read_text()).get('fixture')=='Y1'
+                  history=wasLocal and (local/'.kaitu/history.git/HEAD').is_file()
+                  emit('UI_FIRST',opened=opened,folderVisible=folderVisible,active=path_of(e)==local,wasLocal=wasLocal,wasTarget=wasTarget,files=len(beforeRetry),delta=delta,secret=secret,history=history,error=openError)
+                  rc,o,err,*_=run(e,None,['sync','status','--json-out'])
                   retry,_,retryerr,*_=run(e,None,['sync','enable','drive','--dir',cloud,'--json-out'])
-                  ui=sp.Popen(cli+['ui','--port','0','--no-open'],env=e,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
-                  try:
-                      stdout,stderr=ui.communicate(timeout=8)
-                  except sp.TimeoutExpired:
-                      ui.terminate();stdout,stderr=ui.communicate()
-                  emit('UI_REOPEN',exit=ui.returncode,listened=bool(re.search(r'http://(?:127\.0\.0\.1|localhost):\d+',stdout)),err=stderr.strip()[:240])
+                  if os.environ['Y_REV']=='after' and not (opened and wasLocal and resumedAt==str(local) and not delta and secret and history and retry==0):
+                      raise RuntimeError('first reopen did not restore all evidence')
                   state=Path(marker['state'])
                   emit('INTERRUPT',rollbackBeforeRetry=wasLocal,atTargetBeforeRetry=wasTarget,activeBeforeRetry=resumedAt,originalDiff=diff(shas(seed),beforeRetry) if wasLocal else None,phase='after private state rename before binding',exit=proc.returncode,reopen=rc,error=err.strip()[:200],manual=retry,manualError=retryerr.strip()[:220],atTarget=(target/'.kaitu/config.json').exists(),sourceConfig=(local/'.kaitu/config.json').exists(),savedHistory=(state/'history.git/HEAD').exists(),savedSecret=(state/'secrets.json').exists(),pointer=str(path_of(e)))
           if os.environ.get('Y_INIT')=='1':
@@ -487,96 +497,12 @@ jobs:
                       except Exception as err:emit('HARNESS_ERROR',group=kind,i=n,error=str(err)[:700])
           Y1BENCH
           HOME="$YBASE/home" Y_INIT=1 Y_LO=0 Y_HI=0 "$YBASE/venv/bin/python" "$YBASE/measure.py"
-      - name: Exercise interruption at each public transition
-        if: ${{ success() && env.YBASE != '' }}
+      - name: Open settings first after the canonical interruption
         run: |
-          cat > "$YBASE/faults.py" <<'YCUT'
-          from pathlib import Path
-          import os, subprocess as sp, tempfile, json, time, shutil, hashlib
-          p=Path(os.environ['YBASE'])
-          repo=Path.cwd()
-          node=['node','--input-type=module','-e']
-          js="import {Workspace,initWorkspace,moveWorkspace,rememberWorkspace} from './packages/core/dist/index.js';"
-          # Scope currentWorkspace exports to drive.js without assuming index re-exports it.
-          js="import {Workspace,initWorkspace,moveWorkspace} from './packages/core/dist/index.js'; import {rememberWorkspace} from './packages/core/dist/drive.js';"
-          small=p/('small-'+os.environ['Y_REV']); env0=dict(PATH=os.environ['PATH'],HOME=str(p/'home'),LANG='C.UTF-8',TZ='UTC',GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL='/dev/null',KAITU_LOCAL_STATE_DIR=str(p/'smallstate'))
-          sp.run(node+[js+"await initWorkspace(process.argv[1]);",str(small)],check=True,env=env0)
-          def inventory(root):
-           return {f.relative_to(root).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in root.rglob('*') if f.is_file() and f.relative_to(root).parts[0]!='.kaitu'}
-          def point(kind,stop):
-           with tempfile.TemporaryDirectory(prefix='y1-cut-',dir=p) as td:
-            box=Path(td); home=box/'home';home.mkdir(); old=home/'original'; shutil.copytree(small,old)
-            a=box/'first'/'data'; b=box/'second'/'data';a.parent.mkdir();b.parent.mkdir()
-            state=box/'state'; e=dict(PATH=os.environ['PATH'],HOME=str(home),KAITU_LOCAL_STATE_DIR=str(state),TMPDIR=str(box),LANG='C.UTF-8',TZ='UTC',GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL='/dev/null')
-            (old/'.kaitu/secrets.json').write_text('{"fixture":"Y1"}\n');(old/'.kaitu/secrets.json').chmod(0o600)
-            sp.run(node+[js+"rememberWorkspace(process.argv[1]);",str(old)],env=e,check=True)
-            mover=js+"const [from,to,provider]=process.argv.slice(1);await moveWorkspace(new Workspace(from),to,provider!=='local',provider);"
-            source=old;dest=a;provider='folder'
-            if kind!='enable':
-             sp.run(node+[mover,str(old),str(a),'folder'],env=e,stdout=sp.DEVNULL,check=True)
-             source=a;dest=(old if kind=='disable' else b);provider=('local' if kind=='disable' else 'google-drive')
-            links=js+"const [root,dest]=process.argv.slice(1);const w=new Workspace(root);const {createProject,linkProject}=await import('./packages/core/dist/index.js');const p=await createProject(w,{title:'Synthetic Y1 links',kind:'personal'});for(const path of [root+'/learning',dest+'/learning'])await linkProject(w,p.slug,{role:'folder',path});"
-            sp.run(node+[links,str(source),str(dest)],env=e,stdout=sp.DEVNULL,check=True)
-            man=inventory(source); flag=box/'flag'; steps=box/'steps'
-            child=sp.Popen(node+[mover,str(source),str(dest),provider],env=dict(e,Y_FAULT=str(steps),Y_POINT=stop,Y_FLAG=str(flag)),stdout=sp.DEVNULL,stderr=sp.PIPE,text=True)
-            try:
-             deadline=time.monotonic()+60
-             while child.poll() is None and not flag.is_file() and time.monotonic()<deadline:time.sleep(.01)
-             if flag.exists():
-              assert child.pid==json.loads(flag.read_text())['pid']
-              child.kill();child.wait()
-             elif child.poll() is None: raise RuntimeError('dedicated test child failed to reach checkpoint')
-             elif stop or child.returncode: raise RuntimeError(str((kind,stop,child.returncode,child.stderr.read()[-400:])))
-            finally:
-             if child.poll() is None:child.kill();child.wait()
-            if not stop:return list(dict.fromkeys(steps.read_text().splitlines()))
-            r=sp.run(['node','packages/cli/dist/main.js','sync','status','--json-out'],env=e,text=True,capture_output=True)
-            status=json.loads(r.stdout) if r.returncode==0 else {}; active=Path(status['root']) if status.get('root') else None
-            st=Path(status['stateDir']) if status.get('stateDir') else None
-            changed=[]
-            if active:
-             actual=inventory(active);changed=sorted(k for k in man.keys()|actual.keys() if man.get(k)!=actual.get(k))
-            secure=bool(st and (st/'history.git/HEAD').is_file() and (st/'secrets.json').is_file() and json.loads((st/'secrets.json').read_text())=={'fixture':'Y1'})
-            cloudClean=all(not f.exists() or set(q.name for q in f.iterdir())<={'config.json'} for f in [a/'.kaitu',b/'.kaitu'])
-            ok=active in (source,dest) and not changed and secure and cloudClean
-            print('BOUNDARY',json.dumps(dict(revision=os.environ['Y_REV'],kind=kind,step=stop,ok=ok,exit=r.returncode,restored=active==source,completed=active==dest,source=(source/'.kaitu/config.json').is_file(),target=(dest/'.kaitu/config.json').is_file(),changed=changed,private=secure,cloudClean=cloudClean,error=r.stderr[-180:])),flush=True)
-            return ok
-          bad=[]
-          for kind in ['enable','switch','disable']:
-           for k in point(kind,''):
-            if not point(kind,k):bad.append([kind,k])
-          print('BOUNDARY_FAILURES',os.environ['Y_REV'],json.dumps(bad))
-          if os.environ['Y_REV']=='after' and bad:raise SystemExit(1)
-          YCUT
           for v in before after; do
             cp "$YBASE/$v.instrumented" packages/core/dist/drive.js
-            HOME="$YBASE/home" Y_REV=$v python3 "$YBASE/faults.py"
+            HOME="$YBASE/home" Y_REV=$v Y_INTERRUPT=1 Y_LO=0 Y_HI=0 "$YBASE/venv/bin/python" "$YBASE/measure.py"
           done
-      - name: Alternate ten paired rounds
-        if: ${{ success() && env.YBASE != '' }}
-        run: |
-          for n in $(seq 0 9); do
-            order="before after"; if ((n % 2)); then order="after before"; fi
-            for v in $order; do
-              cp "$YBASE/$v.instrumented" packages/core/dist/drive.js
-              trace=0; if ((n == 0)); then trace=1; fi
-              HOME="$YBASE/home" Y_INTERRUPT=$trace Y_REV=$v Y_LO=$n Y_HI=$((n+1)) "$YBASE/venv/bin/python" "$YBASE/measure.py" | tee -a "$YBASE/results.log"
-            done
-          done
-      - name: Verify recorded samples
-        if: ${{ success() && env.YBASE != '' }}
-        run: |
-          python3 - <<'YCOUNT'
-          import os,json,collections
-          from pathlib import Path
-          out=(Path(os.environ['YBASE'])/'results.log').read_text().splitlines()
-          assert not [l for l in out if l.startswith('HARNESS_ERROR ')], 'measurement harness errors'
-          by=collections.Counter((d['revision'],d['group'],d['path']) for k,x in [l.split(' ',1) for l in out if l.startswith('SAMPLE ')] for d in [json.loads(x)])
-          print('SAMPLE_COUNTS', sorted(by.items()))
-          for v in ['before','after']:
-              for group in ['cli','ui']:
-                  assert by[v,group,'icloud']==10 and by[v,group,'original-local']==10
-          YCOUNT
       - name: Clean isolated data
         if: ${{ always() && env.YBASE != '' }}
         run: rm -rf -- "$YBASE" "$RUNNER_TEMP/y1-code"
