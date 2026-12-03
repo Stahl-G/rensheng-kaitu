@@ -8,6 +8,7 @@ import {
   readAgentFile,
   snapshot,
   validateWorkspace,
+  withSnapshotWrites,
   writeAgentsMd,
 } from "@kaitu/core";
 
@@ -43,20 +44,25 @@ export async function writeFiles(
     if (previous.has(path)) throw new Error("一次写入不能包含重复路径");
     previous.set(path, ws.exists(path) ? readAgentFile(ws, path) : undefined);
   }
-  try {
-    for (const { path, content } of files)
-      ws.writeText(path, proposeAgentDocument(path, content, previous.get(path)));
-    const issues = validateWorkspace(ws).filter((issue) => files.some((file) => issue.file === file.path));
-    if (issues.length) throw new Error(JSON.stringify(issues));
-  } catch (error) {
-    for (const [path, content] of previous) {
-      if (content === undefined) rmSync(ws.resolve(path), { force: true });
-      else ws.writeText(path, content);
+  return withSnapshotWrites(ws, async () => {
+    try {
+      for (const { path, content } of files)
+        ws.writeText(path, proposeAgentDocument(path, content, previous.get(path)));
+      const issues = files.flatMap(({ path }) => validateWorkspace(ws, path, true));
+      if (issues.length) throw new Error(JSON.stringify(issues));
+    } catch (error) {
+      for (const [path, content] of previous) {
+        if (content === undefined) rmSync(ws.resolve(path), { force: true });
+        else ws.writeText(path, content);
+      }
+      throw error;
     }
-    throw error;
-  }
-  if (files.some((file) => file.path.endsWith("/module.json"))) writeAgentsMd(ws);
-  return { files: files.map((file) => file.path), version: await snapshot(ws, "DeepSeek 更新了工作区文档") };
+    if (files.some((file) => file.path.endsWith("/module.json"))) writeAgentsMd(ws);
+    return {
+      files: files.map((file) => file.path),
+      version: await snapshot(ws, "DeepSeek 更新了工作区文档"),
+    };
+  });
 }
 
 export async function archiveHandoffs(ws: Workspace, files: string[], date: string) {
