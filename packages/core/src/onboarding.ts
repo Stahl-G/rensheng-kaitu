@@ -1045,8 +1045,7 @@ function hasVisibleMemory(ws: Workspace): boolean {
   const files = readdirSync(ws.resolve("memory"), { withFileTypes: true });
   for (const entry of files) {
     const file = entry.name;
-    if (!entry.isFile() || !file.endsWith(".md") || file === "MEMORY.md" || file.startsWith("."))
-      continue;
+    if (!entry.isFile() || !file.endsWith(".md") || file === "MEMORY.md" || file.startsWith(".")) continue;
     if (ws.shouldSkipSyncFile(`memory/${file}`)) continue;
     const memory = normalizedMemory(ws, file);
     // A finite chain ending at a live memory without a predecessor has a visible head.
