@@ -251,13 +251,6 @@ export class KaituOverviewService extends TypertRemoteService {
         : null;
     this.homeCache = ownHome ?? host.home ?? null;
     if (ownHome) setImmediate(() => ownHome.refreshDerived());
-    if (this.homeCache) {
-      setImmediate(() => {
-        if (this.disposed) return;
-        void prepareNoteIndex(this.workspace).catch((error) => ctx.logger.warn(String(error)));
-        void this.readLibraryLanding().catch((error) => ctx.logger.warn(String(error)));
-      });
-    }
     const ownFiles = host.files ? null : dshFiles(this.workspace);
     this.files = host.files ?? (ownFiles as ReturnType<typeof dshFiles>);
     const performWrite = this.write;
@@ -572,6 +565,10 @@ export class KaituOverviewService extends TypertRemoteService {
 
   @Remote("library")
   async library(query?: LibraryQuery): Promise<LibraryData> {
+    if (query?.prepareSearch && this.homeCache && !this.disposed) {
+      void prepareNoteIndex(this.workspace).catch((error) => this.ctx.logger.warn(String(error)));
+      void this.readLibraryLanding().catch((error) => this.ctx.logger.warn(String(error)));
+    }
     if (query?.section) return readLibrary(this.workspace, query);
     return this.readLibraryLanding();
   }

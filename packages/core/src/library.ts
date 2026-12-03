@@ -33,6 +33,8 @@ export interface InboxEntry {
 }
 export interface LibraryQuery {
   section?: "summary" | "inbox" | "notes" | "health";
+  /** The workbench has painted its first screen and can prepare search sources. */
+  prepareSearch?: boolean;
   before?: string;
   source?: string;
 }
