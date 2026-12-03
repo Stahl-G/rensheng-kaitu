@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 // @ts-expect-error Desktop entry points are shipped as native ESM.
 const { createSdkRuntime } = await import("../sdk-runtime.mjs");
 
@@ -51,6 +51,68 @@ process.stdout.write(process.argv[2] === 'catalog' ? '[]' : process.argv[2] === 
     expect((await sdk.settings()).configured).toBe(false);
   } finally {
     await sdk.closeSupport();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("SDK 启动时不预读凭据；子进程遵循平台缓存默认值及 Node 的显式设置", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kaitu-sdk-cache-"));
+  const app = join(root, "app");
+  const workspace = join(root, "workspace");
+  const cacheHome = process.platform === "darwin" ? join(root, "Library", "Caches") : join(root, "cache");
+  const cache = join(cacheHome, "kaitu-node-compile-cache");
+  const observation = join(root, "child.json");
+  const helper = join(root, "helper.mjs");
+  mkdirSync(app);
+  mkdirSync(workspace);
+  writeFileSync(join(app, "kaitu-ai.json"), JSON.stringify({ choice: "builtin", provider: "openai" }));
+  writeFileSync(
+    helper,
+    `
+    import { writeFileSync } from "node:fs";
+    import { getCompileCacheDir } from "node:module";
+    writeFileSync(${JSON.stringify(observation)}, JSON.stringify({
+      directory: process.env.NODE_COMPILE_CACHE, enabled: Boolean(getCompileCacheDir())
+    }));
+    process.stdout.write('{"configured":true}');
+  `,
+  );
+  const make = () =>
+    createSdkRuntime({
+      executable: process.execPath,
+      archive: root,
+      home: app,
+      workspace,
+      helper,
+      plugin: join(root, "unused-plugin"),
+      hostPlugin: join(root, "unused-host"),
+    });
+  try {
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("XDG_CACHE_HOME", cacheHome);
+    vi.stubEnv("LOCALAPPDATA", cacheHome);
+    vi.stubEnv("NODE_COMPILE_CACHE", undefined);
+    vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", undefined);
+    const sdk = make();
+    expect(existsSync(observation)).toBe(false);
+    expect(existsSync(cache)).toBe(false);
+    await sdk.settings();
+    const automatic = process.platform !== "win32";
+    expect(existsSync(cache)).toBe(automatic);
+    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual(
+      automatic ? { directory: cache, enabled: true } : { enabled: false },
+    );
+
+    const explicit = join(root, "explicit-cache");
+    vi.stubEnv("NODE_COMPILE_CACHE", explicit);
+    await make().settings();
+    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ directory: explicit, enabled: true });
+
+    vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
+    await make().settings();
+    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ directory: explicit, enabled: false });
+  } finally {
+    vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
   }
 });

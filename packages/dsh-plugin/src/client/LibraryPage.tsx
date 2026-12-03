@@ -97,6 +97,7 @@ export interface LibraryProps extends LearningServices, Pick<MediaServices, "loa
 }
 export function LibraryPage({
   searchLibraryNotes,
+  canSearch = true,
   query,
   onQuery,
   data,
@@ -113,6 +114,7 @@ export function LibraryPage({
   onOpenGoal,
 }: {
   searchLibraryNotes: LibraryProps["searchLibraryNotes"];
+  canSearch?: boolean;
   query: string;
   onQuery: (query: string) => void;
   onFile?: (file: File) => void;
@@ -135,26 +137,27 @@ export function LibraryPage({
   const [found, setFound] = useState<{ term: string; notes: NoteSearchResult[]; error?: string }>();
   useEffect(() => {
     const now = performance.now();
-    // 只从输入变化开始防抖；资料刷新要重查，但不能让同一个词再等一遍。
-    if (debounce.current.term !== term) debounce.current = { term, readyAt: now + 100 };
-    if (!term || !data) return;
-    const remaining = Math.max(0, Math.ceil(debounce.current.readyAt - now));
+    if (debounce.current.term !== term) debounce.current = { term, readyAt: now + 16 };
+    if (!canSearch || !term || !data) return;
     let active = true;
-    const timer = setTimeout(() => {
-      void searchLibraryNotes(term).then(
-        (notes) => {
-          if (active) setFound({ term, notes });
-        },
-        (error) => {
-          if (active) setFound({ term, notes: [], error: String(error) });
-        },
-      );
-    }, remaining);
+    const timer = setTimeout(
+      () => {
+        void searchLibraryNotes(term).then(
+          (notes) => {
+            if (active) setFound({ term, notes });
+          },
+          (error) => {
+            if (active) setFound({ term, notes: [], error: String(error) });
+          },
+        );
+      },
+      Math.max(0, Math.ceil(debounce.current.readyAt - now)),
+    );
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [term, searchLibraryNotes, data]);
+  }, [term, searchLibraryNotes, data, canSearch]);
   const [draft, setDraft] = useState("");
   const [draftOpen, setDraftOpen] = useState(false);
   const draftButton = useRef<HTMLButtonElement>(null);
@@ -172,6 +175,9 @@ export function LibraryPage({
   const goals = searching ? (overview?.plans.goals ?? []).filter((goal) => matches(goal.title)) : [];
   const notes = searching && found?.term === term ? found.notes : [];
   const searchingNotes = searching && found?.term !== term;
+  const searchStatus = found
+    ? t("正在搜索笔记正文…", "Searching note contents…")
+    : t("正在准备笔记索引…", "Preparing the note index…");
   const noteCount = searchingNotes ? "…" : found?.error ? t("未完成", "incomplete") : notes.length;
   return (
     <div className={styles.page}>
@@ -188,8 +194,8 @@ export function LibraryPage({
       {searching && !readError && (
         <section aria-label={t("搜索结果", "Search results")} className={styles.searchResults}>
           <h2>{t("搜索结果", "Search results")}</h2>
-          {!data || !overview ? (
-            <output>{t("正在读取资料…", "Loading…")}</output>
+          {!canSearch || !data || !overview ? (
+            <output>{canSearch && searchingNotes ? searchStatus : t("正在读取资料…", "Loading…")}</output>
           ) : (
             <>
               <output className={styles.meta}>
@@ -198,7 +204,7 @@ export function LibraryPage({
                   `Originals ${originals.length} · Goals ${goals.length} · Notes ${noteCount}${notes.length === 50 ? " (first 50)" : ""}`,
                 )}
               </output>
-              {searchingNotes && <output>{t("正在搜索笔记正文…", "Searching note contents…")}</output>}
+              {searchingNotes && <output>{searchStatus}</output>}
               {found?.term === term && found.error && <p role="alert">{found.error}</p>}
               {originals.map((item) => (
                 <button

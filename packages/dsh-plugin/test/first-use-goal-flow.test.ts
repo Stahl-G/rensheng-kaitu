@@ -42,7 +42,7 @@ test("输入框回车直接把目标带入手动采纳，并可完成及回读�
   const organize = vi.fn(async (source: string) => readOnboardingMatter(ws, source));
   const refresh = async () => {};
   const services = {
-    saveOnboardingMatter: (text: string) => saveOnboardingMatter(ws, text),
+    saveOnboardingMatter: vi.fn((text: string) => saveOnboardingMatter(ws, text)),
     organizeOnboardingMatter: organize,
     adoptOnboardingMatter: (source: string, draft: Parameters<typeof adoptOnboardingMatter>[2]) =>
       adoptOnboardingMatter(ws, source, draft),
@@ -83,20 +83,22 @@ test("输入框回车直接把目标带入手动采纳，并可完成及回读�
     expect(onboardingStatus(ws).choices?.storage).toBe(false);
     expect(app.root.findByType(OnboardingPage).props.step).toBe(1);
     const click = async (label: string) => {
-      await act(async () =>
-        app.root
-          .findAllByType("button")
-          .find((button) => button.children.includes(label))
-          ?.props.onClick(),
-      );
+      const button = app.root.findAllByType("button").find((item) => item.children.includes(label));
+      if (!button) throw new Error(`找不到按钮：${label}`);
+      await act(async () => button.props.onClick());
     };
     await click("保存并整理");
-    await vi.waitFor(() => expect(organize).toHaveBeenCalledOnce());
-    await vi.waitFor(() =>
-      expect(app.root.findAllByType("textarea").some((area) => area.props.value === goal)).toBe(true),
-    );
+    expect(services.saveOnboardingMatter).toHaveBeenCalledOnce();
+    await act(async () => {
+      await services.saveOnboardingMatter.mock.results[0].value;
+    });
+    expect(organize).toHaveBeenCalledOnce();
+    await act(async () => {
+      await organize.mock.results[0].value;
+    });
     const fields = app.root.findByType(OnboardingMatter).findAllByType("textarea");
-    expect(fields[0]?.props.value).toBe(goal);
+    expect(fields[0].props.disabled).toBe(false);
+    expect(fields[0].props.value).toBe(goal);
     await act(async () => fields[2]?.props.onChange({ target: { value: next } }));
     await click("采纳这个下一步");
     await vi.waitFor(() => expect(done).toHaveBeenCalled());
