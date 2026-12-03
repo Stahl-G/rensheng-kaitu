@@ -193,3 +193,72 @@ jobs:
           }
           JS
           HOME="$PWD/isolated-home" node after/packages/cli/probe.mjs
+      - name: Measure production news page
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk
+          python3 -m venv ui-env
+          ui-env/bin/pip -q install selenium
+          mkdir -p evidence
+          cat > bench/ui.py <<'PY'
+          from pathlib import Path
+          import os, subprocess as sp, time, re, json, signal, tempfile, shutil, base64
+          from selenium import webdriver
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.chrome.options import Options
+          from selenium.webdriver.support.ui import WebDriverWait
+          
+          root=Path.cwd()
+          def case(label, n, locale='en', width=1280, screenshot=False):
+              with tempfile.TemporaryDirectory(dir=root) as name:
+                  d=Path(name)
+                  ws=d/'workspace';home=d/'home';home.mkdir()
+                  shutil.copytree(root/'bench/seed',ws)
+                  env=dict(PATH=os.environ['PATH'],HOME=str(home),LANG='C.UTF-8',TZ='UTC',KAITU_LOCAL_STATE_DIR=str(d/'state'))
+                  with (d/'cli.log').open('w') as log:
+                      proc=sp.Popen(['node',str(root/label/'packages/cli/dist/main.js'),'ui','--dir',str(ws),'--no-open','--port','0'],env=env,stdout=log,stderr=log)
+                  opts=Options()
+                  opts.add_argument('--headless=new'); opts.add_argument('--no-sandbox'); opts.add_argument('--disable-background-networking')
+                  opts.add_experimental_option('prefs',{'intl.accept_languages':locale})
+                  driver=None
+                  try:
+                      driver=webdriver.Chrome(options=opts)
+                      driver.execute_cdp_cmd('Emulation.setDeviceMetricsOverride',dict(width=width,height=900 if width==1280 else 844,deviceScaleFactor=1,mobile=False))
+                      wait=WebDriverWait(driver,60,poll_frequency=.02)
+                      url=wait.until(lambda _:re.search(r'http://127\.0\.0\.1:\d+',(d/'cli.log').read_text()))[0]
+                      driver.get(url)
+                      def btn(a,b):
+                          return wait.until(lambda _:next((e for e in driver.find_elements(By.TAG_NAME,'button') if e.is_displayed() and e.text.strip() in (a,b)),False))
+                      for phase in ['cold','warm']:
+                          btn('开图','Explore').click()
+                          button=btn('资讯','News')
+                          start=time.perf_counter()
+                          button.click()
+                          wait.until(lambda _: any(e.is_displayed() for e in driver.find_elements(By.CSS_SELECTOR,'article h3 a')))
+                          result={'open':(time.perf_counter()-start)*1000}
+                          if screenshot:
+                              assert driver.execute_script('return innerWidth')==width
+                              assert driver.find_element(By.CSS_SELECTOR,'div[aria-label="资讯"] h1' if locale=='zh-CN' else 'div[aria-label="News"] h1').is_displayed()
+                              driver.save_screenshot(str(root/'evidence'/f'{label}-{width}-{locale}.png'))
+                              return
+                          result['scroll']=driver.execute_async_script("""const done=arguments[0], article=document.querySelector('article');let s=article.parentElement;while(s && !(s.scrollHeight>s.clientHeight && /(auto|scroll)/.test(getComputedStyle(s).overflowY)))s=s.parentElement;s=s||document.scrollingElement;let t=performance.now(),old=s.scrollTop;s.scrollBy({top:450,behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(()=>done(s.scrollTop>old?performance.now()-t:-1)))""")
+                          assert result['scroll']>=0
+                          button=btn('不相关','Not relevant');start=time.perf_counter();button.click();btn('撤销不相关','Undo not relevant');result['irrelevant']=(time.perf_counter()-start)*1000
+                          button=btn('加为 AI 建议','Add as an AI suggestion');start=time.perf_counter();button.click()
+                          wait.until(lambda _:any('AI' in e.text for e in driver.find_elements(By.TAG_NAME,'output')))
+                          result['try']=(time.perf_counter()-start)*1000
+                          assert 'proposed' in (ws/'me/STATUS.md').read_text()
+                          row=dict(label=label,n=n,phase=phase,**result)
+                          print('UI_SAMPLE',json.dumps(row),flush=True)
+                          with (root/'evidence/ui.jsonl').open('a') as f:f.write(json.dumps(row)+'\n')
+                          btn('今天','Today').click()
+                  except Exception:
+                      if driver:print(driver.find_element(By.TAG_NAME,'body').text[:2400],flush=True)
+                      print((d/'cli.log').read_text()[-1400:],flush=True);raise
+                  finally:
+                      if driver:driver.quit()
+                      proc.send_signal(signal.SIGINT)
+                      try:proc.wait(timeout=10)
+                      except sp.TimeoutExpired:proc.kill();proc.wait()
+          for label in ['after']:case(label,1)
+          HOME="$PWD/isolated-home" ui-env/bin/python bench/ui.py
