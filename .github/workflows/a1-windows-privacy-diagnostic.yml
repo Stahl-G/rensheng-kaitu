@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 1325de5a855a5e5836cc9d05b5b829ecffc20f39
+          ref: 8f1fb229f11d252b39d482d08f66e6a90d07cf3e
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -23,7 +23,7 @@ jobs:
       - name: Run five desktop suites per cache setting
         shell: pwsh
         run: |
-          $expected = '1325de5a855a5e5836cc9d05b5b829ecffc20f39'
+          $expected = '8f1fb229f11d252b39d482d08f66e6a90d07cf3e'
           if ((git rev-parse HEAD) -ne $expected) { throw 'Unexpected checkout' }
           $diag = Join-Path $env:RUNNER_TEMP 'a1-windows-measurement'
           New-Item -ItemType Directory $diag | Out-Null
