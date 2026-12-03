@@ -1,4 +1,4 @@
-name: I4 batch 28 immediate restore
+name: I4 countdown events in the workbench
 on:
   push:
     branches: [codex/1203b28-i4-inbox-measure]
@@ -253,6 +253,7 @@ jobs:
                   url=waitfor(lambda:re.search(r'http://127\.0\.0\.1:\d+',read(log)),90,proc)[0]
                   cmd=lambda path,obj=None:browser(port,base+path,obj)
                   js=lambda script:cmd('/execute/sync',{'script':script,'args':[]})
+                  cmd('/goog/cdp/execute',{'cmd':'Page.addScriptToEvaluateOnNewDocument','params':{'source':"""window.inboxEvents=[];const NativeEventSource=window.EventSource;window.EventSource=class extends NativeEventSource{constructor(url,options){super(url,options);if(new URL(url,location.href).pathname==='/api/events')this.addEventListener('inbox',e=>window.inboxEvents.push(Number(e.data)))}};"""}})
                   cmd('/url',{'url':url})
                   waitfor(lambda:js("return !!document.querySelector('#today-ask')"),90,proc)
                   if restore:
@@ -268,7 +269,7 @@ jobs:
                   start=clock()
                   js("""window.epoch=performance.now();window.timer=setInterval(()=>{const f=document.querySelector('#today-ask');if(!f)return;const text='I4 synthetic receipt '+window.taps.length;window.taps.push(text);window.tapStarts.set(text,performance.now());Object.getOwnPropertyDescriptor(Object.getPrototypeOf(f),'value').set.call(f,text);f.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(()=>f.closest('form')?.requestSubmit(),0)},1000);return true""")
                   rows=fixtures(ws,290)
-                  if not restore:
+                  if sys.argv[1]!='countdown' and not restore:
                       stamp=[]
                       def watch():
                           def visible():
@@ -278,6 +279,11 @@ jobs:
                           stamp.append(clock()-start)
                       watcher=threading.Thread(target=watch,daemon=True);watcher.start()
                   data=waitfor(lambda:js('return window.done?{counts:window.counts,clearMs:window.done-window.epoch}:null'),180,proc)
+                  if sys.argv[1]=='countdown':
+                      events=waitfor(lambda:js('return window.inboxEvents.at(-1)===0?window.inboxEvents:null'),10,proc)
+                      record(out/'countdown.jsonl',dict(label=label,n=n,events=events,**data))
+                      js('clearInterval(window.timer);return true')
+                      return
                   if restore:
                       js('clearInterval(window.timer);return true');cmd('/window',{'handle':new})
                       begin=clock()
@@ -307,7 +313,7 @@ jobs:
                           with u.urlopen(u.Request(f'http://127.0.0.1:{port}'+base,method='DELETE')):pass
                       finally:driver.terminate();driver.wait(timeout=15)
                   shutil.rmtree(case)
-          if sys.argv[1]=='pairs':
+          if sys.argv[1] in ('pairs','countdown'):
               for n in range(1,11):
                   for label in (['before','after'] if n%2 else ['after','before']):run(label,n)
           elif sys.argv[1]=='restore':
@@ -322,15 +328,11 @@ jobs:
       - name: Measure pairs
         if: success() || failure()
         run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" pairs' i4 "$PATH" "$PWD"
-      - name: Measure restore
-        if: success() || failure()
-        run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" restore' i4 "$PATH" "$PWD"
+          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" countdown' i4 "$PATH" "$PWD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: i4-queue
+          name: i4-countdown
           path: |
             evidence
             bench/seed-manifest.json
