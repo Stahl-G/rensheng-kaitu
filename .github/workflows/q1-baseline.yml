@@ -155,7 +155,8 @@ jobs:
           export KAITU_DIR="$RUNNER_TEMP/c3/bench/seed"
           d="$RUNNER_TEMP/c3"
           base=336b592d838b2cc7ac512a9c3bf7064341f59767
-          after=860cba9689a1b7d8c2a3bc6ae8e8b501ca6fd39a
+          after=ebb7c2ad2c8ba1e6b5878bb93eef347f3a12f5b9
+          git fetch --depth=1 origin "$after"
           for side in before after; do
             ref="$base"
             if [ "$side" = after ]; then ref="$after"; fi
@@ -178,7 +179,7 @@ jobs:
           cat > "$d/profile.mjs" <<'JS'
           import fs from "node:fs";
           import {syncBuiltinESMExports} from "node:module";
-          const v={walk:0,read:0,validate:0,snapshot:0};
+          const v={walk:0,read:0,validate:0,snapshot:0,overview:0};
           globalThis.q1profile=v;
           for(const [key,group] of Object.entries({readdirSync:"walk",lstatSync:"walk",statSync:"walk",readFileSync:"read"})){
            const fn=fs[key];fs[key]=function(...args){if(!v.active)return fn.apply(this,args);let start=performance.now();try{return fn.apply(this,args)}finally{v[group]+=performance.now()-start}}
@@ -194,6 +195,9 @@ jobs:
           cli=Path('packages/cli/dist/main.js')
           hist=core/'history.js'
           s=hist.read_text()
+          needle='const refreshed = refreshOverview(ws, now);'
+          assert s.count(needle)==1
+          s=s.replace(needle,'const overviewStart = performance.now(); '+needle+'globalThis.q1profile.overview+=performance.now()-overviewStart;')
           tok='export async function snapshot('
           assert tok in s
           hist.write_text(s.replace(tok,'''export async function snapshot(...args) {
@@ -226,7 +230,7 @@ jobs:
            if mode=='write':total=float(p.stdout.strip())
            if parity:return json.loads(p.stdout)['issues']
            v=json.loads(p.stderr.split('PROFILE')[-1])
-           return dict(total=total,walk=v['walk'],read=v['read'],validate=v['validate'],snapshot=v['snapshot'])
+           return dict(total=total,walk=v['walk'],read=v['read'],validate=v['validate'],snapshot=v['snapshot'],overview=v['overview'],version_io=v['snapshot']-v['overview'])
           modes=['all','me/STATUS.md','health','write']
           rows={}
           for n in range(10):
