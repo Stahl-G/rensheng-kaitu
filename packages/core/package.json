@@ -11,6 +11,34 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./workspace": {
+      "types": "./dist/workspace.d.ts",
+      "default": "./dist/workspace.js"
+    },
+    "./tasks": {
+      "types": "./dist/tasks.d.ts",
+      "default": "./dist/tasks.js"
+    },
+    "./records": {
+      "types": "./dist/records.d.ts",
+      "default": "./dist/records.js"
+    },
+    "./record-reference": {
+      "types": "./dist/record-reference.d.ts",
+      "default": "./dist/record-reference.js"
+    },
+    "./modules": {
+      "types": "./dist/modules.d.ts",
+      "default": "./dist/modules.js"
+    },
+    "./history": {
+      "types": "./dist/history.d.ts",
+      "default": "./dist/history.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "default": "./dist/errors.js"
+    },
     "./teaching-frame": {
       "types": "./dist/teaching-frame.d.ts",
       "default": "./dist/teaching-frame.js"
