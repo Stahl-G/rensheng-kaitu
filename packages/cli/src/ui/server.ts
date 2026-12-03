@@ -400,12 +400,13 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       void saveExternal(true).catch(reportError);
     }, delay);
   }
-  async function saveExternal(changedOnly = false) {
-    if (inboxVersions.length) await saveInboxVersions();
-    const result = versionQueue.then(() => {
-      saveQueued = false;
-      return saveExternalNow(changedOnly);
-    });
+  function saveExternal(changedOnly = false) {
+    const ready = inboxVersions.length ? saveInboxVersions() : versionQueue;
+    const result = ready
+      .finally(() => {
+        saveQueued = false;
+      })
+      .then(() => saveExternalNow(changedOnly));
     versionQueue = result.catch(() => {});
     return result;
   }
