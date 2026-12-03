@@ -24,7 +24,15 @@ const writeFile: typeof fs.promises.writeFile = async (path, data, options) => {
   }
 };
 
-export const historyGitFs: typeof fs = { ...fs, promises: { ...fs.promises, writeFile } };
+const promises = { ...fs.promises, writeFile };
+
+// Keep ordinary filesystem calls on Node's fs object. Only the async Git
+// writer gets an alternate implementation.
+export const historyGitFs = new Proxy(fs, {
+  get(target, property, receiver) {
+    return property === "promises" ? promises : Reflect.get(target, property, receiver);
+  },
+});
 
 export async function withHistoryLock<T>(directory: string, operation: () => Promise<T>): Promise<T> {
   await fs.promises.mkdir(directory, { recursive: true });
