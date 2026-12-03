@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type Workspace,
-  history,
   historyDirectory,
   inboxNotes,
   initWorkspace,
@@ -13,6 +12,7 @@ import {
 } from "@kaitu/core";
 import { expect, it, vi } from "vitest";
 import { startUi } from "../src/ui/server.js";
+import { observeSnapshots } from "./snapshot-completion.js";
 
 vi.mock("node:fs", async (original) => ({
   ...(await original<typeof import("node:fs")>()),
@@ -23,24 +23,27 @@ vi.mock("node:fs", async (original) => ({
 
 const git = createRequire(new URL("../../core/package.json", import.meta.url))("isomorphic-git");
 
-async function latestText(ws: Workspace) {
+async function latestText(ws: Workspace, oid: string) {
   const { blob } = await git.readBlob({
     fs,
     dir: ws.root,
     gitdir: historyDirectory(ws),
-    oid: (await history(ws))[0]?.oid,
+    oid,
     filepath: "me/synthetic.md",
   });
   return Buffer.from(blob).toString("utf8");
 }
 
-it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容可读回，退出保存删除且排除敏感状态", async () => {
+it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容可读回，退出保存删除且排除敏感状态", async ({
+  signal,
+}) => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-ui-continuous-"));
   let ui: Awaited<ReturnType<typeof startUi>> | undefined;
+  let commits: ReturnType<typeof observeSnapshots> | undefined;
   let editing: ReturnType<typeof setInterval> | undefined;
   try {
     const ws = await initWorkspace(root);
-    const before = (await history(ws))[0]?.oid;
+    commits = observeSnapshots(ws, signal);
     const written = new Set<string>();
     let sequence = 0;
     const edit = () => {
@@ -57,15 +60,16 @@ it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容
     });
     expect((await fetch(ui.url)).status).toBe(200);
     editing = setInterval(edit, 100);
-    await expect.poll(async () => (await history(ws))[0]?.oid, { timeout: 1800 }).not.toBe(before);
-    expect(written.has(await latestText(ws))).toBe(true);
+    expect(written.has(await latestText(ws, await commits.next()))).toBe(true);
     clearInterval(editing);
     editing = undefined;
     const final = "synthetic final\n";
     const beforeEdit = statSync(join(root, "me/synthetic.md"));
     writeFileSync(join(root, "me/synthetic.md"), final);
     utimesSync(join(root, "me/synthetic.md"), beforeEdit.atimeMs / 1000, beforeEdit.mtimeMs / 1000);
-    await expect.poll(() => latestText(ws)).toBe(final);
+    while ((await latestText(ws, await commits.next())) !== final) {
+      // A commit for the last interval edit may already be in flight.
+    }
     ws.writeJson(".kaitu/secrets.json", { synthetic: "never-version-this" }, { internal: true });
     rmSync(join(root, "me/synthetic.md"));
     await ui.close();
@@ -75,6 +79,7 @@ it("监听不可用时持续编辑仍自动保存，保留 mtime 的最终内容
     expect(await pendingWorkspaceFiles(ws)).toEqual([]);
   } finally {
     clearInterval(editing);
+    await commits?.close();
     await ui?.close();
     rmSync(root, { recursive: true, force: true });
   }

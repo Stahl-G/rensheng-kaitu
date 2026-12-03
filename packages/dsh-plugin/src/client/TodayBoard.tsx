@@ -93,8 +93,12 @@ export function TodayBoard({
   const setReceipt = () => board.expire();
   const [review, setReview] = useState(false);
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
-  const preview = data.data?.pending ?? [];
-  const suggestions = data.presentation?.proposedTasks ?? preview;
+  const decided =
+    receipt?.request.op === "adopt_task" || receipt?.request.op === "cancel_task"
+      ? receipt.step.id
+      : undefined;
+  const preview = (data.data?.pending ?? []).filter((item) => item.id !== decided);
+  const suggestions = data.presentation?.proposedTasks?.filter((item) => item.id !== decided) ?? preview;
   const hasMoreSuggestions = suggestions.length > preview.length;
   const field = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
@@ -194,11 +198,11 @@ export function TodayBoard({
           aria-expanded={review}
           onClick={() => setReview(!review)}
         >
-          <span>{t("7 天", "7 days")}</span>
+          <span>{t("7 天", "Days with results")}</span>
           {days.map((day) => (
             <i key={day} title={day} data-result={resultDays.has(day)} data-today={day === today} />
           ))}
-          <b>{activityDays ?? "—"}</b>
+          <b>{t(String(activityDays ?? "—"), `${activityDays ?? "—"} of 7`)}</b>
         </button>
       )}
       {today && review && (
@@ -232,7 +236,7 @@ export function TodayBoard({
       {shown ? (
         <section
           className={styles.actionCard}
-          data-done={!!receipt}
+          data-done={receipt?.request.op === "complete_next_result"}
           aria-label={t("当前事项", "Current step")}
         >
           <div className={styles.actionMeta}>

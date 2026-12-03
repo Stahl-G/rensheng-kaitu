@@ -86,7 +86,7 @@ describe("init / doctor / validate", () => {
     const ws = await freshWorkspace();
     expect(renderAgentsMd(ws).length).toBeLessThanOrEqual(4000);
     expect(ws.exists("SKILL.md")).toBe(false);
-    ws.writeText("AGENTS.md", `${ws.readText("AGENTS.md")}我喜欢简短的回答。\n`);
-    expect(renderAgentsMd(ws)).toMatch(/我喜欢简短的回答。\n$/);
+    ws.writeText("AGENTS.md", `${ws.readText("AGENTS.md")}\n\n我喜欢简短的回答。\n`);
+    expect(renderAgentsMd(ws)).toMatch(/重新生成时保留 -->\n\n\n我喜欢简短的回答。\n$/);
   });
 });

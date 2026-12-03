@@ -6,6 +6,7 @@ export function AskEvidence({ items, onToday }: { items: AskEvidenceItem[]; onTo
   const t = useT();
   if (!items.length) return null;
   const labels: Record<string, string> = {
+    kaitu_add_record: t("记录", "Record"),
     kaitu_memory_capture: t("记忆", "Memory"),
     kaitu_status: t("开图现状", "Kaitu status"),
     kaitu_life_map: t("足迹", "Footprints"),
@@ -43,10 +44,14 @@ export function AskEvidence({ items, onToday }: { items: AskEvidenceItem[]; onTo
             {rows.map((item) => (
               <details key={item.id} className={css.evidenceItem} data-state={item.state}>
                 <summary>
-                  <span className={css.evidenceTitle}>{item.target || labels[item.name] || item.name}</span>
+                  <span className={css.evidenceTitle}>
+                    {item.target ||
+                      labels[item.name] ||
+                      (lane === "write" ? t("记录", "Record") : t("来源", "Source"))}
+                  </span>
                   <span>{states[item.state]}</span>
                 </summary>
-                <pre>{item.detail || item.name}</pre>
+                {item.detail && <pre>{item.detail}</pre>}
                 {item.task && item.state === "proposed" && onToday && (
                   <button type="button" onClick={onToday}>
                     {t("到今天核对", "Review in Today")}

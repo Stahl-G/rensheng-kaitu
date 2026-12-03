@@ -707,7 +707,7 @@ export function TodayStart({
             onChange={(e) => setGoal(e.target.value)}
           />
           <button type="submit" className={`${css.btn} ${css["btn-strong"]}`} disabled={busy || !goal.trim()}>
-            {t("就是它", "That's it")}
+            {t("就是它", "Continue")}
           </button>
         </form>
         <div className={todayCss.topics}>
