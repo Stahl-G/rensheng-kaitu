@@ -1009,11 +1009,21 @@ async function resolveVersion(ws: Workspace, version: string): Promise<string> {
   }
 }
 
-async function restoreFiles(ws: Workspace, oid: string, prefix: string, cache: object) {
+async function restoreFiles(
+  ws: Workspace,
+  oid: string,
+  prefix: string,
+  cache: object,
+  trees: Map<string, TreeEntry[]>,
+) {
   const files = new Map<string, string>();
   const gitdir = historyDirectory(ws);
   async function walk(treeOid: string, directory: string): Promise<void> {
-    const { tree } = await git.readTree({ fs, dir: ws.root, gitdir, oid: treeOid, cache });
+    let tree = trees.get(treeOid);
+    if (!tree) {
+      ({ tree } = await git.readTree({ fs, dir: ws.root, gitdir, oid: treeOid, cache }));
+      trees.set(treeOid, tree);
+    }
     for (const entry of tree) {
       const file = directory + entry.path;
       const selected = !prefix || file === prefix || file.startsWith(`${prefix}/`);
@@ -1041,12 +1051,13 @@ export async function restore(
   const dir = ws.root;
   const head = await headOid(ws);
   const cache = {};
-  const targetFiles = await restoreFiles(ws, target, prefix, cache);
+  const trees = new Map<string, TreeEntry[]>();
+  const targetFiles = await restoreFiles(ws, target, prefix, cache, trees);
   let currentFiles =
     head === target
       ? targetFiles
       : head
-        ? await restoreFiles(ws, head, prefix, cache)
+        ? await restoreFiles(ws, head, prefix, cache, trees)
         : new Map<string, string>();
   if (prefix && !targetFiles.size && !currentFiles.size) {
     throw new KaituError(`版本 ${version.slice(0, 7)} 中没有 ${prefix}`, "NOT_FOUND");
@@ -1064,7 +1075,7 @@ export async function restore(
   const witness = deferred.has(ws) || batchDepth.get(ws) ? undefined : new RenameHistory(dir);
   await saveSnapshot(ws, "恢复前自动保存", opts.now ?? new Date(), { rename: witness });
   const savedHead = await headOid(ws);
-  if (savedHead && savedHead !== head) currentFiles = await restoreFiles(ws, savedHead, prefix, cache);
+  if (savedHead && savedHead !== head) currentFiles = await restoreFiles(ws, savedHead, prefix, cache, trees);
 
   let changed = 0;
   for (const f of currentFiles.keys()) {
@@ -1076,17 +1087,27 @@ export async function restore(
   }
   const gitdir = historyDirectory(ws);
   const io = historyObjectFs(gitdir);
+  const { createHash } = await import("node:crypto");
+  let sliceStart = performance.now();
   for (const [f, oid] of targetFiles) {
+    if (performance.now() - sliceStart > 8) {
+      await new Promise<void>((done) => setImmediate(done));
+      sliceStart = performance.now();
+    }
     if (ws.conflictCopy(f) || neverTrack(f) || ["OVERVIEW.md", "AGENT-README.md", "ORGANIZER.md"].includes(f))
       continue;
-    const { blob } = await git.readBlob({ fs: io, dir, gitdir, oid, cache });
+    const abs = ws.resolve(f, { internal: true });
+    const disk = fs.existsSync(abs) ? fs.readFileSync(abs) : undefined;
+    // Verify the working bytes against Git's blob identity, including any edits since the safety snapshot.
+    const matches =
+      disk && createHash("sha1").update(`blob ${disk.length}\0`).update(disk).digest("hex") === oid;
+    const blob = matches ? disk : (await git.readBlob({ fs: io, dir, gitdir, oid, cache })).blob;
     if (quarantineBankContent(ws, f, blob)) {
       fs.rmSync(ws.resolve(f), { force: true });
       invalidateHistoryFile(ws, f);
       continue;
     }
-    const abs = ws.resolve(f, { internal: true });
-    if (fs.existsSync(abs) && Buffer.compare(fs.readFileSync(abs), Buffer.from(blob)) === 0) continue;
+    if (matches) continue;
     if (f === ".kaitu/config.json") {
       const current = ws.readJson<{ state_dir?: string }>(f);
       const config = JSON.parse(Buffer.from(blob).toString("utf8"));
