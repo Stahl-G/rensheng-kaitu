@@ -238,13 +238,19 @@ export function readNews(ws: Workspace, now = new Date(), options: { partial?: b
   const zone = ws.timeZone();
   const date = localDate(now, zone);
   const firstDay = shiftDate(date, -2);
+  // A UTC instant can fall on an adjacent local date. Only this narrow band needs
+  // a timezone conversion, including days when the workspace observes a DST change.
+  const earliest = Date.parse(firstDay) - 86_400_000;
+  const earliestTrend = Date.parse(date) - 86_400_000;
+  const latestTrend = Date.parse(date) + 2 * 86_400_000;
   const recent = (readRecords(ws, "news_item", { onError }).filter(readable("news_item")) as NewsItem[])
     .flatMap((row) => {
       const field = row.published_at == null ? "ts" : "published_at";
       const timestamp = row.published_at ?? row.ts;
       const published = parseTs(timestamp);
+      if (published.getTime() < earliest || published > now) return [];
       const day = localDate(published, zone);
-      if (day < firstDay || published > now) return [];
+      if (day < firstDay) return [];
       // 页面按日期前缀分组。只换算跨日时间的展示值，存档保留原始偏移和精度。
       return timestamp.startsWith(day) ? [row] : [{ ...row, [field]: displayLocalTime(timestamp, zone) }];
     })
@@ -269,7 +275,12 @@ export function readNews(ws: Workspace, now = new Date(), options: { partial?: b
     feedback: readNewsFeedback(ws),
     picked,
     trends: (
-      readRecords(ws, "trend", { from: date, to: date, onError }).filter(readable("trend")) as Trend[]
+      readRecords(ws, "trend", { onError })
+        .filter((row) => {
+          const at = parseTs(row.ts);
+          return at.getTime() >= earliestTrend && at.getTime() < latestTrend && localDate(at, zone) === date;
+        })
+        .filter(readable("trend")) as Trend[]
     ).reverse(),
     others: fresh.filter((row) => !chosen.has(row.id)),
     sources,

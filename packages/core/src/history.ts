@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import git, { type TreeEntry } from "isomorphic-git";
@@ -1168,7 +1169,6 @@ export async function restore(
   }
   const gitdir = historyDirectory(ws);
   const io = historyObjectFs(gitdir);
-  const { createHash } = await import("node:crypto");
   let sliceStart = performance.now();
   for (const [f, oid] of targetFiles) {
     if (performance.now() - sliceStart > 8) {
