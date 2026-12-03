@@ -1,13 +1,41 @@
 import { readdirSync } from "node:fs";
 import { type ReadWarning, readIssue } from "./errors.js";
-import { buildHealthDashboard, estimated } from "./health-dashboard.js";
+import { aiEstimated, buildHealthDashboard, estimated } from "./health-dashboard.js";
 import type { Pose } from "./photos.js";
 import type { StoredRecord } from "./records.js";
 import { dailyRecordTotals, workoutSessions } from "./status.js";
 import type { Task } from "./tasks.js";
 import { localDate, parseTs, shiftDate } from "./time.js";
-import { type NextItem, readWorkbench } from "./workbench.js";
+import { type ModuleStatus, type NextItem, readWorkbenchInputs } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
+
+const healthRecordTypes = new Set([
+  "task",
+  "workout",
+  "meal",
+  "sleep",
+  "activity",
+  "metric",
+  "photo",
+  "mood",
+  "symptom",
+  "heart_notification",
+]);
+
+function readHealthInputs(ws: Workspace, now: Date) {
+  const timeZone = ws.timeZone();
+  const inputs = readWorkbenchInputs(ws, healthRecordTypes);
+  const status = inputs.readDocument<ModuleStatus>("health/STATUS.md", { updated: null }).data;
+  return {
+    warnings: inputs.allWarnings(),
+    timeZone,
+    today: localDate(now, timeZone),
+    records: inputs.records,
+    status,
+    rules: inputs.rules.data,
+    goals: inputs.goals,
+  };
+}
 
 function part(row: StoredRecord): string | null {
   if (typeof row.body_part === "string") return row.body_part;
@@ -25,7 +53,42 @@ function part(row: StoredRecord): string | null {
   );
 }
 
-function cloudWorkouts(ws: Workspace, warnings: ReadWarning[]) {
+function cloudWorkouts(ws: Workspace, warnings: ReadWarning[], workouts: StoredRecord[]) {
+  const attributed = new Map<string, string>();
+  const pending = new Set(workouts.filter((row) => row.by !== "user").map((row) => row.id));
+  const receipts = ".kaitu/inbox-records.json";
+  if (pending.size && ws.exists(receipts)) {
+    const agents = ws.scanParsed(receipts, "health-workout-agents", (text) => {
+      const found = new Map<string, string>();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        return found;
+      }
+      if (!parsed || typeof parsed !== "object") return found;
+      for (const receipt of Object.values(parsed)) {
+        if (
+          typeof receipt?.agent !== "string" ||
+          !receipt.agent ||
+          receipt.agent.includes("、") ||
+          !Array.isArray(receipt.records)
+        )
+          continue;
+        for (const item of receipt.records)
+          if (item?.type === "workout" && typeof item.id === "string") found.set(item.id, receipt.agent);
+      }
+      return found;
+    });
+    for (const id of pending) {
+      const agent = agents?.get(id);
+      if (agent) {
+        attributed.set(id, agent);
+        pending.delete(id);
+      }
+    }
+  }
   const rows: Record<string, unknown>[] = [];
   function walk(dir: string) {
     if (!ws.exists(dir)) return;
@@ -55,8 +118,8 @@ function cloudWorkouts(ws: Workspace, warnings: ReadWarning[]) {
       }
     }
   }
-  walk("inbox/processed");
-  return rows;
+  if (pending.size) walk("inbox/processed");
+  return { attributed, rows };
 }
 
 type CompleteHealthPage = ReturnType<typeof buildHealthPage>;
@@ -79,8 +142,8 @@ export function readHealthPage(ws: Workspace, now = new Date()): HealthPageData 
 }
 
 function buildHealthPage(ws: Workspace, now: Date) {
-  const data = readWorkbench(ws, now);
-  const statusNext = data.statuses.find((s) => s.file === "health/STATUS.md")?.data.next ?? [];
+  const data = readHealthInputs(ws, now);
+  const statusNext = data.status.next ?? [];
   const tasks = (data.records.task ?? []) as Task[];
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const references = new Set(statusNext.map((item) => item.ref ?? item.id));
@@ -123,10 +186,12 @@ function buildHealthPage(ws: Workspace, now: Date) {
   const workouts = records("workout").filter(
     (row) => Date.parse(row.ts) >= trainingEarliest && day(row.ts) >= trainingFrom,
   );
-  const cloud = cloudWorkouts(ws, data.warnings);
+  const cloud = cloudWorkouts(ws, data.warnings, workouts);
   const recorder = (row: StoredRecord) => {
     if (row.by === "user") return "你";
-    const archived = cloud.find(
+    const agent = cloud.attributed.get(row.id);
+    if (agent) return `云端 Agent · ${agent}`;
+    const archived = cloud.rows.find(
       (r) =>
         r.exercise === row.exercise && (r.session_id ? r.session_id === row.session_id : r.ts === row.ts),
     );
@@ -160,7 +225,15 @@ function buildHealthPage(ws: Workspace, now: Date) {
         duration: typeof r.duration_min === "number" ? r.duration_min : null,
         kcal: typeof r.kcal === "number" ? r.kcal : null,
         avgHr: typeof r.avg_hr === "number" ? r.avg_hr : null,
-        pace: typeof r.avg_pace_s_per_km === "number" ? r.avg_pace_s_per_km : null,
+        pace:
+          typeof r.avg_pace_s_per_km === "number"
+            ? r.avg_pace_s_per_km
+            : r.modality === "cardio" &&
+                typeof r.duration_min === "number" &&
+                typeof r.distance_km === "number" &&
+                r.distance_km > 0
+              ? (r.duration_min * 60) / r.distance_km
+              : null,
         recorder: recorder(r),
         estimated: estimated(r),
       })),
@@ -190,12 +263,13 @@ function buildHealthPage(ws: Workspace, now: Date) {
   const max = weights.length ? Math.max(...weights.map((w) => w.weight)) : null;
   const daily = (type: string, field: string, count: number, dateField = "ts", divisor = 1) => {
     const rows = type === "meal" ? meals : records(type, dateField);
-    const totals = dailyRecordTotals(rows, data.timeZone, field, dateField, divisor);
-    return dates(count).map((date) => ({
-      date,
-      value: totals.get(date) ?? null,
-      estimated: rows.some((r) => day(r[dateField]) === date && estimated(r)),
-    }));
+    const window = dates(count);
+    const estimates = new Set<string>();
+    const totals = dailyRecordTotals(rows, data.timeZone, field, dateField, divisor, {
+      from: window[0],
+      estimates,
+    });
+    return window.map((date) => ({ date, value: totals.get(date) ?? null, estimated: estimates.has(date) }));
   };
   const activity = records("activity");
   const metrics = new Map<string, StoredRecord[]>();
@@ -215,7 +289,7 @@ function buildHealthPage(ws: Workspace, now: Date) {
       week: thisWeek.length ? thisWeek.length : null,
       month: thisMonth.length ? thisMonth.length : null,
       previousMonth: lastMonth.length ? lastMonth.length : null,
-      rule: data.rules.data.training ?? null,
+      rule: data.rules.training ?? null,
       topPart: topPart ? { name: topPart[0], count: topPart[1] } : null,
       lift: lift
         ? {
@@ -246,7 +320,7 @@ function buildHealthPage(ws: Workspace, now: Date) {
     nutrition: {
       calories: daily("meal", "kcal", 7),
       protein: daily("meal", "protein_g", 7),
-      target: data.rules.data.nutrition?.protein_g ?? null,
+      target: data.rules.nutrition?.protein_g ?? null,
       meals: meals
         .filter((r) => day(r.ts) >= from)
         .reverse()
@@ -257,6 +331,8 @@ function buildHealthPage(ws: Workspace, now: Date) {
           items: (r.items as { name: string }[]).map((item) => item.name).join("、"),
           kcal: typeof r.kcal === "number" ? r.kcal : null,
           protein: typeof r.protein_g === "number" ? r.protein_g : null,
+          ...(typeof r.uncertainty === "number" && r.uncertainty > 0 ? { uncertainty: r.uncertainty } : {}),
+          ...(aiEstimated(r) ? { aiEstimated: true } : {}),
           estimated: estimated(r),
         })),
     },

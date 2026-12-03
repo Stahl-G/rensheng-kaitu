@@ -10,6 +10,7 @@ import {
   updateRecord,
 } from "../src/index.js";
 import { holdOverview } from "../src/overview.js";
+import { dailyRecordTotals } from "../src/status.js";
 import { localTimeToInstant } from "../src/time.js";
 import { freshWorkspace, workout } from "./helpers.js";
 
@@ -78,4 +79,62 @@ it("健康建议沿用 N1 采纳和拒绝，过期状态摘要不复活已处理
   });
   expect(ws.readText("health/STATUS.md")).toContain("保留原文");
   ws.writeText("health/STATUS.md", before);
+});
+
+it("健康页保留热量误差、AI 来源及没有设备配速时的同项目平均配速", async () => {
+  const ws = await freshWorkspace();
+  holdOverview(ws);
+  const ts = "2026-11-30T10:00:00+08:00";
+  addRecord(ws, "meal", {
+    ts,
+    meal: "早",
+    items: [{ name: "燕麦" }],
+    kcal: 420,
+    protein_g: 23,
+    uncertainty: 45,
+    source: "nut-ai",
+  });
+  const record = addRecord(
+    ws,
+    "workout",
+    { ts, modality: "cardio", exercise: "慢跑", distance_km: 5, duration_min: 27 },
+    { by: "agent" },
+  );
+  ws.writeJson(
+    ".kaitu/inbox-records.json",
+    { "run.records.jsonl": { agent: "合成教练", records: [{ type: "workout", id: record.record.id }] } },
+    { internal: true },
+  );
+  const page = readHealthPage(ws, new Date("2026-11-30T12:00:00+08:00"));
+  expect(page.nutrition.meals[0]).toMatchObject({ estimated: true, uncertainty: 45, aiEstimated: true });
+  expect(page.training.recent[0]?.exercises[0]).toMatchObject({
+    pace: 324,
+    recorder: "云端 Agent · 合成教练",
+  });
+});
+
+it("按当地日期累计，夏令时回拨的两笔、零值与估算来源分别保留", async () => {
+  const ws = await freshWorkspace("America/New_York");
+  holdOverview(ws);
+  const meal = (ts: string, source: string, protein_g: number) =>
+    addRecord(ws, "meal", { ts, meal: "早", items: [{ name: "测试" }], kcal: 50, source, protein_g }).record;
+  const rows = [
+    meal("2026-11-01T03:59:59Z", "manual", 99),
+    meal("2026-11-01T05:30:00Z", "manual", 0),
+    meal("2026-11-01T06:30:00Z", "ai-estimate", 7),
+    meal("2026-11-02T07:00:00Z", "estimate", 0),
+  ];
+  const estimates = new Set<string>();
+  const totals = dailyRecordTotals(rows, ws.timeZone(), "protein_g", "ts", 1, {
+    from: "2026-11-01",
+    estimates,
+  });
+  expect([...totals]).toEqual([
+    ["2026-11-01", 7],
+    ["2026-11-02", 0],
+  ]);
+  expect([...estimates]).toEqual(["2026-11-01", "2026-11-02"]);
+  const page = readHealthPage(ws, new Date("2026-11-02T12:00:00Z"));
+  expect(page.nutrition.meals.find((r) => r.id === rows[2]?.id)?.aiEstimated).toBe(true);
+  expect(page.nutrition.meals.find((r) => r.id === rows[3]?.id)?.aiEstimated).toBeUndefined();
 });

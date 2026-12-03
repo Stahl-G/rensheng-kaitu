@@ -104,6 +104,7 @@ import {
   organizerStatus,
   pasteDirections,
   pasteOnboardingMatter,
+  prepareLibraryLanding,
   prepareNoteIndex,
   previewExperienceBatch,
   previewOnboardingImport,
@@ -225,6 +226,7 @@ export class KaituOverviewService extends TypertRemoteService {
   private readonly files: ReturnType<typeof dshFiles>;
   private readonly homeCache: ReturnType<typeof createHomeCache> | null;
   private readonly homeListeners = new Set<() => void>();
+  private librarySnapshot?: { root: string; state: HomeState; pending: Promise<LibraryData> };
   private disposed = false;
   private slots: Promise<void> = Promise.resolve();
 
@@ -254,6 +256,7 @@ export class KaituOverviewService extends TypertRemoteService {
     this.files = host.files ?? (ownFiles as ReturnType<typeof dshFiles>);
     const performWrite = this.write;
     const invalidate = () => {
+      this.librarySnapshot = undefined;
       this.files.invalidate();
       this.homeCache?.invalidate();
       host.changed?.();
@@ -547,15 +550,31 @@ export class KaituOverviewService extends TypertRemoteService {
     return process.env.DSH_CLIENT_VERSION?.trim() || null;
   }
 
+  private readLibraryLanding(): Promise<LibraryData> {
+    const state = this.homeCache?.read();
+    if (!state) return Promise.resolve(readLibrary(this.workspace));
+    const root = this.workspace.root;
+    const snapshot = this.librarySnapshot;
+    if (snapshot?.root === root && snapshot.state === state) return snapshot.pending;
+    const pending = prepareLibraryLanding(
+      this.workspace,
+      () => !this.disposed && this.workspace.root === root,
+    );
+    this.librarySnapshot = { root, state, pending };
+    void pending.catch(() => {
+      if (this.librarySnapshot?.pending === pending) this.librarySnapshot = undefined;
+    });
+    return pending;
+  }
+
   @Remote("library")
   async library(query?: LibraryQuery): Promise<LibraryData> {
-    const result = readLibrary(this.workspace, query);
-    if (!query?.section && !this.disposed) {
-      // No indexing on app launch or unrelated sections. A real search joins the same
-      // operation; if the optional warm-up fails it retries/reports through the normal path.
-      void prepareNoteIndex(this.workspace).catch(() => {});
+    if (query?.prepareSearch && this.homeCache && !this.disposed) {
+      void prepareNoteIndex(this.workspace).catch((error) => this.ctx.logger.warn(String(error)));
+      void this.readLibraryLanding().catch((error) => this.ctx.logger.warn(String(error)));
     }
-    return result;
+    if (query?.section) return readLibrary(this.workspace, query);
+    return this.readLibraryLanding();
   }
 
   @Remote("libraryDocument")
