@@ -218,24 +218,6 @@ jobs:
            z=run(cli('after')+['upgrade','--json-out'],e)
            assert z[0]==0,z[-1]
           base=manifest(seed)
-          for n in range(10):
-           for variant in (['before','after'] if n%2==0 else ['after','before']):
-            with tempfile.TemporaryDirectory(dir=p) as td:
-             box=Path(td);e=env(box);root=box/'home/kaitu';shutil.copytree(seed,root)
-             folder=box/'My Drive';folder.mkdir()
-             for step,args in [('enable',['sync','enable','drive','--dir',str(folder)]),('disable',['drive','disable','--to',str(root)])]:
-              z=run(cli(variant)+args+['--json-out'],e)
-              assert z[0]==0,z[-1]
-              status=json.loads(z[3]); phases=z[4].splitlines()
-              if variant=='after': assert phases==['正在迁移资料…','盘点','存版本','搬移','存版本','检查'],phases
-              if step=='disable':
-                      actual=manifest(root)
-                      assert status['root']==str(root) and all(actual.get(k)==v for k,v in base.items())
-              print('PROGRESS',json.dumps(dict(round=n,variant=variant,step=step,first=z[1],total=z[2],phases=phases),ensure_ascii=False),flush=True)
-             # Measure the legacy drive alias independently using a fresh restored workspace.
-             z=run(cli(variant)+['drive','enable','--drive-dir',str(folder),'--json-out'],e)
-             assert z[0]==0,z[-1]
-             print('PROGRESS',json.dumps(dict(round=n,variant=variant,step='drive-enable',first=z[1],total=z[2]),ensure_ascii=False),flush=True)
           def desktop(variant):
            with tempfile.TemporaryDirectory(dir=p) as td:
             box=Path(td);e=env(box);root=box/'home/kaitu';shutil.copytree(seed,root)
@@ -265,6 +247,25 @@ jobs:
             if variant=='after':assert z[0]==0 and ' workspace\n' in log and restored and not changed,z
             else:assert ' workspace\n' not in log,z
           for variant in ['before','after']:desktop(variant)
+          for n in range(10):
+           for variant in (['before','after'] if n%2==0 else ['after','before']):
+            with tempfile.TemporaryDirectory(dir=p) as td:
+             box=Path(td);e=env(box);root=box/'home/kaitu';shutil.copytree(seed,root)
+             folder=box/'My Drive';folder.mkdir()
+             for step,args in [('enable',['sync','enable','drive','--dir',str(folder)]),('disable',['drive','disable','--to',str(root)])]:
+              z=run(cli(variant)+args+['--json-out'],e)
+              assert z[0]==0,z[-1]
+              status=json.loads(z[3]); phases=z[4].splitlines()
+              if variant=='after': assert phases==['正在迁移资料…','盘点','存版本','搬移','存版本','检查'],phases
+              if step=='disable':
+                      actual=manifest(root)
+                      assert status['root']==str(root) and all(actual.get(k)==v for k,v in base.items())
+              print('PROGRESS',json.dumps(dict(round=n,variant=variant,step=step,first=z[1],total=z[2],phases=phases),ensure_ascii=False),flush=True)
+             # Measure the legacy drive alias independently using a fresh restored workspace.
+             alias=box/'alias';alias.mkdir()
+            z=run(cli(variant)+['drive','enable','--drive-dir',str(alias),'--json-out'],e)
+             assert z[0]==0,z[-1]
+             print('PROGRESS',json.dumps(dict(round=n,variant=variant,step='drive-enable',first=z[1],total=z[2]),ensure_ascii=False),flush=True)
           YVERIFY
           python3 "$YBASE/verify.py"
       - name: Clean isolated data
