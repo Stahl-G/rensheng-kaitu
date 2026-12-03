@@ -1,4 +1,4 @@
-name: M4 MCP baseline
+name: M4 MCP baseline and snapshot timing
 on:
   push:
     branches: [codex/1202b26-m4-mcp-measure]
@@ -151,52 +151,65 @@ jobs:
           export HOME="$RUNNER_TEMP/c3/home"
           python "$RUNNER_TEMP/c3/bench/seed.py"
           python -c 'import json,sys;assert json.load(open(sys.argv[1]))["jsonl_sha256_path_nul_bytes_nul"]=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"' "$RUNNER_TEMP/c3/bench/seed-manifest.json"
+          cat > "$RUNNER_TEMP/c3/profile.mjs" <<'JS'
+          import {registerHooks} from 'node:module';
+          import {appendFileSync} from 'node:fs';
+          const trace=process.env.M4_TRACE;
+          globalThis.m4End=(label,start)=>appendFileSync(trace,JSON.stringify([label,performance.now()-start])+'\n');
+          registerHooks({load(url,context,next){
+           const result=next(url,context);
+           if (!url.endsWith('/core/dist/history.js')) return result;
+           let source=String(result.source);
+           const match=/export async function snapshotNow\(([^)]*\([^)]*\)[^)]*|[^)]*)\)\s*\{/.exec(source);
+           if (!match) throw Error('snapshotNow probe location missing');
+           const nextFn=source.indexOf('async function saveSnapshot(',match.index);
+           const end=source.lastIndexOf('}',nextFn);
+           source=source.slice(0,end)+'}finally{globalThis.m4End("snapshot",m4Start)}'+source.slice(end);
+           const pos=match.index+match[0].length;
+           return {...result,source:source.slice(0,pos)+'const m4Start=performance.now();try{'+source.slice(pos)};
+          }});
+          JS
           cat > packages/cli/m4-probe.mjs <<'JS'
           import {Client} from '@modelcontextprotocol/sdk/client/index.js';
           import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
           import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
           import {spawn,execFileSync} from 'node:child_process';
           import {randomBytes} from 'node:crypto';
-          import {cpSync,writeFileSync} from 'node:fs';
+          import {cpSync,writeFileSync,rmSync,readFileSync,existsSync,mkdirSync} from 'node:fs';
           import {once} from 'node:events';
           import {createInterface} from 'node:readline';
           import assert from 'node:assert/strict';
-          const base=process.env.RUNNER_TEMP+'/c3';
-          const cli=process.cwd()+'/packages/cli/dist/main.js';
-          for(const mode of ['stdio','http']){
-           const dir=base+'/'+mode;
+          const base=process.env.RUNNER_TEMP+'/c3',cli=process.cwd()+'/packages/cli/dist/main.js';
+          const cases=[['status',{}],['record_list',{type:'workout',from:'2026-11-26',to:'2026-12-02'}],['news_read',{}],['onboarding_status',{}],['record_add',{type:'workout',data:{exercise:'合成跑步',modality:'cardio',duration_min:25}}],['record_add',{type:'meal',data:{meal:'午',items:[{name:'合成食材',grams:80}],kcal:350,protein_g:15}}]];
+          for(let round=0;round<10;round++)for(const mode of ['stdio','http'])for(const arm of round%2?['profile','native']:['native','profile']){
+           const dir=base+'/work',home=base+'/isolated',trace=home+'/spans';
+           rmSync(dir,{recursive:true,force:true});rmSync(home,{recursive:true,force:true});mkdirSync(home);
            cpSync(base+'/bench/seed',dir,{recursive:true});
-           const env={HOME:process.env.HOME,PATH:process.env.PATH,KAITU_LOCAL_STATE_DIR:base+'/state-'+mode,LANG:'C.UTF-8'};
+           const env={HOME:home,PATH:process.env.PATH,KAITU_LOCAL_STATE_DIR:home+'/state',LANG:'C.UTF-8',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',M4_TRACE:trace};
            const token=randomBytes(32).toString('hex');
            writeFileSync(dir+'/.kaitu/secrets.json',JSON.stringify({mcp_token:token}));
-           const args=[cli,'mcp','--dir',dir];
-           const client=new Client({name:'m4-fixture',version:'1'});
-           let proc,transport,log='';
-           const t=performance.now();
+           const args=[...(arm==='profile'?['--import',base+'/profile.mjs']:[]),cli,'mcp','--dir',dir];
+           const client=new Client({name:'m4-fixture',version:'1'});let proc,transport,log='';
+           const t=performance.now(),versions=[];
            try{
            if(mode==='http'){
             proc=spawn(process.execPath,[...args,'--http','--port','0'],{env,stdio:['ignore','ignore','pipe']});
             proc.stderr.on('data',b=>log+=b);
-            const lines=createInterface({input:proc.stderr});
-            let url;
+            const lines=createInterface({input:proc.stderr});let url;
             for await(const l of lines){url=l.match(/http:\/\/127\.0\.0\.1:\d+\/mcp/)?.[0];if(url)break;}
-            assert.ok(url);
-            transport=new StreamableHTTPClientTransport(new URL(url),{requestInit:{headers:{Authorization:'Bearer '+token}}});
-           }else{
-            transport=new StdioClientTransport({command:process.execPath,args,env,stderr:'pipe'});
-            transport.stderr.on('data',b=>log+=b);
-           }
-           await client.connect(transport);
-           const {tools}=await client.listTools();
-           const cases=[['status',{}],['record_list',{type:'workout',from:'2026-11-26',to:'2026-12-02'}],['news_read',{}],['onboarding_status',{}],['record_add',{type:'workout',data:{exercise:'合成跑步',modality:'cardio',duration_min:25}}],['record_add',{type:'meal',data:{meal:'午',items:[{name:'合成食材',grams:80}],kcal:350}}]];
-           assert.ok(cases.every(([name])=>tools.some(t=>t.name===name)));
-           console.log('READY',mode,(performance.now()-t).toFixed(2));
-           for(const [name,args] of cases){
-           const times=[];for(let i=0;i<10;i++){const start=performance.now();const result=await client.callTool({name,arguments:args});times.push(+(performance.now()-start).toFixed(2));assert.ok(!result.isError,JSON.stringify(result.content).slice(0,200));}
-           console.log('TIMES',mode,name,args.type??'-',JSON.stringify(times));
-           }
+            assert.ok(url);transport=new StreamableHTTPClientTransport(new URL(url),{requestInit:{headers:{Authorization:'Bearer '+token}}});
+           }else{transport=new StdioClientTransport({command:process.execPath,args,env,stderr:'pipe'});transport.stderr.on('data',b=>log+=b);}
+           await client.connect(transport);const {tools}=await client.listTools();assert.ok(cases.every(([name])=>tools.some(t=>t.name===name)));
+           const ready=performance.now()-t;
+           const timings={};
+           for(const [name,args] of cases){const label=name+(name==='record_add'?'.'+args.type:'');timings[label]=[];
+           for(let j=0;j<2;j++){const start=performance.now();const result=await client.callTool({name,arguments:args});timings[label].push(+(performance.now()-start).toFixed(2));
+           assert.ok(!result.isError,JSON.stringify(result.content).slice(0,200));if(name==='record_add')versions.push(JSON.parse(result.content[0].text).version);}}
+           const git=(...a)=>execFileSync('git',['--git-dir',dir+'/.kaitu/history.git',...a],{encoding:'utf8'}).trim();
+           const actual=git('rev-list','--max-count=4','HEAD').split('\n').reverse();assert.deepEqual(versions,actual);assert.equal(new Set(versions).size,4);
+           const spans=existsSync(trace)?readFileSync(trace,'utf8').trim().split('\n').map(l=>JSON.parse(l)[1]):[];if(arm==='profile')assert.equal(spans.length,4);
+           console.log('M4_SAMPLE',JSON.stringify({round,mode,arm,ready,timings,spans,versionsChecked:4}));
            }finally{await client.close();if(proc && proc.exitCode===null){const done=once(proc,'exit');proc.kill();await done;}assert.ok(!log.includes(token));}
-           const count=Number(execFileSync('git',['--git-dir',dir+'/.kaitu/history.git','rev-list','--count','HEAD'],{encoding:'utf8'}));console.log('VERSIONS',mode,count);assert.equal(count,21);
           }
           JS
           node packages/cli/m4-probe.mjs
