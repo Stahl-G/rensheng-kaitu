@@ -10,7 +10,8 @@ import { type BatchOptions, type Candidate, candidate, importBatch } from "./bat
 const MAX_SAMPLES = 100000;
 const MAX_RECORDS = 20000;
 const MAX_BYTES = 32 * 1024 * 1024;
-const MAX_EXPANDED_BYTES = 128 * 1024 * 1024;
+const MAX_EXPORT_BYTES = 3 * 1024 ** 3;
+const MAX_AUXILIARY_BYTES = 128 * 1024 ** 2;
 function importLimit(message: string): never {
   throw new KaituError(message, "IMPORT_LIMIT");
 }
@@ -186,9 +187,13 @@ export interface HealthWindow {
   exportedAt: Date;
 }
 
-export function healthCandidates(zone: string, window?: HealthWindow) {
+export function healthCandidates(zone: string, window?: HealthWindow, streaming = false) {
   const candidates: Candidate[] = [];
   let samples = 0;
+  let retained = 0;
+  function reserve() {
+    if (streaming && ++retained > MAX_SAMPLES) importLimit("健康导入的中间数据超过 100000 项");
+  }
   function emit(...items: Candidate[]) {
     if (candidates.length + items.length > MAX_RECORDS) importLimit("健康导入超过 20000 条输出记录");
     candidates.push(...items);
@@ -198,7 +203,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
   const daily = new Map<string, Map<string, Map<string, number>>>();
   const sleep = new Map<string, (Segment & { stage: SleepStageName })[]>();
   function add(sample: HealthSample) {
-    if (++samples > MAX_SAMPLES) importLimit("健康文件超过 100000 个样本");
+    if (!streaming && ++samples > MAX_SAMPLES) importLimit("健康文件超过 100000 个样本");
     const span = +parseTs(sample.end) - +parseTs(sample.start);
     if (span < 0 || span > 7 * 86400000) importLimit("健康样本时间跨度须在 7 天以内");
     const type = sample.type;
@@ -294,6 +299,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
       const end = parseTs(sample.end).getTime();
       if (end < +start) throw new Error("Invalid sleep interval");
       const segments = sleep.get(source) ?? [];
+      reserve();
       segments.push({ start: +start, end, stage });
       sleep.set(source, segments);
       return;
@@ -350,6 +356,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
         break;
       case "BloodPressureSystolic":
       case "BloodPressureDiastolic": {
+        if (!pressure.has(ts)) reserve();
         const pair = pressure.get(ts) ?? { ts };
         if (type === "BloodPressureSystolic") pair.systolic = value;
         else pair.diastolic = value;
@@ -367,6 +374,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
           const fraction = +end === +start ? 1 : (until - cursor) / (+end - +start);
           const types = daily.get(day) ?? new Map<string, Map<string, number>>();
           const sources = types.get(type) ?? new Map<string, number>();
+          if (!sources.has(source)) reserve();
           sources.set(source, (sources.get(source) ?? 0) + amount * fraction);
           types.set(type, sources);
           daily.set(day, types);
@@ -480,9 +488,26 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
   return { add, finish };
 }
 
-export async function parseAppleHealth(inputFile: string, zone: string) {
-  checkInput(inputFile);
-  const collector = healthCandidates(zone);
+export async function parseAppleHealth(
+  inputFile: string,
+  zone: string,
+  onProgress?: (read: number, size: number) => void,
+) {
+  const size = statSync(inputFile).size;
+  if (size > MAX_EXPORT_BYTES) importLimit("健康导出超过 3 GiB");
+  const collector = healthCandidates(zone, undefined, true);
+  let lastProgress = Date.now();
+  let read = 0;
+  onProgress?.(0, size);
+  function advance(bytes: number) {
+    read += bytes;
+    if (read > MAX_EXPORT_BYTES) importLimit("健康导出超过 3 GiB");
+    const now = Date.now();
+    if (now - lastProgress >= 1000 || read === size) {
+      lastProgress = now;
+      onProgress?.(read, size);
+    }
+  }
   const parser = new SaxesParser();
   let root = false;
   let workout: HealthSample | undefined;
@@ -565,19 +590,14 @@ export async function parseAppleHealth(inputFile: string, zone: string) {
       let found = false;
       let finished = false;
       let expanded = 0;
-      let declared = 0;
-      const count = (data: Uint8Array) => {
-        expanded += data.byteLength;
-        if (expanded > MAX_EXPANDED_BYTES) importLimit("ZIP 累计解压内容超过 128 MiB");
-      };
+      let auxiliary = 0;
       const unzip = new Unzip((file) => {
-        declared += file.originalSize ?? 0;
-        if (declared > MAX_EXPANDED_BYTES) importLimit("ZIP 累计解压内容超过 128 MiB");
         if (file.name !== "apple_health_export/export.xml") {
           // 未启动的条目会被 fflate 缓存；消费并丢弃，避免 CDA、路线文件积满内存。
           file.ondata = (err, data) => {
             if (err) throw err;
-            count(data);
+            auxiliary += data.byteLength;
+            if (auxiliary > MAX_AUXILIARY_BYTES) importLimit("ZIP 附属文件累计超过 128 MiB");
           };
           file.start();
           return;
@@ -586,18 +606,25 @@ export async function parseAppleHealth(inputFile: string, zone: string) {
         found = true;
         file.ondata = (err, data, final) => {
           if (err) throw err;
-          count(data);
+          expanded += data.byteLength;
+          if (expanded > MAX_EXPORT_BYTES) importLimit("健康导出 XML 超过 3 GiB");
           pushXml(data, final);
           if (final) finished = true;
         };
         file.start();
       });
       unzip.register(UnzipInflate);
-      for await (const chunk of createReadStream(inputFile)) unzip.push(chunk);
+      for await (const chunk of createReadStream(inputFile, { highWaterMark: 8192 })) {
+        unzip.push(chunk);
+        advance(chunk.byteLength);
+      }
       unzip.push(new Uint8Array(), true);
       if (!found || !finished) throw new Error("Missing export.xml");
     } else {
-      for await (const chunk of createReadStream(inputFile)) pushXml(chunk, false);
+      for await (const chunk of createReadStream(inputFile)) {
+        pushXml(chunk, false);
+        advance(chunk.byteLength);
+      }
       pushXml(new Uint8Array(), true);
     }
     if (!root) throw new Error("Missing HealthData");
@@ -609,7 +636,11 @@ export async function parseAppleHealth(inputFile: string, zone: string) {
 }
 
 export async function importAppleHealth(ws: Workspace, inputFile: string, opts: BatchOptions = {}) {
-  const { candidates, ignored } = await parseAppleHealth(inputFile, ws.timeZone());
+  const report = process.stderr.isTTY
+    ? (read: number, size: number) =>
+        console.error(`正在读取 Apple 健康导出… ${Math.floor((100 * read) / (size || 1))}%`)
+    : undefined;
+  const { candidates, ignored } = await parseAppleHealth(inputFile, ws.timeZone(), report);
   return importBatch(ws, "apple-health", candidates, { ...opts, ignored });
 }
 

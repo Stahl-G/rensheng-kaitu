@@ -23,14 +23,17 @@ export function parseHealthInWorker(file: string, zone: string, shortcut: boolea
       else resolve(result as ParsedHealth);
     };
     const timer = setTimeout(
-      () => finish(new KaituError("健康文件处理超过 5 秒，请分批导入", "IMPORT_LIMIT")),
+      () => finish(new KaituError("健康文件连续 5 秒没有处理进展，请分批导入", "IMPORT_LIMIT")),
       5000,
     );
-    worker.once("message", (message: { result?: ParsedHealth; error?: string }) =>
-      message.error
-        ? finish(new KaituError(message.error, "INVALID_IMPORT"))
-        : finish(undefined, message.result),
-    );
+    worker.on("message", (message: { read?: number; result?: ParsedHealth; error?: string }) => {
+      if (message.read !== undefined) {
+        timer.refresh();
+        return;
+      }
+      if (message.error) finish(new KaituError(message.error, "INVALID_IMPORT"));
+      else finish(undefined, message.result);
+    });
     worker.once("error", () => finish(new KaituError("健康文件超出可处理范围", "INVALID_IMPORT")));
     worker.once("exit", () => {
       if (!settled) finish(new KaituError("健康文件未能完成解析", "INVALID_IMPORT"));
