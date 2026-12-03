@@ -39,7 +39,7 @@ kaitu record add meal --json '{"meal":"午","items":[{"name":"鸡肉饭","grams"
 {"type":"meal","meal":"午","items":[{"name":"鸡肉饭","grams":400}],"kcal":650,"protein_g":35,"uncertainty":150,"source":"agent-estimate"}
 ```
 
-示例食物与数值要按本餐实际内容或明确说明的估算替换；补记给带时区的 ts，字段不确定时只读 `RECORDS.md` 的 meal 小节。
+示例食物与数值要按本餐实际内容或明确说明的估算替换；补记给带时区的 ts，此例已覆盖普通餐食的字段，无需打开 `RECORDS.md`。
 没有本机查询能力时，跳过 CLI 查询，不虚构当天合计、目标差距或已入账结果。只为保存原话时用 `.note.md`，它不是餐食记录，整理员也不会自动把它记成餐食。
 - 创建收件箱文件成功：说「已投递，等待电脑处理」。
 - `.note.md` 已处理：说「原文已保存」，仍不称餐食已记入。

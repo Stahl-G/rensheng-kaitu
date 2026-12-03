@@ -1,4 +1,5 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -47,15 +48,17 @@ test("desktop first-use model gets a redacted submission only, with no workspace
     const ws = await initWorkspace(join(root, "workspace"));
     const home = join(root, "app");
     const cli = createRequire(new URL("../../cli/package.json", import.meta.url));
+    const modules = resolve("packages/cli/node_modules");
+    const helper = resolve("packages/cli/dist/engine/sdk-credentials.mjs");
     const sdk = createSdkRuntime({
       executable: process.execPath,
-      modules: resolve("packages/cli/node_modules"),
+      modules,
       entry: cli.resolve("@deepseek-ai/dsh/lib/bin.js"),
       home,
       workspace: ws.root,
       plugin: resolve("packages/cli/dist/engine/sdk-plugin.mjs"),
       hostPlugin: resolve("packages/cli/dist/engine/sdk-host.mjs"),
-      helper: resolve("packages/cli/dist/engine/sdk-credentials.mjs"),
+      helper,
     });
     ask = createAskService({
       state: home,
@@ -66,13 +69,19 @@ test("desktop first-use model gets a redacted submission only, with no workspace
       models: async () => [],
       dispose: () => sdk.closeSupport(),
     });
-    await ask.configure({
+    // Begin with a configured loopback connection. The settings wizard has its own SDK integration test.
+    mkdirSync(home, { recursive: true });
+    const settings = {
       choice: "builtin",
       provider: "kaitu-custom",
       model: "synthetic-model",
       api: "openai-completions",
       baseURL: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
-      apiKey: "synthetic-loopback-key",
+    };
+    writeFileSync(join(home, "kaitu-ai.json"), JSON.stringify(settings));
+    execFileSync(process.execPath, [helper, "save"], {
+      env: { ...process.env, DSH_HOME: home, KAITU_DSH_MODULES: modules },
+      input: JSON.stringify({ ref: "KAITU_KAITU_CUSTOM_API_KEY", apiKey: "synthetic-loopback-key" }),
     });
     stage = "configuration.saved";
     const credential = "sk-notARealCredential0123456789";

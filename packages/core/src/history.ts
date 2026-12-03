@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import git, { type TreeEntry } from "isomorphic-git";
@@ -151,8 +153,17 @@ async function headOid(ws: Workspace, io = fs): Promise<string | null> {
 const invalidated = new WeakMap<Workspace, Map<string, symbol>>();
 const savedRoots = new WeakMap<Workspace, { root: string; oid: string | null }>();
 
+const writeScope = new AsyncLocalStorage<{ ws: Workspace; files: Set<string> }>();
+
+/** For an immediate CLI operation whose writer calls snapshot internally. Start after opening the workspace. */
+export function withSnapshotWrites<T>(ws: Workspace, operation: () => T): T {
+  return writeScope.run({ ws, files: new Set() }, operation);
+}
+
 /** 文件事件比 Git 索引的整秒 stat 更精确；只让这些路径重新读取内容。 */
 export function invalidateHistoryFile(ws: Workspace, file: string): void {
+  const scope = writeScope.getStore();
+  if (scope?.ws === ws) scope.files.add(file);
   const files = invalidated.get(ws) ?? new Map<string, symbol>();
   files.set(file, Symbol());
   invalidated.set(ws, files);
@@ -215,6 +226,42 @@ function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map
     return stat;
   }) as typeof fs.promises.lstat;
   return { ...fs, promises: { ...base.promises, ...(ws.isICloud ? { readFile } : {}), lstat } };
+}
+
+// Git asks once per untracked sibling for the same ignore files. Only share outstanding
+// reads: a later batch must see any edited .gitignore or repository-specific info/exclude.
+function shareRead<T>(pending: Map<string, Promise<T>>, path: string, read: () => Promise<T>): Promise<T> {
+  const existing = pending.get(path);
+  if (existing) return existing;
+  const request = read().finally(() => pending.delete(path));
+  pending.set(path, request);
+  return request;
+}
+
+function firstSnapshotFs(io: ReturnType<typeof historyFs>, sizes?: Map<string, number>) {
+  const reads = new Map<string, Promise<string | Buffer>>();
+  const stats = new Map<string, Promise<fs.Stats>>();
+  const exclude = /[\\/]info[\\/]exclude$/;
+  const readFile = ((path, options) => {
+    const read = () => io.promises.readFile(path, options);
+    return typeof path === "string" &&
+      options === "utf8" &&
+      (basename(path) === ".gitignore" || exclude.test(path))
+      ? shareRead(reads, path, read)
+      : read();
+  }) as typeof fs.promises.readFile;
+  const stat = ((path, options) => {
+    const read = () => io.promises.stat(path, options);
+    return typeof path === "string" && options === undefined && exclude.test(path)
+      ? shareRead(stats, path, () => io.promises.stat(path))
+      : read();
+  }) as typeof fs.promises.stat;
+  const lstat = (async (...args: Parameters<typeof fs.promises.lstat>) => {
+    const value = await io.promises.lstat(...args);
+    if (typeof args[0] === "string" && !value.isDirectory()) sizes?.set(resolve(args[0]), Number(value.size));
+    return value;
+  }) as typeof fs.promises.lstat;
+  return { ...io, promises: { ...io.promises, readFile, stat, ...(sizes ? { lstat } : {}) } };
 }
 
 function snapshotFile(ws: Workspace, file: string): boolean {
@@ -324,8 +371,19 @@ export async function batchSnapshot<T>(
   return result;
 }
 
-export async function snapshot(ws: Workspace, message: string, now = new Date()): Promise<string | null> {
-  return scheduleSnapshot(ws, message, now);
+export async function snapshot(
+  ws: Workspace,
+  message: string,
+  now = new Date(),
+  options: Pick<SnapshotOptions, "writtenFiles"> = {},
+): Promise<string | null> {
+  const scope = writeScope.getStore();
+  return scheduleSnapshot(
+    ws,
+    message,
+    now,
+    !options.writtenFiles && scope?.ws === ws ? { writtenFiles: [...scope.files] } : options,
+  );
 }
 
 async function scheduleSnapshot(
@@ -417,6 +475,76 @@ async function indexTree(ws: Workspace, cache: object, checkpointHead?: string):
   return root.oid;
 }
 
+/** Rebuild only the named leaves and their ancestors. Unrelated staged entries stay out of the commit. */
+async function writtenTree(ws: Workspace, head: string | null, files: readonly string[], cache: object) {
+  const dir = ws.root;
+  const gitdir = historyDirectory(ws);
+  const selected = new Set(files);
+  const ancestors = new Set(["."]);
+  for (const file of files) {
+    for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1))
+      ancestors.add(file.slice(0, slash));
+  }
+  const leaves = new Map<string, TreeEntry>();
+  await git.walk({
+    fs,
+    dir,
+    gitdir,
+    cache,
+    trees: [git.STAGE()],
+    map: async (file, [entry]) => {
+      if (ancestors.has(file)) return;
+      if (entry && selected.has(file)) {
+        const type = await entry.type();
+        if (type !== "blob") throw new KaituError("版本路径必须是文件", "BAD_ARGS");
+        leaves.set(file, {
+          path: basename(file),
+          type,
+          mode: (await entry.mode()).toString(8),
+          oid: await entry.oid(),
+        });
+      }
+      return null;
+    },
+  });
+  async function update(
+    prefix: string,
+    previous: string | undefined,
+    paths: readonly string[],
+  ): Promise<string | undefined> {
+    const entries = new Map(
+      (previous ? (await git.readTree({ fs, dir, gitdir, oid: previous, cache })).tree : []).map((entry) => [
+        entry.path,
+        entry,
+      ]),
+    );
+    const directories = new Map<string, string[]>();
+    for (const file of paths) {
+      const rel = file.slice(prefix.length);
+      const slash = rel.indexOf("/");
+      if (slash < 0) {
+        const leaf = leaves.get(file);
+        if (leaf) entries.set(rel, leaf);
+        else entries.delete(rel);
+      } else {
+        const name = rel.slice(0, slash);
+        const group = directories.get(name) ?? [];
+        group.push(file);
+        directories.set(name, group);
+      }
+    }
+    for (const [name, group] of directories) {
+      const old = entries.get(name);
+      const oid = await update(`${prefix}${name}/`, old?.type === "tree" ? old.oid : undefined, group);
+      if (oid) entries.set(name, { path: name, mode: "040000", type: "tree", oid });
+      else entries.delete(name);
+    }
+    if (prefix && !entries.size) return;
+    return git.writeTree({ fs, dir, gitdir, tree: [...entries.values()] });
+  }
+  return (await update("", head ?? undefined, files)) as string;
+}
+
 /** File and directory observations between the two checkpoints of a move or restore. */
 export class RenameHistory {
   private files = new Map<string, string>();
@@ -503,6 +631,8 @@ function markCheckpoint(witness: RenameHistory, ws: Workspace, head: string): vo
 }
 
 type SnapshotOptions = {
+  /** Exact workspace-relative file names owned by this operation. Other pending edits stay on disk. */
+  writtenFiles?: readonly string[];
   changedOnly?: boolean;
   checkpoint?: boolean;
   rename?: RenameHistory;
@@ -517,8 +647,15 @@ export async function snapshotNow(
   options: SnapshotOptions = {},
 ): Promise<string | null> {
   try {
-    refreshOverview(ws, now);
-    const version = await saveSnapshot(ws, message, now, options);
+    const refreshed = refreshOverview(ws, now);
+    const version = await saveSnapshot(
+      ws,
+      message,
+      now,
+      options.writtenFiles
+        ? { ...options, writtenFiles: [...new Set([...options.writtenFiles, ...refreshed])] }
+        : options,
+    );
     if (version || (failedSnapshots.has(ws) && !(await pendingWorkspaceFiles(ws)).length))
       failedSnapshots.delete(ws);
     return version;
@@ -596,19 +733,45 @@ async function saveSnapshot(
       ? [...changedFiles.keys(), "OVERVIEW.md"]
       : undefined;
   const statusFs = historyFs(ws, changedFiles, rename?.source === dir ? rename : undefined);
-  const matrix =
-    (filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
-    (await git.statusMatrix({
-      cache,
-      fs: statusFs,
-      ...(renameChanges && knownPaths
-        ? { filepaths: [...new Set([...renameChanges, ...changedFiles.keys(), "OVERVIEW.md"])] }
-        : {}),
-      refresh: !changedFiles.size,
-      dir,
-      gitdir: historyDirectory(ws),
-      filter: (file) => snapshotFile(ws, file),
-    }));
+  const written = options.writtenFiles;
+  if (written) {
+    for (const file of written) {
+      if (
+        !file ||
+        file.includes("\\") ||
+        file.split("/").some((part) => !part || [".", "..", ".git"].includes(part))
+      )
+        throw new KaituError("版本路径必须是工作区内的文件", "BAD_ARGS");
+      ws.resolve(file, { internal: true });
+      if (fs.lstatSync(join(dir, file), { throwIfNoEntry: false })?.isDirectory())
+        throw new KaituError("版本路径必须是文件", "BAD_ARGS");
+    }
+  }
+  const sizes = !head && !rename && !written ? new Map<string, number>() : undefined;
+  const matrix = written
+    ? written.length
+      ? await git.statusMatrix({
+          fs: historyFs(ws, new Map(written.map((file) => [file, Symbol()]))),
+          dir,
+          gitdir: historyDirectory(ws),
+          cache,
+          refresh: false,
+          filepaths: [...written],
+          filter: (file) => written.includes(file) && snapshotFile(ws, file),
+        })
+      : []
+    : ((filepaths && (await changedStatus(ws, filepaths, statusFs, cache))) ??
+      (await git.statusMatrix({
+        cache,
+        fs: sizes ? firstSnapshotFs(statusFs, sizes) : statusFs,
+        ...(renameChanges && knownPaths
+          ? { filepaths: [...new Set([...renameChanges, ...changedFiles.keys(), "OVERVIEW.md"])] }
+          : {}),
+        refresh: !changedFiles.size,
+        dir,
+        gitdir: historyDirectory(ws),
+        filter: (file) => snapshotFile(ws, file),
+      })));
   let description: string;
   if (typeof message === "function") {
     const files = pendingFiles(matrix);
@@ -640,14 +803,35 @@ async function saveSnapshot(
   const unchanged = !additions.length && !removals.length;
   if (unchanged && !options.checkpoint) {
     if (rename?.source === dir && head) markCheckpoint(rename, ws, head);
+    if (written) return null;
     clearInvalidated(ws, changedFiles);
     savedRoots.set(ws, { root: ws.root, oid: head });
     return null;
   }
   if (removals.length) await git.remove({ fs, dir, gitdir: historyDirectory(ws), filepath: removals, cache });
-  // git.add 支持多路径，但会并行打开该数组里的文件；小批限制文件句柄，同时避免逐文件重写全索引。
-  for (let i = 0; i < additions.length; i += 32)
-    await git.add({ fs: io, dir, gitdir: historyDirectory(ws), filepath: additions.slice(i, i + 32), cache });
+  // Each add rewrites the complete index. A fresh index can group more small files,
+  // while large attachments keep their own batch and open file counts stay bounded.
+  const stageFs = sizes ? firstSnapshotFs(io) : io;
+  const maxFiles = sizes ? 128 : 32;
+  const maxBytes = 8 * 1024 * 1024;
+  for (let start = 0; start < additions.length; ) {
+    let end = start;
+    let bytes = 0;
+    while (end < additions.length && end - start < maxFiles) {
+      const size = sizes ? (sizes.get(resolve(dir, additions[end] as string)) ?? maxBytes) : 0;
+      if (end > start && bytes + size > maxBytes) break;
+      bytes += size;
+      end++;
+    }
+    await git.add({
+      fs: stageFs,
+      dir,
+      gitdir: historyDirectory(ws),
+      filepath: additions.slice(start, end),
+      cache,
+    });
+    start = end;
+  }
   const timestamp = Math.floor(now.getTime() / 1000);
   const oid = await git.commit({
     cache,
@@ -657,11 +841,18 @@ async function saveSnapshot(
     tree:
       unchanged && head
         ? (await git.readCommit({ fs, dir, gitdir: historyDirectory(ws), oid: head, cache })).commit.tree
-        : await indexTree(ws, cache, options.checkpoint ? (head ?? undefined) : undefined),
+        : written
+          ? await writtenTree(ws, head, [...additions, ...removals], cache)
+          : await indexTree(ws, cache, options.checkpoint ? (head ?? undefined) : undefined),
     message: description,
     author: { ...AUTHOR, timestamp, timezoneOffset: now.getTimezoneOffset() },
   });
   if (rename?.source === dir) markCheckpoint(rename, ws, oid);
+  if (written) {
+    savedRoots.delete(ws);
+    clearInvalidated(ws, new Map([...changedFiles].filter(([file]) => written.includes(file))));
+    return oid;
+  }
   clearInvalidated(ws, changedFiles);
   savedRoots.set(ws, { root: ws.root, oid });
   return oid;
@@ -741,7 +932,7 @@ function observeHistoryReads(root: string, paths: Map<string, string>) {
 /** 版本列表，新的在前；给了 path 只列改动过它的版本。 */
 export async function history(
   ws: Workspace,
-  opts: { path?: string; limit?: number } = {},
+  opts: { path?: string; limit?: number; before?: string } = {},
 ): Promise<Version[]> {
   const directory = historyDirectory(ws);
   const paths = new Map([[directory, projectionAccessFingerprint(directory)]]);
@@ -752,7 +943,11 @@ export async function history(
     return [];
   }
   const filepath = opts.path?.replace(/\/+$/, "") || undefined;
-  const key = `${ws.root}\0${head}\0${opts.limit ?? ""}\0${filepath ?? ""}\0${ws.timeZone()}`;
+  // A page continues from its last returned commit, even if more versions arrive.
+  const before = opts.before;
+  if (before !== undefined && !/^[a-f0-9]{40}$/.test(before))
+    throw new KaituError("版本游标必须是完整的版本 ID", "BAD_ARGS");
+  const key = `${ws.root}\0${before ?? head}\0${before === undefined ? "first" : "before"}\0${opts.limit ?? ""}\0${filepath ?? ""}\0${ws.timeZone()}`;
   const cached = logs.get(ws)?.get(key);
   if (cached) {
     try {
@@ -764,7 +959,7 @@ export async function history(
       /* Re-run the established reader so permission/corruption errors are preserved. */
     }
   }
-  const versions = await readLog(ws, filepath, opts.limit, io);
+  const versions = await readLog(ws, filepath, opts.limit, io, before);
   const map =
     logs.get(ws) ?? new Map<string, { versions: readonly Version[]; manifest: ProjectionManifest }>();
   if (map.size > 20) map.clear();
@@ -780,10 +975,20 @@ async function readLog(
   filepath: string | undefined,
   limit: number | undefined,
   io = fs,
+  before?: string,
 ): Promise<Version[]> {
   let entries: Awaited<ReturnType<typeof git.log>>;
   try {
-    entries = await git.log({ fs: io, dir: ws.root, gitdir: historyDirectory(ws), depth: limit, filepath });
+    entries = await git.log({
+      fs: io,
+      dir: ws.root,
+      gitdir: historyDirectory(ws),
+      ref: before ?? "HEAD",
+      depth: before && limit !== undefined ? limit + 1 : limit,
+      filepath,
+    });
+    if (before && entries[0]?.oid === before) entries.shift();
+    if (limit !== undefined) entries = entries.slice(0, limit);
   } catch (e) {
     if ((e as { code?: string }).code === "NotFoundError") return [];
     throw e;
@@ -805,11 +1010,21 @@ async function resolveVersion(ws: Workspace, version: string): Promise<string> {
   }
 }
 
-async function restoreFiles(ws: Workspace, oid: string, prefix: string, cache: object) {
+async function restoreFiles(
+  ws: Workspace,
+  oid: string,
+  prefix: string,
+  cache: object,
+  trees: Map<string, TreeEntry[]>,
+) {
   const files = new Map<string, string>();
   const gitdir = historyDirectory(ws);
   async function walk(treeOid: string, directory: string): Promise<void> {
-    const { tree } = await git.readTree({ fs, dir: ws.root, gitdir, oid: treeOid, cache });
+    let tree = trees.get(treeOid);
+    if (!tree) {
+      ({ tree } = await git.readTree({ fs, dir: ws.root, gitdir, oid: treeOid, cache }));
+      trees.set(treeOid, tree);
+    }
     for (const entry of tree) {
       const file = directory + entry.path;
       const selected = !prefix || file === prefix || file.startsWith(`${prefix}/`);
@@ -837,12 +1052,13 @@ export async function restore(
   const dir = ws.root;
   const head = await headOid(ws);
   const cache = {};
-  const targetFiles = await restoreFiles(ws, target, prefix, cache);
+  const trees = new Map<string, TreeEntry[]>();
+  const targetFiles = await restoreFiles(ws, target, prefix, cache, trees);
   let currentFiles =
     head === target
       ? targetFiles
       : head
-        ? await restoreFiles(ws, head, prefix, cache)
+        ? await restoreFiles(ws, head, prefix, cache, trees)
         : new Map<string, string>();
   if (prefix && !targetFiles.size && !currentFiles.size) {
     throw new KaituError(`版本 ${version.slice(0, 7)} 中没有 ${prefix}`, "NOT_FOUND");
@@ -860,7 +1076,7 @@ export async function restore(
   const witness = deferred.has(ws) || batchDepth.get(ws) ? undefined : new RenameHistory(dir);
   await saveSnapshot(ws, "恢复前自动保存", opts.now ?? new Date(), { rename: witness });
   const savedHead = await headOid(ws);
-  if (savedHead && savedHead !== head) currentFiles = await restoreFiles(ws, savedHead, prefix, cache);
+  if (savedHead && savedHead !== head) currentFiles = await restoreFiles(ws, savedHead, prefix, cache, trees);
 
   let changed = 0;
   for (const f of currentFiles.keys()) {
@@ -872,17 +1088,26 @@ export async function restore(
   }
   const gitdir = historyDirectory(ws);
   const io = historyObjectFs(gitdir);
+  let sliceStart = performance.now();
   for (const [f, oid] of targetFiles) {
+    if (performance.now() - sliceStart > 8) {
+      await new Promise<void>((done) => setImmediate(done));
+      sliceStart = performance.now();
+    }
     if (ws.conflictCopy(f) || neverTrack(f) || ["OVERVIEW.md", "AGENT-README.md", "ORGANIZER.md"].includes(f))
       continue;
-    const { blob } = await git.readBlob({ fs: io, dir, gitdir, oid, cache });
+    const abs = ws.resolve(f, { internal: true });
+    const disk = fs.existsSync(abs) ? fs.readFileSync(abs) : undefined;
+    // Verify the working bytes against Git's blob identity, including any edits since the safety snapshot.
+    const matches =
+      disk && createHash("sha1").update(`blob ${disk.length}\0`).update(disk).digest("hex") === oid;
+    const blob = matches ? disk : (await git.readBlob({ fs: io, dir, gitdir, oid, cache })).blob;
     if (quarantineBankContent(ws, f, blob)) {
       fs.rmSync(ws.resolve(f), { force: true });
       invalidateHistoryFile(ws, f);
       continue;
     }
-    const abs = ws.resolve(f, { internal: true });
-    if (fs.existsSync(abs) && Buffer.compare(fs.readFileSync(abs), Buffer.from(blob)) === 0) continue;
+    if (matches) continue;
     if (f === ".kaitu/config.json") {
       const current = ws.readJson<{ state_dir?: string }>(f);
       const config = JSON.parse(Buffer.from(blob).toString("utf8"));

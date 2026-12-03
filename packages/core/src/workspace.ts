@@ -131,7 +131,10 @@ export class Workspace {
     this.zone = null;
   }
 
-  constructor(root: string, options: { maintain?: boolean; deferOverview?: boolean } = {}) {
+  constructor(
+    root: string,
+    options: { maintain?: boolean; deferOverview?: boolean; skipInitialOverview?: boolean } = {},
+  ) {
     this.root = resolve(root);
     if (options.deferOverview) holdOverview(this);
     if (options.maintain === false) return;
@@ -148,11 +151,14 @@ export class Workspace {
       return;
     }
     if (this.exists(".kaitu/config.json")) {
+      const needsOverview =
+        !options.deferOverview &&
+        (!options.skipInitialOverview || !this.exists("ORGANIZER.md") || !this.exists("OVERVIEW.md"));
       for (const maintain of [
         ensureTaskModule,
         quarantineBankNotes,
         maintainHistoryIgnore,
-        ...(options.deferOverview ? [] : [refreshOverview]),
+        ...(needsOverview ? [refreshOverview] : []),
       ]) {
         try {
           maintain(this);

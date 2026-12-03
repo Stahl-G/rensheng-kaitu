@@ -325,8 +325,23 @@ function Overview({
       );
   }, [exploreEntries, firstExplore, pluginModules, setExplore]);
   const [data, setData] = useState<OverviewData | null>(null);
-  const [homeState, setHomeState] = useState<import("@kaitu/core").HomeState | null>(null);
+  const [homeState, setHomeState] = useState<
+    (import("@kaitu/core").HomeState & { inboxCount?: number }) | null
+  >(null);
   const workspaceRoot = data?.root;
+  const inboxActive = !!homeState?.inboxCount;
+  const [liveInboxCount, setLiveInboxCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (!inboxActive) {
+      setLiveInboxCount(null);
+      return;
+    }
+    // 接收逐份计数时不触发首页、资料页等通用刷新。
+    const stream = new EventSource("/api/events");
+    stream.addEventListener("inbox", (event) => setLiveInboxCount(Number(event.data)));
+    return () => stream.close();
+  }, [inboxActive]);
+  const inboxCount = inboxActive ? (liveInboxCount ?? homeState?.inboxCount) : 0;
   const homeRoot = homeState?.data?.portrait?.root;
   // Today can identify the workspace before the full overview. During a move,
   // wait for the two projections to agree before opening the next conversation.
@@ -410,7 +425,16 @@ function Overview({
   const [slot, setSlot] = useState<{ file: string; id: string } | null>(null);
   const [calendar, setCalendar] = useState<CalendarData | null>(null);
   // Navigation owns unsaved input; no files, query results or whole pages are retained.
-  const [libraryQueries, setLibraryQueries] = useState<Record<string, string>>({});
+  const libraryRoot = askRoot;
+  const [librarySearch, setLibrarySearch] = useState<{ root?: string; query: string }>({ query: "" });
+  useLayoutEffect(() => {
+    if (!libraryRoot) return;
+    setLibrarySearch((current) =>
+      current.root === libraryRoot
+        ? current
+        : { root: libraryRoot, query: current.root ? "" : current.query },
+    );
+  }, [libraryRoot]);
   const [learningTopics, setLearningTopics] = useState<Record<string, string>>({});
   const [learningDrafts, setLearningDrafts] = useState<Record<string, LearningDraft>>({});
   const learningSaves = useRef(new Map<string, ReturnType<LibraryProps["saveLearning"]>>());
@@ -1553,7 +1577,7 @@ function Overview({
           >
             <span aria-hidden="true">⌕</span>
             <span>{t("搜索", "Search")}</span>
-            <kbd>⌘K</kbd>
+            <kbd>{/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? "⌘K" : "Ctrl+K"}</kbd>
           </button>
           <button
             type="button"
@@ -1619,8 +1643,17 @@ function Overview({
             ))}
           </details>
         ) : null}
-        {guide === undefined && !homeState?.data && !error && (view !== "overview" || !homeState?.error) && (
-          <output className={css.small}>{t("正在读取开图…", "Loading Kaitu…")}</output>
+        {inboxCount ? (
+          <output className={css.small}>
+            {t(`正在收进 ${inboxCount} 份`, `Receiving ${inboxCount} files`)}
+          </output>
+        ) : (
+          guide === undefined &&
+          !homeState?.data &&
+          !error &&
+          (view !== "overview" || !homeState?.error) && (
+            <output className={css.small}>{t("正在读取开图…", "Loading Kaitu…")}</output>
+          )
         )}
         {guideVisible && view !== "overview" && (
           <div className={css["sec-head"]}>
@@ -1926,11 +1959,12 @@ function Overview({
             )}
             {!record ? (
               <LibraryPage
-                key={workspaceRoot}
-                query={libraryQueries[workspaceRoot ?? ""] ?? ""}
-                onQuery={(query) => {
-                  if (workspaceRoot) setLibraryQueries((current) => ({ ...current, [workspaceRoot]: query }));
-                }}
+                key={libraryRoot}
+                canSearch={!!libraryRoot}
+                query={!librarySearch.root || librarySearch.root === libraryRoot ? librarySearch.query : ""}
+                onQuery={(query) =>
+                  setLibrarySearch((current) => ({ root: libraryRoot ?? current.root, query }))
+                }
                 searchLibraryNotes={props.searchLibraryNotes}
                 data={library}
                 readError={libraryReadError}

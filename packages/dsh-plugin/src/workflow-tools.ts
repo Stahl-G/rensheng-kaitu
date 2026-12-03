@@ -123,6 +123,25 @@ const next = z
   })
   .passthrough();
 
+// The SDK supplies the calling Agent on each tool invocation, including nested calls.
+interface WorkflowExecution {
+  readonly signal: AbortSignal;
+  readonly agent?: {
+    readonly model: { current(): { readonly provider: string } | undefined };
+    readonly ctx: { llm?: { listProviders(): { id: string; name: string }[] } };
+  };
+}
+
+function connectionName({ agent }: WorkflowExecution): string {
+  const route = agent?.model.current()?.provider;
+  if (!route) return "AI";
+  const name = agent?.ctx.llm
+    ?.listProviders()
+    .find((item) => item.id === route)
+    ?.name.trim();
+  return name && name !== route ? name : "AI";
+}
+
 export function registerWorkflowTools(
   ctx: Context,
   workspace: Workspace | (() => Workspace),
@@ -136,7 +155,7 @@ export function registerWorkflowTools(
     name: string,
     description: string,
     schema: T,
-    run: (ws: Workspace, input: z.infer<T>) => unknown | Promise<unknown>,
+    run: (ws: Workspace, input: z.infer<T>, actor: string) => unknown | Promise<unknown>,
     readOnly: boolean | ((input: z.infer<T>) => boolean) = false,
   ) {
     ctx.tools.register({
@@ -147,7 +166,7 @@ export function registerWorkflowTools(
         schema: { type: "object", additionalProperties: true },
         render: (_args, value) => [{ type: "text", text: JSON.stringify(value) }],
       },
-      execute: (args, exec) =>
+      execute: (args, exec: WorkflowExecution) =>
         queue(async () => {
           try {
             exec.signal.throwIfAborted();
@@ -155,7 +174,7 @@ export function registerWorkflowTools(
             const ws = getWorkspace();
             if (!(typeof readOnly === "function" ? readOnly(input) : readOnly))
               recordOnboardingAiConnection(ws, "DSH");
-            return { ok: true, result: await run(ws, input) };
+            return { ok: true, result: await run(ws, input, connectionName(exec)) };
           } catch (error) {
             return { ok: false, error: (error as Error).message };
           }
@@ -278,14 +297,14 @@ export function registerWorkflowTools(
         .strict(),
       z.object({ operation: z.literal("delete"), type: text, id: text }).strict(),
     ]),
-    (ws, input) =>
+    (ws, input, actor) =>
       input.operation === "list"
         ? publicRecords(ws, input.type, readRecords(ws, input.type, input), connection)
         : writeAgentRecord(
             ws,
             input.operation,
             input.type,
-            "DeepSeek",
+            actor,
             input.operation === "update" ? input.fields : {},
             input.id,
             input.operation === "update" ? input.expected_revision : undefined,
@@ -332,7 +351,7 @@ export function registerWorkflowTools(
       z.object({ operation: z.literal("agents-md") }).strict(),
       z.object({ operation: z.literal("archive-handoffs"), files: z.array(text).min(1), date }).strict(),
     ]),
-    async (ws, input) => {
+    async (ws, input, actor) => {
       switch (input.operation) {
         case "read":
           return { path: input.path, content: readAgentFile(ws, input.path, connection) };
@@ -344,10 +363,10 @@ export function registerWorkflowTools(
         case "write":
           return writeFiles(ws, input.files, false);
         case "snapshot":
-          return { version: await snapshot(ws, `DeepSeek：${input.message}`) };
+          return { version: await snapshot(ws, `${actor}：${input.message}`) };
         case "agents-md":
           writeAgentsMd(ws);
-          return { version: await snapshot(ws, "DeepSeek 刷新了 Agent 入口") };
+          return { version: await snapshot(ws, `${actor} 刷新了 Agent 入口`) };
         case "archive-handoffs":
           return archiveHandoffs(ws, input.files, input.date);
       }
@@ -390,22 +409,22 @@ export function registerWorkflowTools(
         })
         .strict(),
     ]),
-    (ws, input) => {
+    (ws, input, actor) => {
       switch (input.operation) {
         case "list":
           return visibleMemories(ws, listMemories(ws));
         case "search":
           return visibleMemories(ws, searchMemories(ws, input.query));
         case "add":
-          return addMemory(ws, memoryInput(input.entry), { by: "agent", actor: "DeepSeek" });
+          return addMemory(ws, memoryInput(input.entry), { by: "agent", actor });
         case "update": {
           const type = input.patch.type === undefined ? undefined : memoryType(input.patch.type);
           if (input.patch.type !== undefined && !type)
             throw new Error("记忆类型只能是 preference、fact、context、person、decision");
-          return updateMemory(ws, input.file, { ...input.patch, type }, { actor: "DeepSeek" });
+          return updateMemory(ws, input.file, { ...input.patch, type }, { actor });
         }
         case "delete":
-          return removeMemory(ws, input.file, { actor: "DeepSeek" });
+          return removeMemory(ws, input.file, { actor });
         case "import":
           return importMemories(ws, input.entries.map(memoryInput), { dryRun: true });
       }
@@ -426,14 +445,14 @@ export function registerWorkflowTools(
       z.object({ operation: z.literal("add"), task }).strict(),
       z.object({ operation: z.enum(["done", "cancel"]), id: text }).strict(),
     ]),
-    (ws, input) =>
+    (ws, input, actor) =>
       input.operation === "list"
         ? listTasks(ws, input)
         : input.operation === "add"
-          ? proposeTask(ws, input.task, "DeepSeek")
+          ? proposeTask(ws, input.task, actor)
           : input.operation === "done"
-            ? completeTask(ws, input.id, { by: "agent", actor: "DeepSeek" })
-            : cancelTask(ws, input.id, { by: "agent", actor: "DeepSeek" }),
+            ? completeTask(ws, input.id, { by: "agent", actor })
+            : cancelTask(ws, input.id, { by: "agent", actor }),
   );
   register(
     "kaitu_inbox",
@@ -442,11 +461,11 @@ export function registerWorkflowTools(
       z.object({ operation: z.enum(["notes", "process"]) }).strict(),
       z.object({ operation: z.literal("done"), path: text }).strict(),
     ]),
-    (ws, input) =>
+    (ws, input, actor) =>
       input.operation === "notes"
         ? inboxNotes(ws)
         : input.operation === "done"
-          ? inboxNoteDone(ws, input.path, "DeepSeek")
+          ? inboxNoteDone(ws, input.path, actor)
           : processInbox(ws),
   );
   register(
@@ -482,11 +501,11 @@ export function registerWorkflowTools(
         .strict(),
       z.object({ operation: z.literal("delete"), id: text }).strict(),
     ]),
-    (ws, input) =>
+    (ws, input, actor) =>
       input.operation === "list"
         ? readRecords(ws, "photo")
         : input.operation === "delete"
-          ? removePhoto(ws, input.id, { by: "agent", actor: "DeepSeek" })
+          ? removePhoto(ws, input.id, { by: "agent", actor })
           : addPhoto(ws, inputPath(ws, input.path), { ...input, by: "agent" }),
   );
   register(
@@ -552,7 +571,7 @@ export function registerWorkflowTools(
         })
         .strict(),
     ]),
-    async (ws, input) => {
+    async (ws, input, actor) => {
       switch (input.operation) {
         case "list":
           return listProjects(ws);
@@ -584,7 +603,7 @@ export function registerWorkflowTools(
           ws.writeText(`${projectDirectory(ws, input.slug)}/${input.path}`, input.content, {
             internal: true,
           });
-          return { version: await snapshot(ws, "DeepSeek 更新了项目文档") };
+          return { version: await snapshot(ws, `${actor} 更新了项目文档`) };
         }
         case "linked-read": {
           const item = readProject(ws, input.slug).data.links[input.linkIndex];

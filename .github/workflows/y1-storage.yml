@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 5
+          fetch-depth: 8
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -24,7 +24,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/y1-code"
           cp packages/core/dist/drive.js "$RUNNER_TEMP/y1-code/after"
-          git show c5bfa81fdc02585527ec180b4843b1b53289248a:packages/core/src/drive.ts > packages/core/src/drive.ts
+          git show e013acf649b8aad14ffb206c115ba708dd221e33:packages/core/src/drive.ts > packages/core/src/drive.ts
           pnpm --filter @kaitu/core build
           cp packages/core/dist/drive.js "$RUNNER_TEMP/y1-code/before"
           git restore packages/core/src/drive.ts
@@ -53,7 +53,7 @@ jobs:
           import hashlib, json, shutil, subprocess, os
           
           bench = Path(__file__).resolve().parent
-          repo = bench.parent / "src"
+          repo = bench.parent / "fixture-source"
           seed = bench / "seed"
           home = bench / "seed-builder-home"
           home.mkdir(exist_ok=True)
@@ -172,6 +172,8 @@ jobs:
           (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n")
           print(json.dumps(out,ensure_ascii=False))
           Y1PY
+          mkdir "$YBASE/fixture-source"
+          git archive c5bfa81fdc02585527ec180b4843b1b53289248a templates/kaitu packages/core/src/history.ts | tar -x -C "$YBASE/fixture-source"
           python3 "$YBASE/bench/generate.py"
       - name: Measure and check relocation
         run: |
@@ -263,6 +265,7 @@ jobs:
           seed=p/"bench/seed"
           checks=json.loads((p/"bench/seed-manifest.json").read_text())
           assert checks["jsonl_sha256_path_nul_bytes_nul"]=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"
+          assert checks["seed_head"]=="f23a879ddded1eeb9eaefff4a2710b35ad9706b0"
           assert checks["generated_files"]==3753 and len(checks["counts"])==15
           print("FIXTURE",json.dumps(checks),flush=True)
           clock=lambda: time.monotonic_ns()/1e6
@@ -484,31 +487,6 @@ jobs:
                       except Exception as err:emit('HARNESS_ERROR',group=kind,i=n,error=str(err)[:700])
           Y1BENCH
           HOME="$YBASE/home" Y_INIT=1 Y_LO=0 Y_HI=0 "$YBASE/venv/bin/python" "$YBASE/measure.py"
-      - name: Alternate ten paired rounds
-        if: ${{ success() && env.YBASE != '' }}
-        run: |
-          for n in $(seq 0 9); do
-            order="before after"; if ((n % 2)); then order="after before"; fi
-            for v in $order; do
-              cp "$YBASE/$v.instrumented" packages/core/dist/drive.js
-              trace=0; if ((n == 0)); then trace=1; fi
-              HOME="$YBASE/home" Y_INTERRUPT=$trace Y_REV=$v Y_LO=$n Y_HI=$((n+1)) "$YBASE/venv/bin/python" "$YBASE/measure.py" | tee -a "$YBASE/results.log"
-            done
-          done
-      - name: Verify recorded samples
-        if: ${{ success() && env.YBASE != '' }}
-        run: |
-          python3 - <<'YCOUNT'
-          import os,json,collections
-          from pathlib import Path
-          out=(Path(os.environ['YBASE'])/'results.log').read_text().splitlines()
-          assert not [l for l in out if l.startswith('HARNESS_ERROR ')], 'measurement harness errors'
-          by=collections.Counter((d['revision'],d['group'],d['path']) for k,x in [l.split(' ',1) for l in out if l.startswith('SAMPLE ')] for d in [json.loads(x)])
-          print('SAMPLE_COUNTS', sorted(by.items()))
-          for v in ['before','after']:
-              for group in ['cli','ui']:
-                  assert by[v,group,'icloud']==10 and by[v,group,'original-local']==10
-          YCOUNT
       - name: Exercise interruption at each public transition
         if: ${{ success() && env.YBASE != '' }}
         run: |
@@ -574,6 +552,31 @@ jobs:
             cp "$YBASE/$v.instrumented" packages/core/dist/drive.js
             HOME="$YBASE/home" Y_REV=$v python3 "$YBASE/faults.py"
           done
+      - name: Alternate ten paired rounds
+        if: ${{ success() && env.YBASE != '' }}
+        run: |
+          for n in $(seq 0 9); do
+            order="before after"; if ((n % 2)); then order="after before"; fi
+            for v in $order; do
+              cp "$YBASE/$v.instrumented" packages/core/dist/drive.js
+              trace=0; if ((n == 0)); then trace=1; fi
+              HOME="$YBASE/home" Y_INTERRUPT=$trace Y_REV=$v Y_LO=$n Y_HI=$((n+1)) "$YBASE/venv/bin/python" "$YBASE/measure.py" | tee -a "$YBASE/results.log"
+            done
+          done
+      - name: Verify recorded samples
+        if: ${{ success() && env.YBASE != '' }}
+        run: |
+          python3 - <<'YCOUNT'
+          import os,json,collections
+          from pathlib import Path
+          out=(Path(os.environ['YBASE'])/'results.log').read_text().splitlines()
+          assert not [l for l in out if l.startswith('HARNESS_ERROR ')], 'measurement harness errors'
+          by=collections.Counter((d['revision'],d['group'],d['path']) for k,x in [l.split(' ',1) for l in out if l.startswith('SAMPLE ')] for d in [json.loads(x)])
+          print('SAMPLE_COUNTS', sorted(by.items()))
+          for v in ['before','after']:
+              for group in ['cli','ui']:
+                  assert by[v,group,'icloud']==10 and by[v,group,'original-local']==10
+          YCOUNT
       - name: Clean isolated data
         if: ${{ always() && env.YBASE != '' }}
         run: rm -rf -- "$YBASE" "$RUNNER_TEMP/y1-code"

@@ -45,6 +45,7 @@ import {
   normalizeLocale,
   onboardingStatus,
   pauseNoteIndex,
+  phoneConsumerStatus,
   pick,
   processInbox,
   pullCalendarSubscriptions,
@@ -400,6 +401,62 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       throw error;
     }
   }
+  async function relocateWorkspace(method: string, args: unknown[]) {
+    try {
+      await pauseWatching();
+      await options.onWorkspaceChanging?.();
+      if (method !== "moveStorage") return await request(method, args);
+      const oldRoot = ws.root;
+      const pending = messages.splice(0);
+      try {
+        return await request(method, args, undefined, [...new Set(pending)].join("；"));
+      } catch (error) {
+        if (ws.root === oldRoot) messages.unshift(...pending);
+        throw error;
+      }
+    } finally {
+      await resumeWatching();
+      if (!closed) await options.onWorkspaceChanged?.();
+    }
+  }
+  function changeWorkspace(method: string, args: unknown[]) {
+    return exclusive(() =>
+      withoutSnapshotTimer(async () => {
+        workspaceGeneration++;
+        await calendarQueue;
+        const restoring = method === "restoreVersion";
+        const moving = method === "moveStorage";
+        if (restoring) await options.ask?.prepareRelocation();
+        else {
+          const target =
+            method === "workspaceBackup" ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
+          await finishAskWrites(typeof target === "string" ? target : undefined, moving);
+        }
+        const external = restoring ? externalHealthPaths(ws) : undefined;
+        try {
+          await phones.stop();
+          if (restoring) {
+            await versionQueue;
+            // restore takes a safety snapshot. Named pending writes need their own commit.
+            if (messages.length) await saveExternal();
+            return await request(method, args);
+          }
+          return await relocateWorkspace(method, args);
+        } finally {
+          if (!closed) {
+            options.ask?.relocate(ws.root);
+            phones.start();
+            if (external) {
+              if (JSON.stringify(external) !== JSON.stringify(externalHealthPaths(ws))) startWatching();
+              changedFile("工作区");
+              scheduleInbox();
+            }
+          }
+          if (!restoring) notify();
+        }
+      }),
+    );
+  }
   async function saveExternalNow(changedOnly = false) {
     const own = [...new Set(messages)];
     messages = [];
@@ -432,19 +489,49 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       scheduleSave(snapshotDelay);
     } else watchError = "";
   }
+  let inboxCount = 0;
+  let activeInbox: number | undefined;
+  let inboxAgain = false;
   function scheduleInbox() {
-    clearTimeout(inboxTimer);
+    if (activeInbox === workspaceGeneration) {
+      inboxAgain = true;
+      return;
+    }
+    if (inboxTimer) return;
     inboxTimer = setTimeout(() => {
+      inboxTimer = undefined;
       if (closed) return;
       const generation = workspaceGeneration;
-      void processInbox(ws, { stableMs: options.inboxStableMs, write: workspaceWriter() })
+      activeInbox = generation;
+      inboxCount = 0;
+      inboxAgain = false;
+      void processInbox(ws, {
+        stableMs: options.inboxStableMs,
+        write: workspaceWriter(),
+        onProgress: (count) => {
+          if (closed || generation !== workspaceGeneration || inboxCount === count) return;
+          const starting = inboxCount === 0;
+          inboxCount = count;
+          for (const client of clients) client.write(`event: inbox\ndata: ${count}\n\n`);
+          if (starting) notify();
+        },
+      })
         .then((result) => {
           if (closed || generation !== workspaceGeneration) return;
           if (result.processed.length || result.notes.length) notify();
-          if (result.pending.length) scheduleInbox();
+          if (result.pending.length && !phoneConsumerStatus(ws).paused) inboxAgain = true;
         })
         .catch(() => {
           if (!closed && generation === workspaceGeneration) reportError();
+        })
+        .finally(() => {
+          if (activeInbox !== generation) return;
+          activeInbox = undefined;
+          const displayed = inboxCount > 0;
+          inboxCount = 0;
+          if (closed || generation !== workspaceGeneration) return;
+          if (displayed) notify();
+          if (inboxAgain) scheduleInbox();
         });
     }, options.refreshDelayMs ?? 300);
   }
@@ -749,6 +836,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         }
         if (method === "home") {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          if (activeInbox === workspaceGeneration && inboxCount)
+            return res.end(JSON.stringify({ ...home.read(), inboxCount }));
           return res.end(home.readSerialized());
         }
         const result =
@@ -757,48 +846,11 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             : method.startsWith("ask") || method === "projectGoalSuggest"
               ? await request(method, args)
               : relocate || method === "restoreVersion"
-                ? await exclusive(() =>
-                    withoutSnapshotTimer(async () => {
-                      workspaceGeneration++;
-                      await calendarQueue;
-                      const opening = method === "workspaceBackup" && args[0] === "activate";
-                      const target = opening ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
-                      await finishAskWrites(
-                        typeof target === "string" ? target : undefined,
-                        method === "moveStorage",
-                      );
-                      await phones.stop();
-                      try {
-                        await pauseWatching();
-                        if (relocate) await options.onWorkspaceChanging?.();
-                        if (method === "moveStorage") {
-                          const oldRoot = ws.root;
-                          const pending = messages.splice(0);
-                          try {
-                            return await request(method, args, undefined, [...new Set(pending)].join("；"));
-                          } catch (error) {
-                            if (ws.root === oldRoot) messages.unshift(...pending);
-                            throw error;
-                          }
-                        }
-                        return await request(method, args);
-                      } finally {
-                        try {
-                          await resumeWatching();
-                          if (relocate && !closed) await options.onWorkspaceChanged?.();
-                        } finally {
-                          if (!closed) {
-                            options.ask?.relocate(ws.root);
-                            phones.start();
-                          }
-                          notify();
-                        }
-                      }
-                    }),
-                  )
+                ? await changeWorkspace(method, args)
                 : productMutations.has(method) && !backupRead
                   ? await exclusive(() => request(method, args))
                   : await request(method, args);
+        if (method === "selectPhoneConsumer" && !phoneConsumerStatus(ws).paused) scheduleInbox();
         if (method === "configureAutomation") await options.onAutomationChanged?.();
         if (productMutations.has(method) && !backupRead) notify();
         if (
@@ -865,7 +917,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         if (url.pathname === "/api/history") return json(res, 200, await history(ws));
         if (url.pathname === "/api/events") {
           res.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" });
-          res.write(": connected\n\n");
+          res.write(`event: inbox\ndata: ${activeInbox === workspaceGeneration ? inboxCount : 0}\n\n`);
           clients.add(res);
           req.on("close", () => clients.delete(res));
           return;
@@ -1146,6 +1198,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     stopWatching();
     unwatchFile(backupState, backupChanged);
     clearTimeout(inboxTimer);
+    inboxTimer = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(saveTimer);
     clearInterval(heartbeat);
@@ -1211,6 +1264,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     clearInterval(heartbeat);
     stopPolling();
     clearTimeout(inboxTimer);
+    inboxTimer = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(saveTimer);
     throw error;
