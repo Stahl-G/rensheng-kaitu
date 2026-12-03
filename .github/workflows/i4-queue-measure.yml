@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: after
-          ref: 2eb87c3bd82bdb5d4189782b2b3ebb00cdb6527d
+          ref: 590177470934c3cb1af59eae064615227cb23c74
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -272,10 +272,16 @@ jobs:
                       js('clearInterval(window.timer);return true')
                       waitfor(lambda:js('return window.counts.length>0'),45,proc)
                       for i in range(10):
-                          for homeView in (False, True):
-                              title='Today|今天' if homeView else 'Library|资料'
+                          for homeView in (False,True):
+                              titles=['Today','今天'] if homeView else ['Library','资料']
                               selector='#today-ask' if homeView else '[aria-label="Search library"],[aria-label="搜索资料"]'
-                              script="""const [title,selector,done]=arguments;const nav=document.querySelector('nav[aria-label="Main navigation"],nav[aria-label="主要导航"]');const b=[...nav.querySelectorAll('button')].find(x=>new RegExp('^('+title+')                  if not restore:
+                              script='''const [titles,selector,done]=arguments;const nav=document.querySelector('nav[aria-label="Main navigation"],nav[aria-label="主要导航"]');const b=[...nav.querySelectorAll('button')].find(x=>titles.includes(x.innerText.trim()));if(!b){done(null);return}const t=performance.now();b.click();function check(){if(b.getAttribute('aria-current')==='page'&&document.querySelector(selector)){requestAnimationFrame(()=>done(performance.now()-t));return}requestAnimationFrame(check)}check()'''
+                              ms=cmd('/execute/async',{'script':script,'args':[titles,selector]})
+                              assert ms is not None
+                              record(out/'navigation.jsonl',dict(label=label,n=i,to='today' if homeView else 'library',ms=ms,elapsed=clock()-start))
+                          time.sleep(.25)
+                      return
+                  if not restore:
                       stamp=[]
                       def watch():
                           def visible():
@@ -365,111 +371,10 @@ jobs:
         if: success() || failure()
         run: |
           sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" hosts' i4 "$PATH" "$PWD"
-      - name: Measure page switches during inbox processing
+      - name: Measure navigation
         if: success() || failure()
         run: |
           sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" navigation' i4 "$PATH" "$PWD"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: i4-final
-          path: |
-            evidence
-            bench/seed-manifest.json
-).test(x.innerText.trim()));if(!b){done(null);return}const t=performance.now();b.click();function check(){if(b.getAttribute('aria-current')==='page'&&document.querySelector(selector)){requestAnimationFrame(()=>done(performance.now()-t));return}requestAnimationFrame(check)}check()"""
-                              ms=cmd('/execute/async',{'script':script,'args':[title,selector]})
-                              assert ms is not None
-                              record(out/'navigation.jsonl',dict(label=label,n=i,to='today' if homeView else 'library',ms=ms,elapsed=clock()-start))
-                          time.sleep(.25)
-                      return
-                  if not restore:
-                      stamp=[]
-                      def watch():
-                          def visible():
-                              target=next((ws/'inbox/processed').glob('*/'+rows[-1]['name']),None)
-                              return target and git(ws,'cat-file','-e','HEAD:'+target.relative_to(ws).as_posix(),check=False).returncode==0
-                          waitfor(visible,180,proc)
-                          stamp.append(clock()-start)
-                      watcher=threading.Thread(target=watch,daemon=True);watcher.start()
-                  data=waitfor(lambda:js('return window.done?{counts:window.counts,clearMs:window.done-window.epoch}:null'),180,proc)
-                  if restore:
-                      js('clearInterval(window.timer);return true');cmd('/window',{'handle':new})
-                      begin=clock()
-                      click('[...document.querySelectorAll("button")].find(e=>/^(确认恢复|Restore)$/.test(e.innerText))')
-                      feedback=js('return [...document.querySelectorAll("button:disabled,output")].map(x=>x.innerText).filter(Boolean)')
-                      receipt=waitfor(lambda:js('return [...document.querySelectorAll("output")].map(x=>x.innerText).find(x=>/恢复|restor/i.test(x))'),180,proc)
-                      record(out/'restore.jsonl',dict(label=label,delayFromClearMs=begin-start-data['clearMs'],ms=clock()-begin,feedback=feedback,receipt=receipt))
-                  else:
-                      watcher.join(180);assert stamp, 'final version missing'
-                      last=stamp[0]
-                      js('clearInterval(window.timer);return true')
-                      captures=waitfor(lambda:js('return {receipts:window.receipts,taps:window.taps}'),10,proc)
-                      for item in captures['receipts']:
-                          mark=item['text']
-                          assert item['status']==200 and item['receipt']['status']=='saved' and mark in (ws/item['receipt']['path']).read_text()
-                      versions=audit(ws,rows)
-                      record(out/'versions.jsonl',dict(label=label,n=n,commits=versions))
-                      record(out/'samples.jsonl',dict(label=label,n=n,lastMs=last,versions=len(versions),**data,**captures))
-                      print(label,n,data['clearMs'],last,len(versions),flush=True)
-              finally:
-                  if proc and proc.poll() is None:
-                      proc.send_signal(signal.SIGINT)
-                      try:proc.wait(timeout=30)
-                      except sp.TimeoutExpired:proc.kill();proc.wait()
-                  if driver:
-                      try:
-                          with u.urlopen(u.Request(f'http://127.0.0.1:{port}'+base,method='DELETE')):pass
-                      finally:driver.terminate();driver.wait(timeout=15)
-                  shutil.rmtree(case)
-          if sys.argv[1]=='pairs':
-              for n in range(1,11):
-                  for label in (['before','after'] if n%2 else ['after','before']):run(label,n)
-          elif sys.argv[1]=='restore':
-              for label in ('before','after'):run(label,0,True)
-          else:
-              for label in ('before','after'):
-                  side(label)
-                  reference(label,30)
-              reference('after',290)
-          PYTEST
-          cat > bench/host-test <<'HOST'
-          import { it, expect } from "vitest";
-          import { writeFileSync } from "node:fs";
-          import { Workspace } from "@kaitu/core";
-          import { Client } from "../../cli/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
-          import { InMemoryTransport } from "../../cli/node_modules/@modelcontextprotocol/sdk/dist/esm/inMemory.js";
-          import { createMcpServer } from "../../cli/src/mcp/server.js";
-          import { registerWorkflowTools } from "../src/workflow-tools.js";
-
-          it("lists the connected MCP tools and processes thirty simulated DSH deliveries",async()=>{
-           const ws=new Workspace(process.env.CASE_WS!);
-           const catalog={};
-           for(const mode of ["all","remote"] as const){
-            const server=createMcpServer(ws,mode,undefined,mode==="all"?"local-mcp":"remote-mcp");
-            const client=new Client({name:"I4 synthetic",version:"1.0"});
-            const [a,b]=InMemoryTransport.createLinkedPair();
-            await server.connect(a); await client.connect(b);
-            catalog[mode]=(await client.listTools()).tools.map(x=>x.name);
-            await client.close();await server.close();
-           }
-           writeFileSync(process.env.CATALOG!,JSON.stringify(catalog));
-           const cmds=new Map();registerWorkflowTools({tools:{register(tool){cmds.set(tool.name,tool);return ()=>cmds.delete(tool.name)}}},ws,async run=>run());
-           const r=await cmds.get("kaitu_inbox").execute({operation:"process"},{signal:new AbortController().signal});
-           expect(r.ok).toBe(true);expect(r.result.processed.length+r.result.notes.length).toBe(30);
-          });
-          HOST
-      - name: Measure pairs
-        if: success() || failure()
-        run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" pairs' i4 "$PATH" "$PWD"
-      - name: Measure restore
-        if: success() || failure()
-        run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" restore' i4 "$PATH" "$PWD"
-      - name: Measure hosts
-        if: success() || failure()
-        run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" hosts' i4 "$PATH" "$PWD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
