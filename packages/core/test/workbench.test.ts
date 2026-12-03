@@ -21,6 +21,7 @@ import {
   workspaceFileStampsAsync,
 } from "../src/index.js";
 import { userNavigation } from "../src/navigation.js";
+import { summarizeStatus } from "../src/status.js";
 import { freshWorkspace, tmp } from "./helpers.js";
 
 it("ordered records remain fresh and independently mutable at the array boundary", async () => {
@@ -279,4 +280,27 @@ describe("工作台写入", () => {
     const ws = await initWorkspace(tmp(), { sample: true });
     expect(validateWorkspace(ws)).toEqual([]);
   });
+});
+
+it("status retains warnings for record types outside its summary", async () => {
+  const ws = await freshWorkspace();
+  try {
+    const now = new Date("2026-12-02T12:00:00Z");
+    const { file } = addRecord(
+      ws,
+      "activity",
+      {
+        date: "2026-12-02",
+        source: "synthetic",
+        steps: 1000,
+      },
+      { now },
+    );
+    ws.appendLine(file, "{broken");
+    const expected = summarizeStatus(readWorkbench(ws, now, "remote-mcp", true));
+    expect(expected.warnings.some((warning) => JSON.stringify(warning).includes(`${file}:2`))).toBe(true);
+    expect(JSON.stringify(readStatus(ws, now, "remote-mcp"))).toBe(JSON.stringify(expected));
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
 });
