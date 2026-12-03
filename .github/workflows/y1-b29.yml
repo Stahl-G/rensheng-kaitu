@@ -263,7 +263,7 @@ jobs:
               print('PROGRESS',json.dumps(dict(round=n,variant=variant,step=step,first=z[1],total=z[2],phases=phases),ensure_ascii=False),flush=True)
              # Measure the legacy drive alias independently using a fresh restored workspace.
              alias=box/'alias';alias.mkdir()
-            z=run(cli(variant)+['drive','enable','--drive-dir',str(alias),'--json-out'],e)
+             z=run(cli(variant)+['drive','enable','--drive-dir',str(alias),'--json-out'],e)
              assert z[0]==0,z[-1]
              print('PROGRESS',json.dumps(dict(round=n,variant=variant,step='drive-enable',first=z[1],total=z[2]),ensure_ascii=False),flush=True)
           YVERIFY
