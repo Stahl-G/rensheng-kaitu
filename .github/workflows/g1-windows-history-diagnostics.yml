@@ -1,0 +1,104 @@
+name: G1 Windows filesystem diagnostics
+on:
+  push:
+    branches: [codex/1203b29-g1-history-lock-measure]
+    paths: ['.github/workflows/g1-windows-history-diagnostics.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7607e116bb7f411e73fca40e4a4b7d6f6a5fd703
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a50a8b01d6f70aea134022650ca8f90a17a67dfb
+          path: after
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: before/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build both revisions
+        shell: bash
+        run: |
+          for revision in before after; do
+            (cd "$revision" && pnpm install --frozen-lockfile && pnpm build)
+          done
+      - name: Capture relevant Windows filesystem errors in both revisions
+        shell: bash
+        run: |
+          work="$RUNNER_TEMP/g1-diagnostic"
+          mkdir -p "$work"
+          cat > "$work/trace.cjs" <<'TRACE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const sqlite = require('node:sqlite');
+          const databaseExec = sqlite.DatabaseSync.prototype.exec;
+          function report(error, details) {
+            if (!['EPERM','EACCES','EBUSY','SQLITE_READONLY','ERR_SQLITE_ERROR'].includes(error.code)) return;
+            if (error.errcode === 5) return;
+            const message = { pid: process.pid, ...details, code: error.code, sqlite: error.errcode, message: error.message };
+            fs.appendFileSync(process.env.G1_TRACE_LOG, JSON.stringify(message) + '\n');
+          }
+          sqlite.DatabaseSync.prototype.exec = function(sql) {
+            try { return databaseExec.call(this, sql); }
+            catch (error) { report(error, { operation: 'sqlite', sql }); throw error; }
+          };
+          for (const name of ['rename','writeFile','unlink','mkdir']) {
+            const original = fs.promises[name];
+            fs.promises[name] = async function (...args) {
+              try { return await original.apply(this, args); }
+              catch (error) {
+                if (String(args[0]).includes('history.git')) report(error, { operation:name, from:String(args[0]), to:name==='rename'?String(args[1]):undefined });
+                throw error;
+              }
+            };
+          }
+          const rm = fs.rmSync;
+          fs.rmSync = function(target, ...args) {
+            try { return rm.call(this, target, ...args); }
+            catch (error) {
+              const left = [];
+              function remaining(dir, depth) {
+                if(depth>4||left.length>24) return;
+                for(const item of fs.readdirSync(dir, { withFileTypes: true, throwIfNoEntry: false })??[]) {
+                  const name=path.join(dir,item.name);
+                  left.push(path.relative(String(target), name));
+                  if(item.isDirectory()) remaining(name, depth+1);
+                  if(left.length>24) return;
+                }
+              }
+              try { remaining(String(target), 0); } catch {}
+              report(error, { operation: 'rmSync', target:String(target), left });
+              throw error;
+            }
+          };
+          TRACE
+          trace="$(node -e 'console.log(require("node:path").resolve(process.argv[1]))' "$work/trace.cjs")"
+          set +e
+          failures=0
+          for revision in before after; do
+            log="$work/$revision.jsonl"
+            abslog="$(node -e 'console.log(require("node:path").resolve(process.argv[1]))' "$log")"
+            mkdir -p "$work/$revision-home"
+            (
+              cd "$revision"
+              HOME="$work/$revision-home" USERPROFILE="$work/$revision-home" G1_TRACE_LOG="$abslog" NODE_OPTIONS="--require=\"$trace\"" pnpm exec vitest run --disableConsoleIntercept packages/cli/test/project-feedback.test.ts packages/core/test/chats.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts --maxWorkers=3
+            )
+            status="$?"
+            echo "G1 diagnostics $revision exit $status"
+            if [ -f "$log" ]; then cat "$log"; fi
+            if [ "$status" -ne 0 ]; then failures=1; fi
+          done
+          exit "$failures"
+      - name: Remove isolated diagnostic data
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/g1-diagnostic" before after
