@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export function desktopPaths(env = process.env) {
+export function desktopPaths(env = process.env, readRememberedWorkspace = undefined) {
   const state = env.KAITU_APP_HOME || join(homedir(), ".kaitu-app");
   if (!isAbsolute(state)) throw new Error("KAITU_APP_HOME 必须是绝对路径");
   const legacy = join(homedir(), "kaitu");
@@ -25,16 +25,23 @@ export function desktopPaths(env = process.env) {
           ? join(homedir(), "Library/Application Support/kaitu")
           : join(env.XDG_STATE_HOME || join(homedir(), ".local/state"), "kaitu"));
     const pointer = join(localState, "current-workspace.json");
-    if (existsSync(pointer)) {
-      // 绑定失效也保留原位置，交给窗口里的恢复入口；不能回退后另建空库。
-      createWorkspace = false;
-      try {
-        const root = JSON.parse(readFileSync(pointer, "utf8")).root;
-        if (typeof root !== "string" || !isAbsolute(root)) throw new Error("资料位置记录无效");
+    const readPointer = () => {
+      if (!existsSync(pointer)) return;
+      const root = JSON.parse(readFileSync(pointer, "utf8")).root;
+      if (typeof root !== "string" || !isAbsolute(root)) throw new Error("资料位置记录无效");
+      return root;
+    };
+    try {
+      // The workbench calls core before the first workspace check, even if the
+      // move was interrupted before creating the pointer. Bootstrap only needs state.
+      const root = (readRememberedWorkspace ?? readPointer)(env);
+      if (root !== undefined) {
         workspace = root;
-      } catch (error) {
-        workspaceError = error;
+        createWorkspace = false;
       }
+    } catch (error) {
+      createWorkspace = false;
+      workspaceError = error;
     }
   }
   if (!isAbsolute(workspace)) throw new Error("KAITU_DIR 必须是绝对路径");

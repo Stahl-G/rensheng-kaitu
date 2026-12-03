@@ -1,4 +1,5 @@
 import type { AgentConnection } from "./exposure.js";
+import { estimated } from "./health-dashboard.js";
 import type { StoredRecord } from "./records.js";
 import { localDate, parseTs, shiftDate } from "./time.js";
 import { type WorkbenchData, readWorkbench } from "./workbench.js";
@@ -25,13 +26,19 @@ export function dailyRecordTotals(
   field: string,
   dateField = "ts",
   divisor = 1,
+  { from, estimates }: { from?: string; estimates?: Set<string> } = {},
 ) {
   const totals = new Map<string, number>();
+  const earliest = from ? Date.parse(`${from}T00:00:00Z`) - 14 * 3600000 : Number.NEGATIVE_INFINITY;
   for (const row of rows) {
     const value = row[field];
-    if (typeof value !== "number") continue;
-    const date = localDate(parseTs(String(row[dateField])), timeZone);
-    totals.set(date, (totals.get(date) ?? 0) + value / divisor);
+    if (typeof value !== "number" && !estimates) continue;
+    const timestamp = String(row[dateField]);
+    if (from && Date.parse(timestamp) < earliest) continue;
+    const date = localDate(parseTs(timestamp), timeZone);
+    if (from && date < from) continue;
+    if (typeof value === "number") totals.set(date, (totals.get(date) ?? 0) + value / divisor);
+    if (estimates && estimated(row)) estimates.add(date);
   }
   return totals;
 }

@@ -1321,6 +1321,43 @@ function Overview({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
+  const readCommandSources = useCallback(
+    (prepareSearch = false) =>
+      Promise.allSettled([
+        Promise.resolve().then(() => props.loadLifeMap?.()),
+        Promise.resolve().then(() => props.loadExploration?.()),
+        Promise.resolve().then(() =>
+          props.loadLibrary({ section: "notes", ...(prepareSearch ? { prepareSearch } : {}) }),
+        ),
+      ] as const),
+    [props.loadLifeMap, props.loadExploration, props.loadLibrary],
+  );
+  const commandSources = useRef<{ root: string; pending: ReturnType<typeof readCommandSources> } | undefined>(
+    undefined,
+  );
+  const firstScreenVisible =
+    view !== "overview" ||
+    guideVisible ||
+    (!!homePresentation && (guide !== undefined || !!homeState?.data || !!homeState?.error));
+  const searchRoot = firstScreenVisible ? workspaceRoot : undefined;
+  useEffect(() => {
+    if (!searchRoot || typeof requestAnimationFrame !== "function") return;
+    // Two animation frames leave a paint between committing the screen and starting background reads.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        commandSources.current = { root: searchRoot, pending: readCommandSources(true) };
+      });
+    });
+    const clear = () => {
+      commandSources.current = undefined;
+    };
+    const unsubscribe = props.subscribe?.(clear);
+    return () => {
+      cancelAnimationFrame(frame);
+      clear();
+      unsubscribe?.();
+    };
+  }, [searchRoot, readCommandSources, props.subscribe]);
   const loadCommands = async (): Promise<CommandLoadResult> => {
     const values: KaituCommand[] = (homeState?.data?.threads ?? []).map((thread) => ({
       id: thread.key,
@@ -1336,11 +1373,11 @@ function Overview({
           ? openCommandNote(thread.file)
           : openTarget({ kind: thread.kind, id: thread.id }, "overview"),
     }));
-    const [map, exploration, notes] = await Promise.allSettled([
-      Promise.resolve().then(() => props.loadLifeMap?.()),
-      Promise.resolve().then(() => props.loadExploration?.()),
-      Promise.resolve().then(() => props.loadLibrary({ section: "notes" })),
-    ]);
+    const prefetched = commandSources.current;
+    commandSources.current = undefined;
+    const [map, exploration, notes] = await (prefetched && prefetched.root === workspaceRoot
+      ? prefetched.pending
+      : readCommandSources());
     if (map.status === "fulfilled" && map.value) {
       const places = new Map(
         map.value.features.map((feature) => [cityKey(feature.properties.place), feature.properties.place]),
