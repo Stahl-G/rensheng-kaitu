@@ -31,7 +31,14 @@ import {
   noteMetadata,
 } from "./inbox-notes.js";
 import { type Locale, type Preferences, normalizeLocale, pick, readPreferences } from "./locale.js";
-import { type Memory, type MemoryInput, type MemoryType, importMemories, listMemories } from "./memory.js";
+import {
+  type Memory,
+  type MemoryInput,
+  type MemoryType,
+  importMemories,
+  listMemories,
+  normalizedMemory,
+} from "./memory.js";
 import { listModules, listRecordTypes } from "./modules.js";
 import { ONBOARDING_EN } from "./onboarding-en.js";
 import { type GoalOrigin, noteLine, upsertGoal } from "./plans.js";
@@ -1033,6 +1040,22 @@ function hasCollectedMessages(ws: Workspace, dir = "inbox"): boolean {
       : entry.isFile() && /^channel-[a-f0-9]{64}\.note\.md$/.test(entry.name);
   });
 }
+function hasVisibleMemory(ws: Workspace): boolean {
+  if (!ws.exists("memory")) return false;
+  const files = readdirSync(ws.resolve("memory"), { withFileTypes: true });
+  for (const entry of files) {
+    const file = entry.name;
+    if (!entry.isFile() || !file.endsWith(".md") || file === "MEMORY.md" || file.startsWith("."))
+      continue;
+    if (ws.shouldSkipSyncFile(`memory/${file}`)) continue;
+    const memory = normalizedMemory(ws, file);
+    // A finite chain ending at a live memory without a predecessor has a visible head.
+    // Cycles, archived entries and linked files go through the complete reader.
+    if (memory && !memory.ended && !memory.replaces) return true;
+  }
+  return listMemories(ws).length > 0;
+}
+
 export function onboardingStatus(ws: Workspace, options: OnboardingOptions = {}): OnboardingStatus {
   const locale = normalizeLocale(options.locale);
   const content = onboardingContent(locale);
@@ -1149,7 +1172,7 @@ export function onboardingStatus(ws: Workspace, options: OnboardingOptions = {})
     {
       id: "memory",
       title: content.checklist.memory,
-      done: read("记忆", () => listMemories(ws).length > 0, false),
+      done: read("记忆", () => hasVisibleMemory(ws), false),
       action: { kind: "memory", target: "memory" },
     },
     {
