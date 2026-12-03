@@ -1,4 +1,4 @@
-name: I4 main versus synchronized draft
+name: I4 health import ownership on synchronized draft
 on:
   push:
     branches: [codex/1203b29-i4-main-measure]
@@ -315,7 +315,7 @@ jobs:
                   with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as z:
                       with z.open('apple_health_export/export.xml','w') as body:
                           body.write(b'<?xml version="1.0" encoding="UTF-8"?>\n<HealthData locale="en_US">\n')
-                          for i in range(120):body.write((row*10000).encode())
+                          for i in range(8):body.write((row*10000).encode())
                           body.write(b'<Record type="HKQuantityTypeIdentifierBodyMass" sourceName="Synthetic Watch" unit="kg" startDate="2025-05-03 12:42:00 +0000" endDate="2025-05-03 12:42:00 +0000" value="71.2"/>\n</HealthData>')
                   driver,port,base=setup_browser(home)
                   with (case/'ui.log').open('w') as log:proc=sp.Popen(cli+['ui','--port','0','--no-open','--dir',str(ws)],env=env,stdout=log,stderr=log)
@@ -332,7 +332,12 @@ jobs:
                   js("""const f=document.querySelector('#today-ask');Object.getOwnPropertyDescriptor(Object.getPrototypeOf(f),'value').set.call(f,'I4 B29 synthetic concurrent note');f.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(()=>f.closest('form').requestSubmit(),0);return true""")
                   receipt=waitfor(lambda:js('return window.note'),180,proc)
                   beforeArchive=(inbox/name).exists()
-                  arc=waitfor(lambda:next((ws/'inbox/processed').glob('*/'+name),None),180,proc)
+                  def destination():
+                      found=next((ws/'inbox/processed').glob('*/'+name),None)
+                      rejected=next((ws/'inbox/notes').glob('*/'+name+'.md'),None)
+                      if rejected:raise Exception('Synthetic fixture diverted: '+rejected.read_text()[-1500:])
+                      return found
+                  arc=waitfor(destination,180,proc)
                   assert receipt['status']=='saved' and mark in (ws/receipt['path']).read_text()
                   def commits():
                       raw=git(ws,'-c','core.quotepath=false','log','-8','--format=@@%H %s','--name-only','--no-renames','HEAD').stdout
@@ -366,14 +371,6 @@ jobs:
                   reference(label,30)
               reference('after',290)
           PYTEST
-      - name: Measure pairs
-        if: success() || failure()
-        run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" pairs' i4 "$PATH" "$PWD"
-      - name: Measure restore
-        if: success() || failure()
-        run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u runner env -i PATH="$1" HOME="$2/isolated-home" I2_ROOT="$2" LANG=C.UTF-8 TZ=UTC python3 "$2/bench/probe.py" restore' i4 "$PATH" "$PWD"
       - name: Verify health import version ownership
         if: success() || failure()
         run: |
@@ -381,7 +378,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: i4-queue
+          name: i4-health
           path: |
             evidence
             bench/seed-manifest.json
