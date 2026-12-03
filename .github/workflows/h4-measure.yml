@@ -1,0 +1,68 @@
+name: H4 synthetic import baseline
+on:
+  push:
+    branches: [codex/1202b26-h4-measure]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @kaitu/core... --filter @kaitu/channels... --filter @kaitu/dsh-plugin... --filter ./packages/cli exec tsc -p tsconfig.json
+      - name: Generate and exercise ordinary Watch exports
+        shell: python
+        run: |
+          import datetime as dt, os, pathlib, shutil, subprocess, tempfile, zipfile
+          cli = str(pathlib.Path('packages/cli/dist/main.js').resolve())
+          with tempfile.TemporaryDirectory() as tmp:
+              root = pathlib.Path(tmp)
+              home = root / 'home'
+              home.mkdir()
+              env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'))
+              start = dt.datetime(2023,12,3)
+              for target in [200_000_000, 1_500_000_000]:
+                  archive = root / 'export.zip'
+                  with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+                      size = count = 0
+                      with z.open('apple_health_export/export.xml','w') as out:
+                          out.write(b'<HealthData>\n')
+                          for day in range(1096):
+                              date = start + dt.timedelta(days=day)
+                              index = 0
+                              while size < (day+1)*target//1096:
+                                  moment = date + dt.timedelta(seconds=index*86400//max(1,target//1096//230))
+                                  stamp = moment.strftime('%Y-%m-%d %H:%M:%S +0000')
+                                  kind, unit, value = [('BodyMass','kg',70),('RestingHeartRate','count/min',59),('HeartRateVariabilitySDNN','ms',51),('StepCount','count',33)][index] if index < 4 else ('HeartRate','count/min',65+index%30)
+                                  attrs = f'sourceName="Synthetic Watch" sourceVersion="11" startDate="{stamp}" endDate="{stamp}" creationDate="{stamp}"'
+                                  line = f'<Record type="HKQuantityTypeIdentifier{kind}" unit="{unit}" value="{value}" {attrs}/>\n'
+                                  if index == 4:
+                                      end = (moment+dt.timedelta(hours=7)).strftime('%Y-%m-%d %H:%M:%S +0000')
+                                      line = f'<Record type="HKCategoryTypeIdentifierSleepAnalysis" value="HKCategoryValueSleepAnalysisAsleepCore" sourceName="Synthetic Watch" startDate="{stamp}" endDate="{end}"/>\n'
+                                  if index == 5:
+                                      end = (moment+dt.timedelta(minutes=30)).strftime('%Y-%m-%d %H:%M:%S +0000')
+                                      line = f'<Workout workoutActivityType="HKWorkoutActivityTypeWalking" duration="30" durationUnit="min" sourceName="Synthetic Watch" startDate="{stamp}" endDate="{end}"/>\n'
+                                  data = line.encode()
+                                  out.write(data)
+                                  size += len(data)
+                                  count += 1
+                                  index += 1
+                          out.write(b'</HealthData>')
+                  print(f'xml={size+26} zip={archive.stat().st_size} samples={count}',flush=True)
+                  for trial in range(3):
+                      ws = root / f'work-{target}-{trial}'
+                      subprocess.run(['node',cli,'init',str(ws)],env=env,check=True)
+                      for mode,args in [('preview',['import','apple-health',str(archive),'--dry-run']),('confirm',['import','apple-health',str(archive)]),('inbox',['inbox','process'])]:
+                          if mode == 'inbox':
+                              dest = ws/'inbox/health/export.zip'
+                              dest.parent.mkdir(parents=True,exist_ok=True)
+                              shutil.copyfile(archive,dest)
+                          result = subprocess.run(['/usr/bin/time','-f',f'H4 {target} {trial} {mode} elapsed=%e peakKiB=%M exit=%x','node',cli,*args,'--dir',str(ws),'--json-out'],env=env,capture_output=True,text=True)
+                          print(result.stdout[:1000],result.stderr[-1500:],flush=True)
