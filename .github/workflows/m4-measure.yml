@@ -1,4 +1,4 @@
-name: M4 MCP baseline and snapshot timing
+name: M4 MCP write phase timing
 on:
   push:
     branches: [codex/1202b26-m4-mcp-measure]
@@ -11,6 +11,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: 736d831bb3c71a27ad7e19fb32f426441fe96baa
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -152,21 +153,33 @@ jobs:
           python "$RUNNER_TEMP/c3/bench/seed.py"
           python -c 'import json,sys;assert json.load(open(sys.argv[1]))["jsonl_sha256_path_nul_bytes_nul"]=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"' "$RUNNER_TEMP/c3/bench/seed-manifest.json"
           cat > "$RUNNER_TEMP/c3/profile.mjs" <<'JS'
-          import {registerHooks} from 'node:module';
+          import {registerHooks,createRequire} from 'node:module';
           import {appendFileSync} from 'node:fs';
+          const ts=createRequire(process.cwd()+'/package.json')('typescript');
+          const labels={'validateToolInput':'sdk','validateRecord':'schema','appendLine':'write','refreshOverview':'overview','saveSnapshot':'git'};
           const trace=process.env.M4_TRACE;
-          globalThis.m4End=(label,start)=>appendFileSync(trace,JSON.stringify([label,performance.now()-start])+'\n');
+          globalThis.m4Phase=(name,ms)=>appendFileSync(trace,JSON.stringify([name,ms])+'\n');
           registerHooks({load(url,context,next){
            const result=next(url,context);
-           if (!url.endsWith('/core/dist/history.js')) return result;
+           if(!/\/core\/dist\/(records|workspace|history|overview)\.js$|\/sdk\/dist\/esm\/server\/mcp\.js$/.test(url))return result;
            let source=String(result.source);
-           const match=/export async function snapshotNow\(([^)]*\([^)]*\)[^)]*|[^)]*)\)\s*\{/.exec(source);
-           if (!match) throw Error('snapshotNow probe location missing');
-           const nextFn=source.indexOf('async function saveSnapshot(',match.index);
-           const end=source.lastIndexOf('}',nextFn);
-           source=source.slice(0,end)+'}finally{globalThis.m4End("snapshot",m4Start)}'+source.slice(end);
-           const pos=match.index+match[0].length;
-           return {...result,source:source.slice(0,pos)+'const m4Start=performance.now();try{'+source.slice(pos)};
+           if(url.endsWith('/overview.js')){
+             const changes=[
+               ['if (!changed)\n                return status;', 'if (!changed) { globalThis.m4Phase("cache",0); return status; }'],
+               ['const source = readWorkbench(ws, now, true, true);','globalThis.m4Phase("full",0); const source = readWorkbench(ws, now, true, true);'],
+               ['value: { status, records, outdated, since: now.getTime() },','value: { status, records, outdated, since: now.getTime() },']
+             ];
+             for(const [a,b] of changes)source=source.replace(a,b);
+             source=source.replace(/(value: \{ status, records, outdated, since: now\.getTime\(\) \},\s*\}\);\s*)return status;/,'$1globalThis.m4Phase("incremental",0); return status;');
+           }
+           const tree=ts.createSourceFile(url,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);const edits=[];
+           function visit(n){if(n.body && n.name && (ts.isFunctionDeclaration(n)||ts.isMethodDeclaration(n))){
+             const label=labels[n.name.getText(tree)];if(label){
+              edits.push([n.body.getStart(tree)+1,'const __start=performance.now();try{'],[n.body.end-1,'}finally{globalThis.m4Phase('+JSON.stringify(label)+',performance.now()-__start)}']);
+             }
+           }ts.forEachChild(n,visit);}
+           visit(tree);for(const [at,txt] of edits.sort((a,b)=>b[0]-a[0]))source=source.slice(0,at)+txt+source.slice(at);
+           return {...result,source};
           }});
           JS
           cat > packages/cli/m4-probe.mjs <<'JS'
@@ -201,14 +214,14 @@ jobs:
            }else{transport=new StdioClientTransport({command:process.execPath,args,env,stderr:'pipe'});transport.stderr.on('data',b=>log+=b);}
            await client.connect(transport);const {tools}=await client.listTools();assert.ok(cases.every(([name])=>tools.some(t=>t.name===name)));
            const ready=performance.now()-t;
-           const timings={};
+           const timings={},phases=[],receipts=[];
            for(const [name,args] of cases){const label=name+(name==='record_add'?'.'+args.type:'');timings[label]=[];
-           for(let j=0;j<2;j++){const start=performance.now();const result=await client.callTool({name,arguments:args});timings[label].push(+(performance.now()-start).toFixed(2));
-           assert.ok(!result.isError,JSON.stringify(result.content).slice(0,200));if(name==='record_add')versions.push(JSON.parse(result.content[0].text).version);}}
+           for(let j=0;j<2;j++){if(arm==="profile" && name==="record_add")writeFileSync(trace,"");const start=performance.now();const result=await client.callTool({name,arguments:args});timings[label].push(+(performance.now()-start).toFixed(2));
+           assert.ok(!result.isError,JSON.stringify(result.content).slice(0,200));if(name==='record_add'){const receipt=JSON.parse(result.content[0].text);versions.push(receipt.version);receipts.push(receipt);if(arm==='profile')phases.push(readFileSync(trace,'utf8').trim().split('\n').map(l=>JSON.parse(l)));}}}
            const git=(...a)=>execFileSync('git',['--git-dir',dir+'/.kaitu/history.git',...a],{encoding:'utf8'}).trim();
            const actual=git('rev-list','--max-count=4','HEAD').split('\n').reverse();assert.deepEqual(versions,actual);assert.equal(new Set(versions).size,4);
-           const spans=existsSync(trace)?readFileSync(trace,'utf8').trim().split('\n').map(l=>JSON.parse(l)[1]):[];if(arm==='profile')assert.equal(spans.length,4);
-           console.log('M4_SAMPLE',JSON.stringify({round,mode,arm,ready,timings,spans,versionsChecked:4}));
+           for(const receipt of receipts){const at=git('show',receipt.version+':'+receipt.file).split('\n').filter(Boolean);assert.deepEqual(JSON.parse(at.at(-1)),receipt.record);const old=git('ls-tree',receipt.version+'^','--',receipt.file)?git('show',receipt.version+'^:'+receipt.file).split('\n').filter(Boolean):[];assert.equal(at.length,old.length+1);assert.deepEqual(at.slice(0,-1),old);}
+           console.log('M4_SAMPLE',JSON.stringify({round,mode,arm,ready,timings,phases,versionsChecked:4}));
            }finally{await client.close();if(proc && proc.exitCode===null){const done=once(proc,'exit');proc.kill();await done;}assert.ok(!log.includes(token));}
           }
           JS
