@@ -392,15 +392,12 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       saveTimer = undefined;
       saveAt = Number.POSITIVE_INFINITY;
       saveQueued = true;
-      // A full save must not absorb an inbox write before its immutable version is queued.
-      void exclusive(async () => {
-        if (activeInbox !== undefined || drainingInbox) {
-          saveQueued = false;
-          scheduleSave(versionDelay);
-          return;
-        }
-        await saveExternal(true);
-      }).catch(reportError);
+      if (activeInbox !== undefined || drainingInbox) {
+        saveQueued = false;
+        scheduleSave(versionDelay);
+        return;
+      }
+      void saveExternal(true).catch(reportError);
     }, delay);
   }
   async function saveExternal(changedOnly = false) {
@@ -540,9 +537,16 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       activeInbox = generation;
       inboxCount = 0;
       inboxAgain = false;
+      // Let an already-running full snapshot finish before it can see the first
+      // inbox write. Ordinary captures remain independent of the background save.
+      const previousVersion = versionQueue;
+      const write = workspaceWriter();
       void processInbox(ws, {
         stableMs: options.inboxStableMs,
-        write: workspaceWriter(),
+        write: async (operation) => {
+          await previousVersion;
+          return write(operation);
+        },
         onProgress: (count) => {
           if (closed || generation !== workspaceGeneration || inboxCount === count) return;
           const starting = inboxCount === 0;
