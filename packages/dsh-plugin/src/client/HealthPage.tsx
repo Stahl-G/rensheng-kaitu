@@ -985,11 +985,11 @@ export function HealthPage({
   };
   const stampFormat = new Intl.DateTimeFormat(locale, {
     timeZone: data?.timeZone,
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
+    month: locale === "en" ? "short" : "2-digit",
+    day: locale === "en" ? "numeric" : "2-digit",
+    hour: locale === "en" ? "numeric" : "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hour12: locale === "en",
   });
   const stamp = (ts: string) => stampFormat.format(new Date(ts));
   const training = data?.training;
@@ -1028,7 +1028,7 @@ export function HealthPage({
   const mealEnergy = (meal: HealthData["nutrition"]["meals"][number]) => {
     const error = meal.uncertainty ? ` ± ${number(meal.uncertainty)} kcal` : "";
     const provenance = meal.aiEstimated ? t(" · AI 估算", " · AI estimate") : "";
-    return amount(meal.kcal, "kcal", meal.estimated) + error + provenance;
+    return amount(meal.kcal, "kcal", meal.estimated && !meal.uncertainty) + error + provenance;
   };
   const recent = [
     ...(training?.recent ?? []).map((session) => ({

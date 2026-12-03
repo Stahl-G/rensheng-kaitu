@@ -1,87 +1,40 @@
 import { readdirSync } from "node:fs";
-import { normalizeDocument } from "./doc-input.js";
-import { KaituError, type ReadWarning, readIssue, readWarning } from "./errors.js";
-import { parseFrontmatter } from "./frontmatter.js";
-import { buildHealthDashboard, estimated } from "./health-dashboard.js";
-import { historyNeedsRetry } from "./history.js";
-import { normalizeLocale, pick, readPreferences } from "./locale.js";
-import { listRecordTypes } from "./modules.js";
+import { type ReadWarning, readIssue } from "./errors.js";
+import { aiEstimated, buildHealthDashboard, estimated } from "./health-dashboard.js";
 import type { Pose } from "./photos.js";
-import { type StoredRecord, readRecords } from "./records.js";
-import { schemas } from "./schema.js";
-import { workoutSessions } from "./status.js";
+import type { StoredRecord } from "./records.js";
+import { dailyRecordTotals, workoutSessions } from "./status.js";
 import type { Task } from "./tasks.js";
-import { templateOutdated } from "./template-version.js";
 import { localDate, parseTs, shiftDate } from "./time.js";
-import type { Goal, ModuleStatus, NextItem, Rules } from "./workbench.js";
+import { type ModuleStatus, type NextItem, readWorkbenchInputs } from "./workbench.js";
 import type { Workspace } from "./workspace.js";
 
+const healthRecordTypes = new Set([
+  "task",
+  "workout",
+  "meal",
+  "sleep",
+  "activity",
+  "metric",
+  "photo",
+  "mood",
+  "symptom",
+  "heart_notification",
+]);
+
 function readHealthInputs(ws: Workspace, now: Date) {
-  const warnings: ReadWarning[] = [];
   const timeZone = ws.timeZone();
-  if (historyNeedsRetry(ws))
-    warnings.push(
-      pick(
-        normalizeLocale(readPreferences().locale),
-        "资料已保存；版本记录暂未完成，请稍后重试。",
-        "Your files are saved; version history could not be saved. Please retry later.",
-      ),
-    );
-  if (templateOutdated(ws)) warnings.push("内置模板有更新，运行 kaitu upgrade。");
-  function read<T>(location: string, fn: () => T, fallback: T): T {
-    try {
-      return fn();
-    } catch (error) {
-      if (["OUT_OF_SCOPE", "EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException)?.code)))
-        throw error;
-      warnings.push(readIssue("invalid_document", location, `${location} 暂时无法读取`));
-      return fallback;
-    }
-  }
-  function document<T>(file: string, schema: string, fallback: T): T {
-    if (!ws.exists(file)) return fallback;
-    return read(
-      file,
-      () =>
-        ws.scanParsed(file, `health:${schema}`, (text) => {
-          const data = normalizeDocument(schema, parseFrontmatter(text).data);
-          if (!schemas().builtin(schema)(data)) throw new KaituError("文档格式不合法", "INVALID_DOCUMENT");
-          return data as T;
-        }) ?? fallback,
-      fallback,
-    );
-  }
-  const types = listRecordTypes(ws);
-  const used = new Set([
-    "task",
-    "workout",
-    "meal",
-    "sleep",
-    "activity",
-    "metric",
-    "photo",
-    "mood",
-    "symptom",
-    "heart_notification",
-  ]);
-  const records: Record<string, StoredRecord[]> = {};
-  for (const { type } of types) {
-    if (used.has(type))
-      records[type] = read(
-        type,
-        () => readRecords(ws, type, { onError: (error) => warnings.push(readWarning(error)) }, types),
-        [],
-      );
-  }
-  const status = document<ModuleStatus>("health/STATUS.md", "status.schema.json", { updated: null });
-  const rules = document<Rules>("me/rules.md", "rules.schema.json", { timezone: timeZone });
-  const goals = read(
-    "me/goals.json",
-    () => (ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json") : []),
-    [],
-  );
-  warnings.push(...ws.pendingDownloads().map((file) => `还没从云盘下载：${file}`));
-  return { warnings, timeZone, today: localDate(now, timeZone), records, status, rules, goals };
+  const inputs = readWorkbenchInputs(ws, healthRecordTypes);
+  const status = inputs.readDocument<ModuleStatus>("health/STATUS.md", { updated: null }).data;
+  return {
+    warnings: inputs.allWarnings(),
+    timeZone,
+    today: localDate(now, timeZone),
+    records: inputs.records,
+    status,
+    rules: inputs.rules.data,
+    goals: inputs.goals,
+  };
 }
 
 function part(row: StoredRecord): string | null {
@@ -311,16 +264,11 @@ function buildHealthPage(ws: Workspace, now: Date) {
   const daily = (type: string, field: string, count: number, dateField = "ts", divisor = 1) => {
     const rows = type === "meal" ? meals : records(type, dateField);
     const window = dates(count);
-    const totals = new Map<string, number>();
     const estimates = new Set<string>();
-    const earliest = Date.parse(`${window[0]}T00:00:00Z`) - 14 * 3600000;
-    for (const row of rows) {
-      if (Date.parse(String(row[dateField])) < earliest) continue;
-      const date = day(row[dateField]);
-      const value = row[field];
-      if (typeof value === "number") totals.set(date, (totals.get(date) ?? 0) + value / divisor);
-      if (estimated(row)) estimates.add(date);
-    }
+    const totals = dailyRecordTotals(rows, data.timeZone, field, dateField, divisor, {
+      from: window[0],
+      estimates,
+    });
     return window.map((date) => ({ date, value: totals.get(date) ?? null, estimated: estimates.has(date) }));
   };
   const activity = records("activity");
@@ -384,7 +332,7 @@ function buildHealthPage(ws: Workspace, now: Date) {
           kcal: typeof r.kcal === "number" ? r.kcal : null,
           protein: typeof r.protein_g === "number" ? r.protein_g : null,
           ...(typeof r.uncertainty === "number" && r.uncertainty > 0 ? { uncertainty: r.uncertainty } : {}),
-          ...(/nut.?ai|ai.?estim|ai.?估算/i.test(String(r.source)) ? { aiEstimated: true } : {}),
+          ...(aiEstimated(r) ? { aiEstimated: true } : {}),
           estimated: estimated(r),
         })),
     },

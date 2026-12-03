@@ -10,6 +10,7 @@ import {
   updateRecord,
 } from "../src/index.js";
 import { holdOverview } from "../src/overview.js";
+import { dailyRecordTotals } from "../src/status.js";
 import { localTimeToInstant } from "../src/time.js";
 import { freshWorkspace, workout } from "./helpers.js";
 
@@ -110,4 +111,30 @@ it("健康页保留热量误差、AI 来源及没有设备配速时的同项目�
     pace: 324,
     recorder: "云端 Agent · 合成教练",
   });
+});
+
+it("按当地日期累计，夏令时回拨的两笔、零值与估算来源分别保留", async () => {
+  const ws = await freshWorkspace("America/New_York");
+  holdOverview(ws);
+  const meal = (ts: string, source: string, protein_g: number) =>
+    addRecord(ws, "meal", { ts, meal: "早", items: [{ name: "测试" }], kcal: 50, source, protein_g }).record;
+  const rows = [
+    meal("2026-11-01T03:59:59Z", "manual", 99),
+    meal("2026-11-01T05:30:00Z", "manual", 0),
+    meal("2026-11-01T06:30:00Z", "ai-estimate", 7),
+    meal("2026-11-02T07:00:00Z", "estimate", 0),
+  ];
+  const estimates = new Set<string>();
+  const totals = dailyRecordTotals(rows, ws.timeZone(), "protein_g", "ts", 1, {
+    from: "2026-11-01",
+    estimates,
+  });
+  expect([...totals]).toEqual([
+    ["2026-11-01", 7],
+    ["2026-11-02", 0],
+  ]);
+  expect([...estimates]).toEqual(["2026-11-01", "2026-11-02"]);
+  const page = readHealthPage(ws, new Date("2026-11-02T12:00:00Z"));
+  expect(page.nutrition.meals.find((r) => r.id === rows[2]?.id)?.aiEstimated).toBe(true);
+  expect(page.nutrition.meals.find((r) => r.id === rows[3]?.id)?.aiEstimated).toBeUndefined();
 });
