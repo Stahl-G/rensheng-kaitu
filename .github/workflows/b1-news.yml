@@ -238,7 +238,7 @@ jobs:
                           return wait.until(lambda _:driver.execute_script("return [...document.querySelectorAll('button')].find(e=>e.getClientRects().length && [arguments[0],arguments[1]].includes(e.innerText.trim()))",a,b))
                       def timed(button, condition):
                           return driver.execute_async_script("""
-                              const [button,done]=arguments;
+                              const [button,done]=arguments;const href=button.closest('article')?.querySelector('h3 a')?.href;
                               button.scrollIntoView({block:'center',behavior:'instant'});
                               const start=performance.now();button.click();
                               const observe=()=>{if(CONDITION)requestAnimationFrame(()=>done(performance.now()-start));else requestAnimationFrame(observe)};requestAnimationFrame(observe);
@@ -247,6 +247,7 @@ jobs:
                           btn('开图','Explore').click()
                           button=btn('资讯','News')
                           result={'open':timed(button,"document.querySelector('article h3 a')?.getClientRects().length")}
+                          print('UI_OPEN',n,phase,result['open'],flush=True)
                           if screenshot:
                               assert driver.execute_script('return innerWidth')==width
                               assert driver.find_element(By.CSS_SELECTOR,'div[aria-label="资讯"] h1' if locale=='zh-CN' else 'div[aria-label="News"] h1').is_displayed()
@@ -255,7 +256,7 @@ jobs:
                           result['scroll']=driver.execute_async_script("""const done=arguments[0], article=document.querySelector('article h3 a');let s=article.parentElement;while(s && !(s.scrollHeight>s.clientHeight && /(auto|scroll)/.test(getComputedStyle(s).overflowY)))s=s.parentElement;s=s||document.scrollingElement;let t=performance.now(),old=s.scrollTop;s.scrollBy({top:450,behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(()=>done(s.scrollTop>old?performance.now()-t:-1)))""")
                           assert result['scroll']>=0
                           button=btn('不相关','Not relevant')
-                          result['irrelevant']=timed(button,"Array.from(button.closest('article')?.querySelectorAll('button')??[]).some(e=>['Undo not relevant','撤销不相关'].includes(e.innerText.trim()))")
+                          result['irrelevant']=timed(button,"Array.from([...document.querySelectorAll('article')].find(a=>a.querySelector('h3 a')?.href===href && a.querySelector('button')?.getClientRects().length)?.querySelectorAll('button')??[]).some(e=>['Undo not relevant','撤销不相关'].includes(e.innerText.trim()))")
                           button=btn('加为 AI 建议','Add as an AI suggestion')
                           result['try']=timed(button,"[...document.querySelectorAll('output')].some(e=>['已加入今天的 AI 建议','Added to AI suggestions in Today'].includes(e.innerText.trim()))")
                           assert 'proposed' in (ws/'me/STATUS.md').read_text()
