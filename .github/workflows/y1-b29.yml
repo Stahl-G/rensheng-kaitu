@@ -175,7 +175,7 @@ jobs:
           cpSync('packages/core/dist/validators',join(root,'dist/validators'),{recursive:true});
           cpSync('packages/core/data',join(root,'data'),{recursive:true});
           await build({entryPoints:{local:'packages/desktop/local.mjs',initialize:'packages/desktop/initialize.mjs'},outdir:join(root,'dist'),outExtension:{'.js':'.mjs'},bundle:true,platform:'node',target:'node22',format:'esm',external:['better-sqlite3'],banner:{js:'import { createRequire as kaituRequire } from "node:module"; import { dirname as kaituDirname } from "node:path"; import { fileURLToPath as kaituFileURLToPath } from "node:url"; const require = kaituRequire(import.meta.url); const __filename = kaituFileURLToPath(import.meta.url); const __dirname = kaituDirname(__filename);'}});
-          cpSync('packages/dsh-plugin/dist/index.js',join(root,'dist/index.js'));
+          for (const f of ['index.js','client.js']) cpSync(join('packages/dsh-plugin/dist',f),join(root,'dist',f));
           await stageCli(root);
           YBUNDLE
           REVISION=after node "$YBASE/bundle.mjs"

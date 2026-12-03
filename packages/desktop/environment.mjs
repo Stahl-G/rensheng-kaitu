@@ -25,16 +25,17 @@ export function desktopPaths(env = process.env, readRememberedWorkspace = undefi
           ? join(homedir(), "Library/Application Support/kaitu")
           : join(env.XDG_STATE_HOME || join(homedir(), ".local/state"), "kaitu"));
     const pointer = join(localState, "current-workspace.json");
+    const readPointer = () => {
+      if (!existsSync(pointer)) return;
+      const root = JSON.parse(readFileSync(pointer, "utf8")).root;
+      if (typeof root !== "string" || !isAbsolute(root)) throw new Error("资料位置记录无效");
+      return root;
+    };
     try {
       // The workbench calls core before the first workspace check, even if the
       // move was interrupted before creating the pointer. Bootstrap only needs state.
-      const root = readRememberedWorkspace
-        ? readRememberedWorkspace(env)
-        : existsSync(pointer)
-          ? JSON.parse(readFileSync(pointer, "utf8")).root
-          : undefined;
+      const root = (readRememberedWorkspace ?? readPointer)(env);
       if (root !== undefined) {
-        if (typeof root !== "string" || !isAbsolute(root)) throw new Error("资料位置记录无效");
         workspace = root;
         createWorkspace = false;
       }
