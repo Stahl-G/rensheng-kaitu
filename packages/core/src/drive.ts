@@ -21,7 +21,7 @@ import { doctor } from "./doctor.js";
 import { KaituError } from "./errors.js";
 import { RenameHistory, historyNeedsRetry, snapshotNow } from "./history.js";
 import { localStateRoot } from "./local-state.js";
-import { refreshOverview } from "./overview.js";
+import { readUserPage, refreshOverview, renderAgentReadme } from "./overview.js";
 import { rebaseProjectLinks } from "./projects.js";
 import { moveWithStateBinding, setStateBinding, stateBinding } from "./state-binding.js";
 import { requestICloudDownload } from "./sync-files.js";
@@ -275,6 +275,7 @@ interface Relocation {
   location: string | null;
   marker: string | null;
   sourceIdentity: string;
+  addedGuide?: string;
 }
 
 function directoryIdentity(path: string) {
@@ -455,6 +456,14 @@ function recoverRelocation() {
     replaceText(join(j.old, ".kaitu/config.json"), j.config);
     replaceText(join(originalState, "sync-location.json"), j.location);
     restoreLinks(dir, j.old, originalState);
+    if (j.addedGuide) {
+      const guide = join(j.old, "AGENT-README.md");
+      if (
+        lstatSync(guide, { throwIfNoEntry: false })?.isFile() &&
+        createHash("sha256").update(readFileSync(guide)).digest("hex") === j.addedGuide
+      )
+        rmSync(guide);
+    }
     if (destOwns) {
       setStateBinding(j.target, join(j.target, ".kaitu"), "local", randomUUID());
     }
@@ -497,6 +506,15 @@ async function duringRelocation<T>(
       mode: binding.mode,
       next,
       sourceIdentity: directoryIdentity(ws.root) ?? "",
+      // A destination checkpoint generates a cloud guide. Undo only a newly
+      // created, byte-for-byte product guide, preserving any existing or edited file.
+      ...(binding.mode === "local" && next === "drive" && !ws.exists("AGENT-README.md")
+        ? {
+            addedGuide: createHash("sha256")
+              .update(renderAgentReadme(readUserPage(ws)))
+              .digest("hex"),
+          }
+        : {}),
       config: readFileSync(join(ws.root, ".kaitu/config.json"), "utf8"),
       location: optionalText(join(binding.state, "sync-location.json")),
       marker:
