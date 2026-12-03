@@ -7,6 +7,7 @@ import {
   createProject,
   initWorkspace,
   parseFrontmatter,
+  pendingWorkspaceFiles,
   readRecords,
   saveOnboardingMatter,
   setFinanceAccess,
@@ -166,6 +167,42 @@ it("Agent 文档、项目和首次整理入口只存建议，用户已有决定�
         (item) => item.status === "proposed",
       ),
     ).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("文档写入只收录本批文件，关联记录校验失败时回退整批", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kaitu-write-scope-"));
+  try {
+    const ws = await initWorkspace(root);
+    ws.writeText("learning/pending.md", "其他改动");
+    const result = await writeFiles(ws, [{ path: "learning/test/notes.md", content: "合成笔记" }], false);
+    expect(result.version).toEqual(expect.any(String));
+    expect(await pendingWorkspaceFiles(ws)).toContain("learning/pending.md");
+    expect(await pendingWorkspaceFiles(ws)).not.toContain("learning/test/notes.md");
+    ws.writeText("books/data/2026-10.jsonl", "{}\n");
+    await expect(
+      writeFiles(
+        ws,
+        [
+          { path: "learning/test/notes.md", content: "整批退回" },
+          {
+            path: "books/module.json",
+            content: JSON.stringify({
+              id: "books",
+              name: "合成",
+              visibility: "agent",
+              version: 1,
+              records: { book: { path: "data/{YYYY-MM}.jsonl", schema: "workout.schema.json" } },
+            }),
+          },
+        ],
+        false,
+      ),
+    ).rejects.toThrow(/books\/data/);
+    expect(ws.exists("books/module.json")).toBe(false);
+    expect(ws.readText("learning/test/notes.md")).toBe("合成笔记");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
