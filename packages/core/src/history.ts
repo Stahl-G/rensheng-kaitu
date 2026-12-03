@@ -408,6 +408,7 @@ class SnapshotObjects {
 export class DeferredSnapshot {
   private readonly dir: string;
   private readonly files = new Map<string, SnapshotFile | undefined>();
+  private readonly tokens = new Map<string, symbol>();
 
   constructor(
     private readonly ws: Workspace,
@@ -431,6 +432,8 @@ export class DeferredSnapshot {
       const stat = fs.lstatSync(path, { throwIfNoEntry: false });
       if (stat && !stat.isFile()) throw new KaituError("版本路径必须是文件", "BAD_ARGS");
       this.files.set(file, stat ? { bytes: ws.readBytes(file), stat } : undefined);
+      const token = invalidated.get(ws)?.get(file);
+      if (token) this.tokens.set(file, token);
     }
   }
 
@@ -445,11 +448,14 @@ export class DeferredSnapshot {
 
   /** Build consecutive commits from immutable per-delivery bytes, then publish the
    * complete chain. Unrelated staged paths are left untouched. */
-  static async saveBatch(ws: Workspace, snapshots: readonly DeferredSnapshot[]): Promise<(string | null)[]> {
+  static async saveBatch(
+    ws: Workspace,
+    snapshots: readonly DeferredSnapshot[],
+    limit = snapshots.length,
+  ): Promise<(string | null)[]> {
     if (!snapshots.length) return [];
     const dir = ws.root;
-    if (snapshots.some((item) => item.ws !== ws || item.dir !== dir))
-      throw new KaituError("资料位置已变化", "CONFLICT");
+
     try {
       await ensureHistory(ws);
       const cache = {};
@@ -461,12 +467,18 @@ export class DeferredSnapshot {
       const tracked = new Set(await git.listFiles(repo));
       const staged = new Map<string, { data: SnapshotFile; oid: string } | undefined>();
       const versions: (string | null)[] = [];
+      const checked = new Map<string, symbol>();
       for (const snapshot of snapshots) {
+        if (versions.length >= limit) break;
+        if (snapshot.ws !== ws || snapshot.dir !== dir) throw new KaituError("资料位置已变化", "CONFLICT");
         const leaves = new Map<string, TreeEntry>();
         const paths: string[] = [];
         for (const [file, data] of snapshot.files) {
           if (!tracked.has(file) && (!data || (await git.isIgnored({ ...repo, filepath: file })))) continue;
           paths.push(file);
+          const token = snapshot.tokens.get(file);
+          if (token) checked.set(file, token);
+          else checked.delete(file);
           if (data) {
             const oid = objects.write("blob", data.bytes);
             leaves.set(file, {
@@ -483,7 +495,9 @@ export class DeferredSnapshot {
           }
         }
         const next = paths.length ? await updateWrittenTree(ws, tree, paths, cache, leaves, objects) : tree;
-        await objects.drain();
+        // Dispatch a few deliveries together without filling the fs/zlib queue
+        // with an entire inbox. Immutable objects are all durable before HEAD moves.
+        if (versions.length % 4 === 3) await objects.drain();
         if (!next || next === tree) {
           versions.push(null);
           continue;
@@ -506,6 +520,7 @@ export class DeferredSnapshot {
         versions.push(parent);
         tree = next;
       }
+      await objects.drain();
       if ((await headOid(ws)) !== initial) throw new KaituError("版本已变化", "CONFLICT");
       const additions = new Map<string, SnapshotFile>();
       const removals: string[] = [];
@@ -548,6 +563,8 @@ export class DeferredSnapshot {
         const { commit } = await git.readCommit({ ...repo, oid: parent });
         versions[versions.lastIndexOf(parent)] = await git.commit({ ...repo, ...commit });
         savedRoots.delete(ws);
+        // A later user write has its own invalidation token and remains dirty.
+        clearInvalidated(ws, checked);
       }
       return versions;
     } catch (error) {

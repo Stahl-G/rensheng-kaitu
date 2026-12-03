@@ -303,9 +303,10 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
   function saveInboxVersions(flushAll = true) {
     const flush = versionQueue.then(async () => {
       while (flushAll ? inboxVersions.length : batchReady()) {
-        const batch = inboxVersions.slice(0, versionBatchSize);
-        await DeferredSnapshot.saveBatch(ws, batch);
-        inboxVersions.splice(0, batch.length);
+        // Files arriving while immutable objects are being written can use the
+        // same index. Remove only the entries actually published in this chain.
+        const saved = await DeferredSnapshot.saveBatch(ws, inboxVersions, 96);
+        inboxVersions.splice(0, saved.length);
       }
     });
     versionQueue = flush.catch(() => {});
