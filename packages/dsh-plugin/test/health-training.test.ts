@@ -4,6 +4,7 @@ import { act, create } from "react-test-renderer";
 import { expect, test, vi } from "vitest";
 import { clonedWorkspace, freshWorkspace, workout } from "../../core/test/helpers.js";
 import { HealthPage } from "../src/client/HealthPage.js";
+import { LocaleContext } from "../src/client/i18n.js";
 
 test("sparse health data hides training charts while other records and later workouts remain available", async () => {
   const ws = await freshWorkspace("UTC");
@@ -192,6 +193,50 @@ test("an unconfirmed decline reloads the latest suggestion before another decisi
     expect(cancelTask.mock.calls).toEqual([["health-test"], ["health-test"]]);
     expect(adoptTask).not.toHaveBeenCalled();
     expect(app.root.findByType("output").children).toContain("已拒绝");
+  } finally {
+    await act(async () => app?.unmount());
+  }
+});
+
+test("the English meal shows its local time, explicit uncertainty and AI source", async () => {
+  const ws = await clonedWorkspace("Asia/Shanghai");
+  const ts = "2026-12-02T03:27:00Z";
+  addRecord(ws, "meal", {
+    ts,
+    meal: "午",
+    items: [{ name: "Oats" }],
+    kcal: 420,
+    protein_g: 23,
+    uncertainty: 45,
+    source: "nut-ai",
+  });
+  const data = readHealthPage(ws, new Date("2026-12-02T12:00:00Z"));
+  let app!: ReturnType<typeof create>;
+  try {
+    await act(async () => {
+      app = create(
+        createElement(
+          LocaleContext.Provider,
+          { value: "en" },
+          createElement(HealthPage, {
+            loadHealth: async () => data,
+            loadHealthPhoto: vi.fn(),
+            onPrompt: vi.fn(),
+            adoptTask: vi.fn(),
+            cancelTask: vi.fn(),
+          }),
+        ),
+      );
+    });
+    await act(async () =>
+      app.root
+        .findAllByProps({ role: "tab" })
+        .find((tab) => tab.children.includes("Meals"))
+        ?.props.onClick(),
+    );
+    const text = JSON.stringify(app.toJSON());
+    expect(text).toContain("Dec 2, 11:27 AM");
+    expect(text).toContain('"420 kcal ± 45 kcal · AI estimate"');
   } finally {
     await act(async () => app?.unmount());
   }
