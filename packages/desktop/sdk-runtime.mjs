@@ -157,17 +157,18 @@ export function sdkRuntimePatch({
 // Keep this disposable data outside both the workspace and DSH's upgrade backups.
 function sdkChildEnv(env, workspace) {
   if (env.NODE_COMPILE_CACHE !== undefined || env.NODE_DISABLE_COMPILE_CACHE === "1") return env;
+  // Filling a fresh bytecode cache on Windows delays the first conversation.
+  // Leave disk caching opt-in there for both SDK and credential helper processes.
+  if (process.platform === "win32") return env;
   const base =
-    process.platform === "win32"
-      ? env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
-      : process.platform === "darwin"
-        ? join(homedir(), "Library", "Caches")
-        : env.XDG_CACHE_HOME || join(homedir(), ".cache");
+    process.platform === "darwin"
+      ? join(homedir(), "Library", "Caches")
+      : env.XDG_CACHE_HOME || join(homedir(), ".cache");
   if (!isAbsolute(base)) return env;
   const cache = join(base, "kaitu-node-compile-cache");
   try {
     assertDesktopIsolation(workspace, cache);
-    // Reject shared or linked directories. Windows inherits the per-user LocalAppData ACL.
+    // Reject shared or linked directories.
     for (const dir of [base, cache]) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const stat = lstatSync(dir);

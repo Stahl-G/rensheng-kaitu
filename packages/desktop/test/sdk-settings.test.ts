@@ -55,7 +55,7 @@ process.stdout.write(process.argv[2] === 'catalog' ? '[]' : process.argv[2] === 
   }
 });
 
-test("SDK 启动时不预读凭据；子进程按需复用应用缓存并尊重 Node 的禁用设置", async () => {
+test("SDK 启动时不预读凭据；子进程遵循平台缓存默认值及 Node 的显式设置", async () => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-sdk-cache-"));
   const app = join(root, "app");
   const workspace = join(root, "workspace");
@@ -97,11 +97,20 @@ test("SDK 启动时不预读凭据；子进程按需复用应用缓存并尊重 
     expect(existsSync(observation)).toBe(false);
     expect(existsSync(cache)).toBe(false);
     await sdk.settings();
-    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ directory: cache, enabled: true });
+    const automatic = process.platform !== "win32";
+    expect(existsSync(cache)).toBe(automatic);
+    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual(
+      automatic ? { directory: cache, enabled: true } : { enabled: false },
+    );
+
+    const explicit = join(root, "explicit-cache");
+    vi.stubEnv("NODE_COMPILE_CACHE", explicit);
+    await make().settings();
+    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ directory: explicit, enabled: true });
 
     vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
     await make().settings();
-    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ enabled: false });
+    expect(JSON.parse(readFileSync(observation, "utf8"))).toEqual({ directory: explicit, enabled: false });
   } finally {
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
