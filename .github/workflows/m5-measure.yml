@@ -1,4 +1,4 @@
-name: M5 MCP read profiling
+name: M5 MCP paired read measurement
 on:
   push:
     branches: [codex/1203b29-m5-mcp-reads-measure]
@@ -11,13 +11,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: 7607e116bb7f411e73fca40e4a4b7d6f6a5fd703
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Profile synthetic MCP reads
+      - name: Measure and compare synthetic MCP reads
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/c3/home" "$RUNNER_TEMP/c3/bench"
@@ -151,45 +152,41 @@ jobs:
           export HOME="$RUNNER_TEMP/c3/home"
           python "$RUNNER_TEMP/c3/bench/seed.py"
           python -c 'import json,sys;assert json.load(open(sys.argv[1]))["jsonl_sha256_path_nul_bytes_nul"]=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"' "$RUNNER_TEMP/c3/bench/seed-manifest.json"
-          cat > "$RUNNER_TEMP/c3/profile.mjs" <<'JS'
-          import {registerHooks,createRequire} from 'node:module';
-          import {appendFileSync} from 'node:fs';
-          const ts=createRequire(process.cwd()+'/package.json')('typescript');
-          const labels=new Set(['readWorkbench','readWorkbenchInputs','readRecords','statusFiles','countInboxNotes','listProjects','listMemories','summarizeStatus','listModules','onboardingStatus']);
-          globalThis.m5Span=(name,ms)=>appendFileSync(process.env.M4_TRACE,JSON.stringify([name,ms])+'\n');
-          registerHooks({load(url,context,next){
-           const result=next(url,context);
-           if(!/\/core\/dist\/(records|workbench|status|onboarding|projects|memory|inbox-notes|modules)\.js$/.test(url))return result;
-           let source=String(result.source);
-           const tree=ts.createSourceFile(url,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);const edits=[];
-           for(const n of tree.statements){
-             if(!ts.isFunctionDeclaration(n)||!n.body||!labels.has(n.name?.text))continue;
-             edits.push([n.body.getStart(tree)+1,'const __start=performance.now();try{'],[n.body.end-1,'}finally{globalThis.m5Span('+JSON.stringify(n.name.text)+',performance.now()-__start)}']);
-           }
-           for(const [at,txt] of edits.sort((a,b)=>b[0]-a[0]))source=source.slice(0,at)+txt+source.slice(at);
-           return {...result,source};
-          }});
-          JS
+          mkdir -p "$RUNNER_TEMP/c3/compiled/before" "$RUNNER_TEMP/c3/compiled/after"
+          for module in onboarding status workbench; do
+            cp "packages/core/dist/$module.js" "$RUNNER_TEMP/c3/compiled/before/"
+          done
+          git fetch --no-tags --depth=1 origin refs/heads/codex/1203b29-m5-mcp-reads
+          git checkout 453c94403c1adf79a1e67de1e612ccf5ad405b0a -- packages/core/src/onboarding.ts packages/core/src/status.ts packages/core/src/workbench.ts packages/core/test/workbench.test.ts
+          pnpm --filter @kaitu/core exec tsc -p tsconfig.json
+          for module in onboarding status workbench; do
+            cp "packages/core/dist/$module.js" "$RUNNER_TEMP/c3/compiled/after/"
+          done
+          find "$RUNNER_TEMP/c3/bench/seed" -type f -exec touch -t 202612020000 {} +
+          node packages/cli/dist/main.js init --dir "$RUNNER_TEMP/c3/blank" --timezone Asia/Shanghai
+          find "$RUNNER_TEMP/c3/blank" -type f -exec touch -t 202612020000 {} +
           cat > packages/cli/m4-probe.mjs <<'JS'
           import {Client} from '@modelcontextprotocol/sdk/client/index.js';
           import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
           import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
           import {spawn,execFileSync} from 'node:child_process';
           import {randomBytes} from 'node:crypto';
-          import {cpSync,writeFileSync,rmSync,readFileSync,existsSync,mkdirSync} from 'node:fs';
+          import {cpSync,writeFileSync,rmSync,mkdirSync,copyFileSync} from 'node:fs';
           import {once} from 'node:events';
           import {createInterface} from 'node:readline';
           import assert from 'node:assert/strict';
           const base=process.env.RUNNER_TEMP+'/c3',cli=process.cwd()+'/packages/cli/dist/main.js';
           const cases=[['status',{}],['onboarding_status',{}]];
-          for(let round=0;round<3;round++)for(const mode of ['stdio','http'])for(const arm of round%2?['profile','native']:['native','profile']){
+          const responses=new Map();
+          for(const fixture of ['large','blank'])for(let round=0;round<(fixture==='large'?10:1);round++)for(const mode of ['stdio','http'])for(const arm of round%2?['after','before']:['before','after']){
            const dir=base+'/work',home=base+'/isolated',trace=home+'/spans';
            rmSync(dir,{recursive:true,force:true});rmSync(home,{recursive:true,force:true});mkdirSync(home);
-           cpSync(base+'/bench/seed',dir,{recursive:true});
+           cpSync(base+(fixture==='large'?'/bench/seed':'/blank'),dir,{recursive:true,preserveTimestamps:true});
+           for(const name of ['onboarding','status','workbench'])copyFileSync(base+'/compiled/'+arm+'/'+name+'.js',process.cwd()+'/packages/core/dist/'+name+'.js');
            const env={HOME:home,PATH:process.env.PATH,KAITU_LOCAL_STATE_DIR:home+'/state',LANG:'C.UTF-8',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',M4_TRACE:trace};
            const token=randomBytes(32).toString('hex');
            writeFileSync(dir+'/.kaitu/secrets.json',JSON.stringify({mcp_token:token}));
-           const args=[...(arm==='profile'?['--import',base+'/profile.mjs']:[]),cli,'mcp','--dir',dir];
+           const args=[cli,'mcp','--dir',dir];
            const client=new Client({name:'m4-fixture',version:'1'});let proc,transport,log='';
            const t=performance.now(),versions=[];
            try{
@@ -203,11 +200,13 @@ jobs:
            await client.connect(transport);const {tools}=await client.listTools();assert.ok(cases.every(([name])=>tools.some(t=>t.name===name)));
            const ready=performance.now()-t;
            const timings={},phases=[],receipts=[];
-           for(const [name,args] of cases){const label=name+(name==='record_add'?'.'+args.type:'');timings[label]=[];
-           for(let j=0;j<2;j++){if(arm==="profile")writeFileSync(trace,"");const start=performance.now();const result=await client.callTool({name,arguments:args});timings[label].push(+(performance.now()-start).toFixed(2));
-           assert.ok(!result.isError,JSON.stringify(result.content).slice(0,200));if(arm==='profile')phases.push(readFileSync(trace,'utf8').trim().split('\n').map(l=>JSON.parse(l)));}}
-           console.log('M4_SAMPLE',JSON.stringify({round,mode,arm,ready,timings,phases}));
+           for(const [name,args] of (round%2?[...cases].reverse():cases)){const label=name+(name==='record_add'?'.'+args.type:'');timings[label]=[];
+           for(let j=0;j<2;j++){const start=performance.now();const result=await client.callTool({name,arguments:args});timings[label].push(+(performance.now()-start).toFixed(2));
+           assert.ok(!result.isError,JSON.stringify(result.content).slice(0,200));const key=JSON.stringify([fixture,round,mode,name,j]);const bytes=result.content[0].text;if(responses.has(key)){const equal=responses.get(key)===bytes;assert.ok(equal,'M5 response mismatch '+key);responses.delete(key);}else responses.set(key,bytes);}}
+           console.log('M4_SAMPLE',JSON.stringify({fixture,round,mode,arm,ready,timings}));
            }finally{await client.close();if(proc && proc.exitCode===null){const done=once(proc,'exit');proc.kill();await done;}assert.ok(!log.includes(token));}
           }
+          assert.equal(responses.size,0);
+          console.log('M5_BYTE_PAIRS',88);
           JS
           node packages/cli/m4-probe.mjs
