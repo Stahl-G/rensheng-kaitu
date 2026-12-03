@@ -53,13 +53,39 @@ export async function writeFiles(
       previousTimeZone = "";
     }
   }
+  // Several inputs can reach the same dependent file. Count each diagnostic's
+  // multiplicity within one scope, without adding it again for overlapping scopes.
+  const existing = new Map<string, number>();
+  for (const { path } of files) {
+    if (path !== "me/rules.md" && !/^[^/]+\/module\.json$/.test(path) && !path.endsWith(".schema.json"))
+      continue;
+    const counts = new Map<string, number>();
+    for (const issue of validateWorkspace(ws, path, {
+      includeDependents: true,
+      checkTimeZoneDependents: true,
+    })) {
+      if (previous.has(issue.file)) continue;
+      const key = JSON.stringify([issue.file, issue.line, issue.message]);
+      const count = (counts.get(key) ?? 0) + 1;
+      counts.set(key, count);
+      existing.set(key, Math.max(existing.get(key) ?? 0, count));
+    }
+  }
   return withSnapshotWrites(ws, async () => {
     try {
       for (const { path, content } of files)
         ws.writeText(path, proposeAgentDocument(path, content, previous.get(path)));
-      const issues = files.flatMap(({ path }) =>
-        validateWorkspace(ws, path, { includeDependents: true, previousTimeZone }),
-      );
+      const issues = files.flatMap(({ path }) => {
+        const remaining = new Map(existing);
+        return validateWorkspace(ws, path, { includeDependents: true, previousTimeZone }).filter((issue) => {
+          if (previous.has(issue.file)) return true;
+          const key = JSON.stringify([issue.file, issue.line, issue.message]);
+          const count = remaining.get(key) ?? 0;
+          if (!count) return true;
+          remaining.set(key, count - 1);
+          return false;
+        });
+      });
       if (issues.length) throw new Error(JSON.stringify(issues));
     } catch (error) {
       for (const [path, content] of previous) {

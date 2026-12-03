@@ -62,15 +62,15 @@ function check(fn: ValidateFunction, data: unknown, file: string, issues: Issue[
 export function validateWorkspace(
   ws: Workspace,
   path?: string,
-  options: { includeDependents?: boolean; previousTimeZone?: string } = {},
+  options: { includeDependents?: boolean; previousTimeZone?: string; checkTimeZoneDependents?: boolean } = {},
 ): Issue[] {
   const schemaChanged = options.includeDependents && path?.endsWith(".schema.json");
-  const reg = schemaChanged ? new SchemaRegistry() : schemas();
   const issues: Issue[] = [];
   const prefix = path ? relative(ws.root, join(ws.root, path)).replace(/\\/g, "/") : "";
   const files = scopedFiles(ws, prefix);
   const ownerDir = prefix.split("/")[0] ?? "";
   const moduleChanged = options.includeDependents && prefix === `${ownerDir}/module.json`;
+  const reg = schemaChanged || moduleChanged ? new SchemaRegistry() : schemas();
   const affectedFiles = new Set<string>();
   const inScope = (f: string) =>
     !prefix || f === prefix || f.startsWith(`${prefix}/`) || affectedFiles.has(f);
@@ -115,9 +115,8 @@ export function validateWorkspace(
 
   const zoneChanged =
     prefix === "me/rules.md" &&
-    options.previousTimeZone !== undefined &&
-    tz !== undefined &&
-    options.previousTimeZone !== tz;
+    (options.checkTimeZoneDependents ||
+      (options.previousTimeZone !== undefined && tz !== undefined && options.previousTimeZone !== tz));
   if (zoneChanged) {
     for (const dir of ["chats", "handoffs"]) {
       for (const file of scopedFiles(ws, dir)) {
@@ -158,7 +157,10 @@ export function validateWorkspace(
       try {
         reg.forModule(m.def.id, join(ws.root, m.dir), def.schema);
       } catch (e) {
-        issues.push({ file: f, message: `记录类型 ${type}：${(e as Error).message}` });
+        issues.push({
+          file: schemaChanged && `${m.dir}/${def.schema}` === prefix ? prefix : f,
+          message: `记录类型 ${type}：${(e as Error).message}`,
+        });
       }
     }
   }

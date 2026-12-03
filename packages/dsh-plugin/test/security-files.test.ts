@@ -213,7 +213,30 @@ it("文档写入只收录本批文件，关联记录校验失败时回退整批"
       modality: "cardio",
       duration_min: 10,
     };
-    ws.writeText("health/data/workouts/2026-11.jsonl", `${JSON.stringify(row)}\n`);
+    const recordFile = "health/data/workouts/2026-11.jsonl";
+    ws.writeText(recordFile, `bad-json\n${JSON.stringify(row)}\n`);
+    const manifest = ws.readJson<{ name: string; records: Record<string, { schema: string }> }>(
+      "health/module.json",
+    );
+    manifest.name = "合成健康";
+    const renamed = JSON.stringify(manifest);
+    await writeFiles(ws, [{ path: "health/module.json", content: renamed }], false);
+    expect(ws.readText("health/module.json")).toBe(renamed);
+    const workout = manifest.records.workout;
+    if (!workout) throw new Error("缺少 workout 测试定义");
+    workout.schema = "task.schema.json";
+    await expect(
+      writeFiles(
+        ws,
+        [
+          { path: "learning/test/notes.md", content: "整批退回" },
+          { path: "health/module.json", content: JSON.stringify(manifest) },
+        ],
+        false,
+      ),
+    ).rejects.toThrow(/"line":2/);
+    expect(ws.readText("health/module.json")).toBe(renamed);
+    expect(ws.readText("learning/test/notes.md")).toBe("合成笔记");
     await expect(
       writeFiles(
         ws,
