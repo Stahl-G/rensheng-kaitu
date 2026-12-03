@@ -2,11 +2,11 @@ import { createReadStream, readFileSync, statSync } from "node:fs";
 import { Unzip, UnzipInflate } from "fflate";
 import { SaxesParser } from "saxes";
 import { KaituError } from "../errors.js";
-import { healthWorkerEntry, parseHealthInWorker } from "../health-import.js";
+import { commitHealthImport, prepareAppleHealthImport } from "../health-import.js";
 import type { SleepStageName } from "../sleep-stages.js";
 import { isoInZone, localDate, localTimeToInstant, parseTs, shiftDate } from "../time.js";
 import type { Workspace } from "../workspace.js";
-import { type BatchOptions, type Candidate, candidate, importBatch } from "./batch.js";
+import { type BatchOptions, type Candidate, candidate } from "./batch.js";
 
 const MAX_SAMPLES = 100000;
 const MAX_RECORDS = 20000;
@@ -205,18 +205,19 @@ export function healthCandidates(zone: string, window?: HealthWindow, streaming 
   const sleep = new Map<string, (Segment & { stage: SleepStageName })[]>();
   function add(sample: HealthSample) {
     if (!streaming && ++samples > MAX_SAMPLES) importLimit("健康文件超过 100000 个样本");
-    const span = +parseTs(sample.end) - +parseTs(sample.start);
+    const start = parseTs(sample.start);
+    const end = sample.end === sample.start ? start : parseTs(sample.end);
+    const span = +end - +start;
     if (span < 0 || span > 7 * 86400000) importLimit("健康样本时间跨度须在 7 天以内");
     const type = sample.type;
     if (type === "workout") {
       const workout = sample.workout;
       if (!workout || !Number.isFinite(workout.duration_min) || workout.duration_min <= 0)
         throw new Error("Invalid workout duration");
-      if (+parseTs(sample.end) < +parseTs(sample.start)) throw new Error("Invalid workout interval");
       const { activity, ...data } = workout;
       emit(
         candidate("workout", {
-          ts: isoInZone(parseTs(sample.start), zone),
+          ts: isoInZone(start, zone),
           modality: "cardio",
           exercise: activityName(activity),
           ...data,
@@ -228,8 +229,6 @@ export function healthCandidates(zone: string, window?: HealthWindow, streaming 
     if (eventType) {
       if (sample.unit !== "" || typeof sample.value !== "string")
         throw new Error("健康事件必须使用字符串值与空单位");
-      const start = parseTs(sample.start);
-      if (+parseTs(sample.end) < +start) throw new Error("Invalid health event interval");
       const data: Record<string, unknown> = {
         ts: isoInZone(start, zone),
         source: "apple-health",
@@ -253,7 +252,7 @@ export function healthCandidates(zone: string, window?: HealthWindow, streaming 
         throw new Error("Unsupported unit");
       emit(
         candidate("metric", {
-          ts: isoInZone(parseTs(sample.start), zone),
+          ts: isoInZone(start, zone),
           kind: compound.kind,
           value: text,
           unit: compound.unit,
@@ -288,7 +287,6 @@ export function healthCandidates(zone: string, window?: HealthWindow, streaming 
       ignored.unsupported = (ignored.unsupported ?? 0) + 1;
       return;
     }
-    const start = parseTs(sample.start);
     const ts = isoInZone(start, zone);
     const source = sample.source;
     if (type === "HKCategoryTypeIdentifierSleepAnalysis") {
@@ -297,11 +295,9 @@ export function healthCandidates(zone: string, window?: HealthWindow, streaming 
         ignored.unsupported = (ignored.unsupported ?? 0) + 1;
         return;
       }
-      const end = parseTs(sample.end).getTime();
-      if (end < +start) throw new Error("Invalid sleep interval");
       const segments = sleep.get(source) ?? [];
       reserve();
-      segments.push({ start: +start, end, stage });
+      segments.push({ start: +start, end: +end, stage });
       sleep.set(source, segments);
       return;
     }
@@ -366,8 +362,6 @@ export function healthCandidates(zone: string, window?: HealthWindow, streaming 
       }
       default: {
         const amount = convert(DAILY_UNITS[type] ?? { kcal: 1, kJ: 1 / 4.184, cal: 0.001 });
-        const end = parseTs(sample.end);
-        if (+end < +start) throw new Error("Invalid activity interval");
         let cursor = +start;
         do {
           const day = localDate(new Date(cursor), zone);
@@ -517,10 +511,15 @@ export async function parseAppleHealth(
     const attr = tag.attributes as Record<string, string>;
     if (tag.name === "Record") {
       const type = (attr.type ?? "").replace(QUANTITY, "");
+      const start = healthDate(attr.startDate ?? "").toISOString();
+      const end =
+        attr.endDate === undefined || attr.endDate === attr.startDate
+          ? start
+          : healthDate(attr.endDate).toISOString();
       collector.add({
         type,
-        start: healthDate(attr.startDate ?? "").toISOString(),
-        end: healthDate(attr.endDate ?? attr.startDate ?? "").toISOString(),
+        start,
+        end,
         value: attr.value,
         unit: type === "BodyFatPercentage" ? "fraction" : attr.unit,
         source: attr.sourceName ?? "",
@@ -641,13 +640,8 @@ export async function importAppleHealth(ws: Workspace, inputFile: string, opts: 
     ? (read: number, size: number) =>
         console.error(`正在读取 Apple 健康导出… ${Math.floor((100 * read) / (size || 1))}%`)
     : undefined;
-  // 大文件解析完成后释放线程堆，再在工作区主进程保存记录和版本。
-  const worker = statSync(inputFile).size > MAX_BYTES ? healthWorkerEntry() : undefined;
-  const zone = ws.timeZone();
-  const { candidates, ignored } = worker
-    ? await parseHealthInWorker(inputFile, zone, false, report, worker)
-    : await parseAppleHealth(inputFile, zone, report);
-  return importBatch(ws, "apple-health", candidates, { ...opts, ignored });
+  const parsed = await prepareAppleHealthImport(inputFile, ws.timeZone(), report);
+  return commitHealthImport(ws, parsed, opts);
 }
 
 const SHORTCUT_TYPES: Record<string, { type: string; unit: string }> = {
@@ -955,11 +949,10 @@ export function parseHealthShortcut(inputFile: string, zone: string) {
 }
 
 export async function importHealthShortcut(ws: Workspace, inputFile: string, opts: BatchOptions = {}) {
-  const { candidates, ignored } = parseHealthShortcut(inputFile, ws.timeZone());
-  return importBatch(ws, "apple-health", candidates, {
+  const parsed = parseHealthShortcut(inputFile, ws.timeZone());
+  return commitHealthImport(ws, parsed, {
     skipInvalid: true,
     ...opts,
-    ignored,
     message: (count) => `从 Apple 健康同步了 ${count} 条记录（快捷指令）`,
   });
 }

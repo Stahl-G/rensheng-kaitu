@@ -1,7 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { KaituError } from "./errors.js";
 import type { parseAppleHealth } from "./importers/apple-health.js";
+import { type BatchOptions, importBatch } from "./importers/batch.js";
+import type { Workspace } from "./workspace.js";
 
 type ParsedHealth = Awaited<ReturnType<typeof parseAppleHealth>>;
 export function healthWorkerEntry(): URL | undefined {
@@ -62,4 +64,19 @@ export function parseHealthInWorker(
       if (!settled) finish(new KaituError("健康文件未能完成解析", "INVALID_IMPORT"));
     });
   });
+}
+
+export async function prepareAppleHealthImport(
+  file: string,
+  zone: string,
+  onProgress?: (read: number, size: number) => void,
+): Promise<ParsedHealth> {
+  const worker = statSync(file).size > 32 * 1024 ** 2 ? healthWorkerEntry() : undefined;
+  if (worker) return parseHealthInWorker(file, zone, false, onProgress, worker);
+  const { parseAppleHealth } = await import("./importers/apple-health.js");
+  return parseAppleHealth(file, zone, onProgress);
+}
+
+export function commitHealthImport(ws: Workspace, parsed: ParsedHealth, options: BatchOptions = {}) {
+  return importBatch(ws, "apple-health", parsed.candidates, { ...options, ignored: parsed.ignored });
 }
