@@ -174,7 +174,7 @@ jobs:
           for(const f of ['schemas','templates'])cpSync(f,join(root,f),{recursive:true});
           cpSync('packages/core/dist/validators',join(root,'dist/validators'),{recursive:true});
           cpSync('packages/core/data',join(root,'data'),{recursive:true});
-          await build({entryPoints:{local:'packages/desktop/local.mjs',initialize:'packages/desktop/initialize.mjs'},outdir:join(root,'dist'),outExtension:{'.js':'.mjs'},bundle:true,platform:'node',target:'node22',format:'esm',external:['better-sqlite3'],banner:{js:'import {createRequire as kr} from "node:module"; import {fileURLToPath as ff} from "node:url"; import {dirname as fd} from "node:path"; const require=kr(import.meta.url), __filename=ff(import.meta.url), __dirname=fd(__filename);'}});
+          await build({entryPoints:{local:'packages/desktop/local.mjs',initialize:'packages/desktop/initialize.mjs'},outdir:join(root,'dist'),outExtension:{'.js':'.mjs'},bundle:true,platform:'node',target:'node22',format:'esm',external:['better-sqlite3'],banner:{js:'import { createRequire as kaituRequire } from "node:module"; import { dirname as kaituDirname } from "node:path"; import { fileURLToPath as kaituFileURLToPath } from "node:url"; const require = kaituRequire(import.meta.url); const __filename = kaituFileURLToPath(import.meta.url); const __dirname = kaituDirname(__filename);'}});
           await stageCli(root);
           YBUNDLE
           REVISION=after node "$YBASE/bundle.mjs"
@@ -184,6 +184,10 @@ jobs:
           git show 7607e116bb7f411e73fca40e4a4b7d6f6a5fd703:packages/cli/src/commands.ts > packages/cli/src/commands.ts
           pnpm --filter rensheng-kaitu... build
           REVISION=before node "$YBASE/bundle.mjs"
+          for payload in "$YBASE"/payload-*; do
+            node --check "$payload/dist/initialize.mjs"
+            node --check "$payload/dist/local.mjs"
+          done
       - name: Compare ten interleaved samples and reopen from the desktop launcher
         run: |
           cat > "$YBASE/verify.py" <<'YVERIFY'
@@ -246,7 +250,9 @@ jobs:
             print('DESKTOP',json.dumps(dict(variant=variant,opened=' workspace\n' in log,restored=restored,changed=changed,error=z[4],dialog='RECOVERY_DIALOG' in z[3])),flush=True)
             if variant=='after':assert z[0]==0 and ' workspace\n' in log and restored and not changed,z
             else:assert ' workspace\n' not in log,z
-          for variant in ['before','after']:desktop(variant)
+          if sys.argv[-1]=='desktop':
+           for variant in ['before','after']:desktop(variant)
+           raise SystemExit(0)
           for n in range(10):
            for variant in (['before','after'] if n%2==0 else ['after','before']):
             with tempfile.TemporaryDirectory(dir=p) as td:
@@ -267,7 +273,10 @@ jobs:
              assert z[0]==0,z[-1]
              print('PROGRESS',json.dumps(dict(round=n,variant=variant,step='drive-enable',first=z[1],total=z[2]),ensure_ascii=False),flush=True)
           YVERIFY
-          python3 "$YBASE/verify.py"
+          python3 "$YBASE/verify.py" desktop
+      - name: Measure ten paired CLI rounds
+        if: ${{ !cancelled() && env.YBASE != '' }}
+        run: python3 "$YBASE/verify.py" cli
       - name: Clean isolated data
         if: ${{ always() && env.YBASE != '' }}
         run: rm -rf -- "$YBASE"
