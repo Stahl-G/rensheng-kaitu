@@ -293,10 +293,17 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
   holdOverview(ws);
   const inboxVersions: DeferredSnapshot[] = [];
   let drainingInbox = false;
-  function saveInboxVersions() {
+  const versionBatchSize = 16;
+  function batchReady() {
+    return (
+      inboxVersions.length > 0 &&
+      (activeInbox === undefined || inboxCount <= 1 || inboxVersions.length >= versionBatchSize)
+    );
+  }
+  function saveInboxVersions(flushAll = true) {
     const flush = versionQueue.then(async () => {
-      while (inboxVersions.length) {
-        const batch = inboxVersions.slice(0, 32);
+      while (flushAll ? inboxVersions.length : batchReady()) {
+        const batch = inboxVersions.slice(0, versionBatchSize);
         await DeferredSnapshot.saveBatch(ws, batch);
         inboxVersions.splice(0, batch.length);
       }
@@ -304,18 +311,28 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     versionQueue = flush.catch(() => {});
     return flush;
   }
+  function startInboxVersions() {
+    if (drainingInbox || !batchReady()) return;
+    drainingInbox = true;
+    void saveInboxVersions(false)
+      .then(
+        () => {
+          drainingInbox = false;
+          startInboxVersions();
+        },
+        () => {
+          drainingInbox = false;
+          reportError();
+        },
+      )
+      .finally(() => {
+        if (!closed) scheduleSave(messages.length ? versionDelay : snapshotDelay);
+      });
+  }
   deferSnapshots(ws, (message, snapshot) => {
     if (snapshot) {
       inboxVersions.push(snapshot);
-      if (!drainingInbox) {
-        drainingInbox = true;
-        void saveInboxVersions()
-          .catch(reportError)
-          .finally(() => {
-            drainingInbox = false;
-            if (!closed) scheduleSave(messages.length ? versionDelay : snapshotDelay);
-          });
-      }
+      startInboxVersions();
       return;
     }
     messages.push(message);
@@ -568,6 +585,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         .finally(() => {
           if (activeInbox !== generation) return;
           activeInbox = undefined;
+          startInboxVersions();
           const displayed = inboxCount > 0;
           inboxCount = 0;
           if (closed || generation !== workspaceGeneration) return;

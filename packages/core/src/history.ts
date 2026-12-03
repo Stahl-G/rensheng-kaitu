@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { deflate } from "node:zlib";
 import git, { type TreeEntry } from "isomorphic-git";
 import { quarantineBankContent } from "./bank-mail.js";
 import { KaituError } from "./errors.js";
@@ -344,6 +346,65 @@ type SnapshotFile = { bytes: Buffer; stat: fs.Stats };
 type ScheduleSnapshot = (message: string, snapshot?: DeferredSnapshot) => void;
 const deferred = new WeakMap<Workspace, ScheduleSnapshot>();
 
+const compressObject = promisify(deflate);
+
+// Build the changed directories from their last in-memory tree. Child objects
+// have content-derived IDs, so independent writes can share the zlib thread pool.
+class SnapshotObjects {
+  private readonly trees = new Map<string, TreeEntry[]>();
+  private pending: Promise<void>[] = [];
+  private failure: unknown;
+
+  constructor(private readonly repo: { dir: string; gitdir: string; fs: typeof fs; cache: object }) {}
+
+  write(type: "tree" | "blob", body: Buffer): string {
+    const object = Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body]);
+    const oid = createHash("sha1").update(object).digest("hex");
+    const write = compressObject(object, { level: 1 }).then((bytes) =>
+      git.writeObject({ ...this.repo, type, oid, format: "deflated", object: bytes }),
+    );
+    this.pending.push(
+      write.then(
+        () => {},
+        (error: unknown) => {
+          this.failure = error;
+        },
+      ),
+    );
+    return oid;
+  }
+
+  async drain(): Promise<void> {
+    await Promise.all(this.pending);
+    this.pending = [];
+    if (this.failure) throw this.failure;
+  }
+
+  async readTree(oid: string): Promise<TreeEntry[]> {
+    return this.trees.get(oid) ?? (await git.readTree({ ...this.repo, oid })).tree;
+  }
+
+  writeTree(entries: TreeEntry[]): string {
+    // Git compares UTF-8 path bytes with a trailing slash for a directory.
+    const sorted = entries
+      .map((entry) => ({
+        key: Buffer.from(entry.type === "tree" ? `${entry.path}/` : entry.path),
+        entry,
+      }))
+      .sort((a, b) => Buffer.compare(a.key, b.key));
+    const chunks: Buffer[] = [];
+    for (const { entry } of sorted) {
+      chunks.push(
+        Buffer.from(`${entry.mode.replace(/^0/, "")} ${entry.path}\0`),
+        Buffer.from(entry.oid, "hex"),
+      );
+    }
+    const oid = this.write("tree", Buffer.concat(chunks));
+    this.trees.set(oid, entries);
+    return oid;
+  }
+}
+
 export class DeferredSnapshot {
   private readonly dir: string;
   private readonly files = new Map<string, SnapshotFile | undefined>();
@@ -394,6 +455,7 @@ export class DeferredSnapshot {
       const cache = {};
       const repo = { fs, dir, gitdir: historyDirectory(ws), cache };
       const initial = await headOid(ws);
+      const objects = new SnapshotObjects(repo);
       let parent = initial;
       let tree = parent ? (await git.readCommit({ ...repo, oid: parent })).commit.tree : null;
       const tracked = new Set(await git.listFiles(repo));
@@ -406,7 +468,7 @@ export class DeferredSnapshot {
           if (!tracked.has(file) && (!data || (await git.isIgnored({ ...repo, filepath: file })))) continue;
           paths.push(file);
           if (data) {
-            const oid = await git.writeBlob({ ...repo, blob: data.bytes });
+            const oid = objects.write("blob", data.bytes);
             leaves.set(file, {
               path: basename(file),
               mode: data.stat.mode & 0o100 ? "100755" : "100644",
@@ -420,7 +482,8 @@ export class DeferredSnapshot {
             tracked.delete(file);
           }
         }
-        const next = paths.length ? await updateWrittenTree(ws, tree, paths, cache, leaves) : tree;
+        const next = paths.length ? await updateWrittenTree(ws, tree, paths, cache, leaves, objects) : tree;
+        await objects.drain();
         if (!next || next === tree) {
           versions.push(null);
           continue;
@@ -671,6 +734,7 @@ async function updateWrittenTree(
   files: readonly string[],
   cache: object,
   leaves: ReadonlyMap<string, TreeEntry>,
+  objects?: SnapshotObjects,
 ) {
   const dir = ws.root;
   const gitdir = historyDirectory(ws);
@@ -679,12 +743,12 @@ async function updateWrittenTree(
     previous: string | undefined,
     paths: readonly string[],
   ): Promise<string | undefined> {
-    const entries = new Map(
-      (previous ? (await git.readTree({ fs, dir, gitdir, oid: previous, cache })).tree : []).map((entry) => [
-        entry.path,
-        entry,
-      ]),
-    );
+    const prior = previous
+      ? objects
+        ? await objects.readTree(previous)
+        : (await git.readTree({ fs, dir, gitdir, oid: previous, cache })).tree
+      : [];
+    const entries = new Map(prior.map((entry) => [entry.path, entry]));
     const directories = new Map<string, string[]>();
     for (const file of paths) {
       const rel = file.slice(prefix.length);
@@ -707,7 +771,8 @@ async function updateWrittenTree(
       else entries.delete(name);
     }
     if (prefix && !entries.size) return;
-    return git.writeTree({ fs, dir, gitdir, tree: [...entries.values()] });
+    const tree = [...entries.values()];
+    return objects ? objects.writeTree(tree) : git.writeTree({ fs, dir, gitdir, tree });
   }
   return (await update("", head ?? undefined, files)) as string;
 }
