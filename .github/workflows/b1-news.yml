@@ -168,6 +168,11 @@ jobs:
                   r=dict(id=id,ts=ts,by='agent',via=via)
                   if kind=='news':
                       r.update(title=f'Synthetic news {i}',url=f'https://example.invalid/{i//2}',source=f'Source {i%8}',kind=['article','x_post','paper','release','video','podcast','rss'][i%7],status='new',published_at=(t-timedelta(hours=(i%7))).isoformat())
+                      if r['kind']=='paper':r['authors']=['Synthetic author']
+                      if r['kind']=='release':r['version']='1.0'
+                      if r['kind']=='x_post':r['post']=dict(url=r['url'],text=r['title'])
+                      if i==n-10:r['published_at']=(now+timedelta(days=2)).isoformat()
+                      if i==n-20:r['published_at']=(now-timedelta(days=2)).astimezone(timezone(timedelta(hours=-7))).isoformat()
                       if i%3:r['relevance']=dict(module='me',reason='Synthetic match')
                   else:r.update(topic=f'Synthetic trend {i}')
                   p=Path('bench/seed/feed/data')/sub/(ts[:7]+'.jsonl')
@@ -175,6 +180,8 @@ jobs:
                   with p.open('a') as f:f.write(json.dumps(r)+'\n')
           PY
           python3 bench/news.py
+          git --git-dir=bench/seed/.kaitu/history.git --work-tree=bench/seed add feed
+          git --git-dir=bench/seed/.kaitu/history.git --work-tree=bench/seed -c user.name=Fixture -c user.email=fixture@localhost commit -qm 'Synthetic year of news'
           cat > after/packages/cli/probe.mjs <<'JS'
           import {Client} from '@modelcontextprotocol/sdk/client/index.js';
           import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -228,25 +235,29 @@ jobs:
                       url=wait.until(lambda _:re.search(r'http://127\.0\.0\.1:\d+',(d/'cli.log').read_text()))[0]
                       driver.get(url)
                       def btn(a,b):
-                          return wait.until(lambda _:next((e for e in driver.find_elements(By.TAG_NAME,'button') if e.is_displayed() and e.text.strip() in (a,b)),False))
+                          return wait.until(lambda _:driver.execute_script("return [...document.querySelectorAll('button')].find(e=>e.getClientRects().length && [arguments[0],arguments[1]].includes(e.innerText.trim()))",a,b))
+                      def timed(button, condition):
+                          return driver.execute_async_script("""
+                              const [button,done]=arguments;
+                              button.scrollIntoView({block:'center',behavior:'instant'});
+                              const start=performance.now();button.click();
+                              const observe=()=>{if(CONDITION)requestAnimationFrame(()=>done(performance.now()-start));else requestAnimationFrame(observe)};requestAnimationFrame(observe);
+                          """.replace('CONDITION',condition),button)
                       for phase in ['cold','warm']:
                           btn('开图','Explore').click()
                           button=btn('资讯','News')
-                          start=time.perf_counter()
-                          button.click()
-                          wait.until(lambda _: any(e.is_displayed() for e in driver.find_elements(By.CSS_SELECTOR,'article h3 a')))
-                          result={'open':(time.perf_counter()-start)*1000}
+                          result={'open':timed(button,"document.querySelector('article h3 a')?.getClientRects().length")}
                           if screenshot:
                               assert driver.execute_script('return innerWidth')==width
                               assert driver.find_element(By.CSS_SELECTOR,'div[aria-label="资讯"] h1' if locale=='zh-CN' else 'div[aria-label="News"] h1').is_displayed()
                               driver.save_screenshot(str(root/'evidence'/f'{label}-{width}-{locale}.png'))
                               return
-                          result['scroll']=driver.execute_async_script("""const done=arguments[0], article=document.querySelector('article');let s=article.parentElement;while(s && !(s.scrollHeight>s.clientHeight && /(auto|scroll)/.test(getComputedStyle(s).overflowY)))s=s.parentElement;s=s||document.scrollingElement;let t=performance.now(),old=s.scrollTop;s.scrollBy({top:450,behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(()=>done(s.scrollTop>old?performance.now()-t:-1)))""")
+                          result['scroll']=driver.execute_async_script("""const done=arguments[0], article=document.querySelector('article h3 a');let s=article.parentElement;while(s && !(s.scrollHeight>s.clientHeight && /(auto|scroll)/.test(getComputedStyle(s).overflowY)))s=s.parentElement;s=s||document.scrollingElement;let t=performance.now(),old=s.scrollTop;s.scrollBy({top:450,behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(()=>done(s.scrollTop>old?performance.now()-t:-1)))""")
                           assert result['scroll']>=0
-                          button=btn('不相关','Not relevant');start=time.perf_counter();button.click();btn('撤销不相关','Undo not relevant');result['irrelevant']=(time.perf_counter()-start)*1000
-                          button=btn('加为 AI 建议','Add as an AI suggestion');start=time.perf_counter();button.click()
-                          wait.until(lambda _:any('AI' in e.text for e in driver.find_elements(By.TAG_NAME,'output')))
-                          result['try']=(time.perf_counter()-start)*1000
+                          button=btn('不相关','Not relevant')
+                          result['irrelevant']=timed(button,"Array.from(button.closest('article')?.querySelectorAll('button')??[]).some(e=>['Undo not relevant','撤销不相关'].includes(e.innerText.trim()))")
+                          button=btn('加为 AI 建议','Add as an AI suggestion')
+                          result['try']=timed(button,"[...document.querySelectorAll('output')].some(e=>['已加入今天的 AI 建议','Added to AI suggestions in Today'].includes(e.innerText.trim()))")
                           assert 'proposed' in (ws/'me/STATUS.md').read_text()
                           row=dict(label=label,n=n,phase=phase,**result)
                           print('UI_SAMPLE',json.dumps(row),flush=True)
@@ -261,4 +272,3 @@ jobs:
                       try:proc.wait(timeout=10)
                       except sp.TimeoutExpired:proc.kill();proc.wait()
           for label in ['after']:case(label,1)
-          HOME="$PWD/isolated-home" ui-env/bin/python bench/ui.py
