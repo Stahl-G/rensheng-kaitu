@@ -101,7 +101,7 @@ export function isKaituFolder(path: string): boolean {
 }
 
 function assertVacant(target: string) {
-  if (!existsSync(target)) return;
+  if (!lstatSync(target, { throwIfNoEntry: false })) return;
   throw new KaituError(
     isKaituFolder(target)
       ? `这里已有开图资料，未覆盖：${target}。要换用它，请打开已有工作区`
@@ -504,7 +504,11 @@ async function duringRelocation<T>(
   } catch (error) {
     // When the existing rollback itself failed, retain its intent for the next
     // process. A post-move validation error still leaves the published root usable.
-    keep = error instanceof AggregateError || !existsSync(join(ws.root, ".kaitu/config.json"));
+    const pointer = optionalText(join(base, "current-workspace.json"));
+    keep =
+      error instanceof AggregateError ||
+      !existsSync(join(ws.root, ".kaitu/config.json")) ||
+      (ws.root === target && (!pointer || JSON.parse(pointer).root !== target));
     throw error;
   } finally {
     if (!keep) removeIntent(dir);
@@ -659,6 +663,29 @@ function previousLocalRoot(state: string): string {
   return existsSync(join(home, "kaitu")) ? join(home, "kaitu") : join(home, "kaitu-ai-memory");
 }
 
+function validReturnNotice(target: string, current: string, saved: ReturnType<typeof readSyncLocation>) {
+  const seen = new Set<string>();
+  let path = target;
+  while (directoryIdentity(path) && !seen.has(path)) {
+    seen.add(path);
+    const files = readdirSync(path);
+    if (files.length !== 1 || files[0] !== "WORKSPACE-MOVED.md") return false;
+    const marker = join(path, "WORKSPACE-MOVED.md");
+    if (!lstatSync(marker).isFile()) return false;
+    const text = readFileSync(marker, "utf8");
+    const next = text.split("\n")[2]?.match(/^当前位置：(.+)$/)?.[1];
+    if (!next || !isAbsolute(next) || text !== movedNotice(next)) return false;
+    // Older releases erased the home path on the second hop. Follow only
+    // registered, vacated workspaces whose entire contents are our exact notice.
+    if (path !== target && !stateBinding(path).id) return false;
+    if (next === current || (path === target && saved.local === target && saved.firstCloud === next))
+      return true;
+    if (saved.firstCloud || (saved.local && saved.local !== target)) return false;
+    path = next;
+  }
+  return false;
+}
+
 export async function disableSync(
   ws: Workspace,
   options: { to?: string } = {},
@@ -682,16 +709,7 @@ export async function disableSync(
   const hasReturnMarker = () => {
     if (!existsSync(target)) return false;
     const saved = readSyncLocation(state);
-    const marker = join(target, "WORKSPACE-MOVED.md");
-    const entries = lstatSync(target).isDirectory() ? readdirSync(target) : [];
-    if (
-      entries.length !== 1 ||
-      entries[0] !== "WORKSPACE-MOVED.md" ||
-      !lstatSync(marker).isFile() ||
-      ![old, ...(saved.local === target && saved.firstCloud ? [saved.firstCloud] : [])].some(
-        (path) => readFileSync(marker, "utf8") === movedNotice(path),
-      )
-    ) {
+    if (!validReturnNotice(target, old, saved)) {
       throw new KaituError(`目标已存在，未覆盖：${target}`, "TARGET_EXISTS");
     }
     return true;

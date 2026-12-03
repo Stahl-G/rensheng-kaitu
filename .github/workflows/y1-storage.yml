@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -38,6 +38,12 @@ jobs:
           python3 -m venv "$root/venv"
           "$root/venv/bin/pip" -q install playwright
           command -v google-chrome
+      - name: Check migration regression tests
+        id: tests
+        run: |
+          export HOME="$YBASE/home"
+          pnpm exec biome check packages/core/src/drive.ts packages/core/test/sync.test.ts
+          pnpm exec vitest run packages/core/test/sync.test.ts packages/core/test/sync-binding-transaction.test.ts packages/core/test/drive.test.ts
       - name: Reconstruct the A1 seed
         run: |
           cat > "$YBASE/bench/generate.py" <<'Y1PY'
@@ -211,8 +217,8 @@ jobs:
           const file='packages/core/dist/drive.js';
           const code=fs.readFileSync(file,'utf8'), src=ts.createSourceFile(file,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
           const edits=[];
-          const targets=new Set(['enableSync','disableSync','moveWorkspace','duringRelocation']);
-          const mut=/^(?:await (?:verify|checkpoint)\(|moveLocalState\(|move\(old,|const renamed = move\(|setStateBinding\(|mkdirSync\(join\(old|ws\.writeJson\("\.kaitu\/config|writeFileSync\(join\(state|rmSync\(join\(state|rmSync\(join\(target|rmSync\(localState|rmdirSync\(target\)|ws\.root = |rebase(?:ProjectLinks|WithJournal)\(|rememberWorkspace\(|relocationNote\(|renameSync\(staging, dir\))/;
+          const targets=new Set(['enableSync','disableSync','moveWorkspace','duringRelocation','rebaseWithJournal']);
+          const mut=/^(?:ws\.writeText\(rel, content|replaceText\(join\(path|await (?:verify|checkpoint)\(|moveLocalState\(|move\(old,|const renamed = move\(|setStateBinding\(|mkdirSync\(join\(old|ws\.writeJson\("\.kaitu\/config|writeFileSync\(join\(state|rmSync\(join\(state|rmSync\(join\(target|rmSync\(localState|rmdirSync\(target\)|ws\.root = |rebase(?:ProjectLinks|WithJournal)\(|rememberWorkspace\(|relocationNote\(|renameSync\(staging, dir\))/;
           for(const fn of src.statements) {
            if(!ts.isFunctionDeclaration(fn)||!fn.name||!targets.has(fn.name.text))continue;
            let n=0;
@@ -231,6 +237,9 @@ jobs:
           for(const [end,s] of edits.sort((a,b)=>b[0]-a[0])) result=result.slice(0,end)+s+result.slice(end);
           const prefix='function yBoundary(k){if(!process.env.Y_FAULT)return;yAppend(process.env.Y_FAULT,k+"\\n");if(k===process.env.Y_POINT){yWrite(process.env.Y_FLAG,JSON.stringify({pid:process.pid,k}));process.kill(process.pid,"SIGSTOP");}}\n';
           fs.writeFileSync(file,prefix+result);
+          const binding='packages/core/dist/state-binding.js', b=fs.readFileSync(binding,'utf8');
+          const registered='setStateBinding(root, state, mode, identity);'; if(!b.includes(registered))throw Error('missing target registration');
+          fs.writeFileSync(binding,prefix+b.replace(registered,registered+" yBoundary('disable.target-binding');"));
           YBOUND
           cp packages/core/dist/sync-files.js "$YBASE/sync-files.js"
           cp packages/core/dist/state-binding.js "$YBASE/state-binding.js"
@@ -475,14 +484,8 @@ jobs:
                       except Exception as err:emit('HARNESS_ERROR',group=kind,i=n,error=str(err)[:700])
           Y1BENCH
           HOME="$YBASE/home" Y_INIT=1 Y_LO=0 Y_HI=0 "$YBASE/venv/bin/python" "$YBASE/measure.py"
-      - name: Check migration regression tests
-        id: tests
-        run: |
-          export HOME="$YBASE/home"
-          pnpm exec biome check packages/core/src/drive.ts packages/core/test/sync.test.ts
-          pnpm exec vitest run packages/core/test/sync.test.ts packages/core/test/sync-binding-transaction.test.ts packages/core/test/drive.test.ts
       - name: Alternate ten paired rounds
-        if: ${{ !cancelled() && env.YBASE != '' }}
+        if: ${{ success() && env.YBASE != '' }}
         run: |
           for n in $(seq 0 9); do
             order="before after"; if ((n % 2)); then order="after before"; fi
@@ -493,7 +496,7 @@ jobs:
             done
           done
       - name: Verify recorded samples
-        if: ${{ !cancelled() && env.YBASE != '' }}
+        if: ${{ success() && env.YBASE != '' }}
         run: |
           python3 - <<'YCOUNT'
           import os,json,collections
@@ -507,7 +510,7 @@ jobs:
                   assert by[v,group,'icloud']==10 and by[v,group,'original-local']==10
           YCOUNT
       - name: Exercise interruption at each public transition
-        if: ${{ !cancelled() && env.YBASE != '' }}
+        if: ${{ success() && env.YBASE != '' }}
         run: |
           cat > "$YBASE/faults.py" <<'YCUT'
           from pathlib import Path

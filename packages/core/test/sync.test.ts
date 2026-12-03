@@ -555,3 +555,27 @@ it("returns to the original custom path after changing cloud providers without r
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("follows the old two-hop notices when the old cloud-provider record lost the original home", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("KAITU_LOCAL_STATE_DIR", join(home, "state"));
+  try {
+    const local = join(home, "legacy-custom-home");
+    const ws = await initWorkspace(local);
+    const folder = join(home, "folder");
+    mkdirSync(folder);
+    await enableSync(ws, "drive", { dir: folder, provider: "folder" });
+    await moveWorkspace(ws, join(home, "drive", "life"), true, "google-drive");
+    writeFileSync(
+      join(stateDirectory(ws.root), "sync-location.json"),
+      '{"mode":"drive","provider":"google-drive"}\n',
+    );
+    await disableSync(ws, { to: local });
+    expect(ws.root).toBe(local);
+    expect(existsSync(join(local, ".kaitu/history.git/HEAD"))).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
