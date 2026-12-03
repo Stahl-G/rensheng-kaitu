@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: after
-          ref: 920021bf5e20511707f0f29ceb850eeeaf19b6d2
+          ref: dbc35632ffdc240280a7b80f1fc90cfc84effd1a
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
