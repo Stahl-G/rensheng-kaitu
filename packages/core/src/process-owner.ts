@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  constants,
+  accessSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,8 +12,9 @@ import {
   rmdirSync,
   writeFileSync,
 } from "node:fs";
+import { mkdir as fsMkdir } from "node:fs/promises";
 import { uptime } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 export type ProcessOwner = { pid: number; bootId?: string; bootUptime?: number };
@@ -133,5 +136,55 @@ export async function withProcessOwnerLock<T>(
     } else {
       rmSync(prepared, { recursive: true, force: true });
     }
+  }
+}
+
+function sqliteCode(error: unknown): number | undefined {
+  const code = (error as { errcode?: number }).errcode;
+  return code === undefined ? undefined : code & 0xff;
+}
+
+/** POSIX can unlink or move a directory while the SQLite handle is open. */
+export async function withPosixProcessOwnerLock<T>(
+  directory: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const { DatabaseSync } = await import("node:sqlite");
+  await fsMkdir(directory, { recursive: true });
+  const path = join(directory, "kaitu-write-lock.sqlite");
+  let db: InstanceType<typeof DatabaseSync>;
+  try {
+    db = new DatabaseSync(path);
+  } catch (error) {
+    // CANTOPEN can hide filesystem permissions. Keep the errno for callers
+    // that can retain the data write while deferring its history version.
+    if (sqliteCode(error) === 14) {
+      try {
+        accessSync(path, constants.W_OK);
+      } catch (accessError) {
+        if (errno(accessError) !== "ENOENT") throw accessError;
+        accessSync(dirname(path), constants.W_OK);
+      }
+    }
+    throw error;
+  }
+  try {
+    for (;;) {
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        break;
+      } catch (error) {
+        const code = sqliteCode(error);
+        if (code === 8)
+          throw Object.assign(new Error("Cannot write the history lock", { cause: error }), {
+            code: "EROFS",
+          });
+        if (code !== 5) throw error;
+        await wait(15);
+      }
+    }
+    return await operation();
+  } finally {
+    db.close();
   }
 }

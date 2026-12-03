@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { isAbsolute, relative } from "node:path";
-import { withProcessOwnerLock } from "./process-owner.js";
+import { withPosixProcessOwnerLock, withProcessOwnerLock } from "./process-owner.js";
 
 const lockedDirectory = new AsyncLocalStorage<string>();
 const looseObject = /^objects[\\/][0-9a-f]{2}[\\/][0-9a-f]{38}$/;
@@ -31,7 +31,7 @@ const writeFile: typeof fs.promises.writeFile = async (path, data, options) => {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await fs.promises.writeFile(temporary, data, options);
-    if (!looseObject.test(name)) {
+    if (process.platform !== "win32" || !looseObject.test(name)) {
       await fs.promises.rename(temporary, path);
       return;
     }
@@ -54,5 +54,7 @@ export const historyGitFs = new Proxy(fs, {
 });
 
 export async function withHistoryLock<T>(directory: string, operation: () => Promise<T>): Promise<T> {
-  return withProcessOwnerLock(directory, "kaitu-write.lock", () => lockedDirectory.run(directory, operation));
+  const save = () => lockedDirectory.run(directory, operation);
+  if (process.platform === "win32") return withProcessOwnerLock(directory, "kaitu-write.lock", save);
+  return withPosixProcessOwnerLock(directory, save);
 }
