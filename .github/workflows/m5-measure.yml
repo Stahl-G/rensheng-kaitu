@@ -157,7 +157,7 @@ jobs:
             cp "packages/core/dist/$module.js" "$RUNNER_TEMP/c3/compiled/before/"
           done
           git fetch --no-tags --depth=1 origin refs/heads/codex/1203b29-m5-mcp-reads
-          git checkout 453c94403c1adf79a1e67de1e612ccf5ad405b0a -- packages/core/src/onboarding.ts packages/core/src/status.ts packages/core/src/workbench.ts packages/core/test/workbench.test.ts
+          git checkout b8190b11499178ddec67e5ea073aa41463300aff -- packages/core/src/onboarding.ts packages/core/src/status.ts packages/core/src/workbench.ts packages/core/test/workbench.test.ts
           pnpm --filter @kaitu/core exec tsc -p tsconfig.json
           for module in onboarding status workbench; do
             cp "packages/core/dist/$module.js" "$RUNNER_TEMP/c3/compiled/after/"
@@ -178,10 +178,10 @@ jobs:
           const base=process.env.RUNNER_TEMP+'/c3',cli=process.cwd()+'/packages/cli/dist/main.js';
           const cases=[['status',{}],['onboarding_status',{}]];
           const responses=new Map();
-          for(const fixture of ['large','blank'])for(let round=0;round<(fixture==='large'?10:1);round++)for(const mode of ['stdio','http'])for(const arm of round%2?['after','before']:['before','after']){
+          for(const fixture of ['large','fresh','blank'])for(let round=0;round<(fixture==='blank'?1:10);round++)for(const mode of ['stdio','http'])for(const arm of round%2?['after','before']:['before','after']){
            const dir=base+'/work',home=base+'/isolated',trace=home+'/spans';
            rmSync(dir,{recursive:true,force:true});rmSync(home,{recursive:true,force:true});mkdirSync(home);
-           cpSync(base+(fixture==='large'?'/bench/seed':'/blank'),dir,{recursive:true,preserveTimestamps:true});
+           cpSync(base+(fixture==='blank'?'/blank':'/bench/seed'),dir,{recursive:true,preserveTimestamps:fixture!=='fresh'});
            for(const name of ['onboarding','status','workbench'])copyFileSync(base+'/compiled/'+arm+'/'+name+'.js',process.cwd()+'/packages/core/dist/'+name+'.js');
            const env={HOME:home,PATH:process.env.PATH,KAITU_LOCAL_STATE_DIR:home+'/state',LANG:'C.UTF-8',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',M4_TRACE:trace};
            const token=randomBytes(32).toString('hex');
@@ -207,6 +207,6 @@ jobs:
            }finally{await client.close();if(proc && proc.exitCode===null){const done=once(proc,'exit');proc.kill();await done;}assert.ok(!log.includes(token));}
           }
           assert.equal(responses.size,0);
-          console.log('M5_BYTE_PAIRS',88);
+          console.log('M5_BYTE_PAIRS',168);
           JS
           node packages/cli/m4-probe.mjs
