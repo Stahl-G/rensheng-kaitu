@@ -1,0 +1,482 @@
+name: G1 Windows atomic object publication with I4
+on:
+  push:
+    branches: [codex/1203b29-g1-history-lock-measure]
+    paths: ['.github/workflows/g1-windows-object-measure.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/codex/1203b29-g1-history-lock-measure'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 074b4073b23d157d431f70e993245c06bfc4336a
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 074b4073b23d157d431f70e993245c06bfc4336a
+          path: after
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: acb93348f90b732d8cf990482d77eceeee2236cc
+          path: lock
+          persist-credentials: false
+      - name: Assemble the G1 and I4 outer boundaries in the after checkout
+        shell: bash
+        run: |
+          cp lock/packages/core/src/{history-lock,process-owner}.ts after/packages/core/src/
+          cp lock/packages/cli/test/history-lock.test.ts after/packages/cli/test/
+          cat > after/packages/core/src/history-lock.ts <<'OPTIMIZED_LOCK'
+          import { AsyncLocalStorage } from "node:async_hooks";
+          import { randomUUID } from "node:crypto";
+          import fs from "node:fs";
+          import { isAbsolute, relative } from "node:path";
+          import { withPosixProcessOwnerLock, withProcessOwnerLock } from "./process-owner.js";
+          
+          const lockedDirectory = new AsyncLocalStorage<string>();
+          const looseObject = /^objects[\\/][0-9a-f]{2}[\\/][0-9a-f]{38}$/;
+          
+          async function publishObject(temporary: string, path: string): Promise<boolean> {
+            try {
+              await fs.promises.rename(temporary, path);
+              return true;
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException).code;
+              if (code !== "EPERM" && code !== "EACCES" && code !== "EEXIST") throw error;
+              // A concurrent object write can already have published the same OID.
+              if (fs.existsSync(path)) return false;
+              // Windows may allow a new name for the complete file while denying a move.
+              try {
+                await fs.promises.link(temporary, path);
+              } catch (linkError) {
+                if ((linkError as NodeJS.ErrnoException).code !== "EEXIST") throw linkError;
+              }
+              return false;
+            }
+          }
+          
+          const writeFile: typeof fs.promises.writeFile = async (path, data, options) => {
+            const directory = lockedDirectory.getStore();
+            if (!directory || typeof path !== "string") return fs.promises.writeFile(path, data, options);
+            const name = relative(directory, path);
+            if (name.startsWith("..") || isAbsolute(name)) return fs.promises.writeFile(path, data, options);
+          
+            // isomorphic-git writes index and refs in place. Publish each Git file
+            // atomically so a killed writer leaves either the old file or the new one.
+            const temporary = `${path}.${randomUUID()}.tmp`;
+            try {
+              await fs.promises.writeFile(temporary, data, options);
+              if (process.platform !== "win32" || !looseObject.test(name)) {
+                await fs.promises.rename(temporary, path);
+                return;
+              }
+              if (await publishObject(temporary, path)) return;
+            } catch (error) {
+              await fs.promises.unlink(temporary).catch(() => {});
+              throw error;
+            }
+            await fs.promises.unlink(temporary).catch(() => {});
+          };
+          
+          const promises = { ...fs.promises, writeFile };
+          
+          // Keep ordinary filesystem calls on Node's fs object. Only the async Git
+          // writer gets an alternate implementation.
+          export const historyGitFs = new Proxy(fs, {
+            get(target, property, receiver) {
+              return property === "promises" ? promises : Reflect.get(target, property, receiver);
+            },
+          });
+          
+          export async function withHistoryLock<T>(directory: string, operation: () => Promise<T>): Promise<T> {
+            const save = () => lockedDirectory.run(directory, operation);
+            if (process.platform === "win32") return withProcessOwnerLock(directory, "kaitu-write.lock", save);
+            return withPosixProcessOwnerLock(directory, save);
+          }
+          OPTIMIZED_LOCK
+          python - <<'ASSEMBLE'
+          from pathlib import Path
+          
+          p = Path("after/packages/core/src/history.ts")
+          s = p.read_text(encoding="utf-8")
+          s = s.replace('import fs from "node:fs";', 'import type { Stats } from "node:fs";').replace('fs.Stats', 'Stats')
+          anchor = 'import { HISTORY_MARKER } from "./history-ownership.js";'
+          assert anchor in s
+          s = s.replace(anchor, 'import { historyGitFs as fs, withHistoryLock } from "./history-lock.js";\n' + anchor)
+          anchor = '  await ensureHistory(ws);\n  const dir = ws.root;\n  const io = historyFs(ws);'
+          assert anchor in s
+          s = s.replace(anchor, '''  return withHistoryLock(historyDirectory(ws), () => saveSnapshotLocked(ws, message, now, options));
+          }
+          
+          async function saveSnapshotLocked(
+            ws: Workspace,
+            message: SnapshotMessage,
+            now: Date,
+            options: SnapshotOptions,
+          ): Promise<string | null> {
+            await ensureHistory(ws);
+            const dir = ws.root;
+            const io = historyFs(ws);''')
+          anchor = '''    if (!snapshots.length) return [];
+              const dir = ws.root;
+          
+              try {'''
+          assert anchor in s
+          s = s.replace(anchor, '''    if (!snapshots.length) return [];
+              return withHistoryLock(historyDirectory(ws), () => DeferredSnapshot.saveBatchLocked(ws, snapshots, limit));
+            }
+          
+            private static async saveBatchLocked(
+              ws: Workspace,
+              snapshots: readonly DeferredSnapshot[],
+              limit: number,
+            ): Promise<(string | null)[]> {
+              const dir = ws.root;
+          
+              try {''')
+          p.write_text(s, encoding="utf-8", newline="\n")
+          ASSEMBLE
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: after/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build both revisions with the same Node and pnpm
+        shell: bash
+        run: |
+          for revision in before after; do
+            (cd "$revision" && pnpm install --frozen-lockfile && pnpm build)
+          done
+      - name: Check termination and takeover through the CLI
+        working-directory: after
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/g1-test-home"
+          export HOME="$RUNNER_TEMP/g1-test-home" USERPROFILE="$RUNNER_TEMP/g1-test-home"
+          pnpm exec vitest run packages/cli/test/history-lock.test.ts
+      - name: Rebuild three-year fixture and alternate ten paired rounds
+        shell: bash
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/g1"
+          mkdir -p "$work"
+          cat > "$work/seed.py" <<'PYTHON'
+          from collections import Counter, defaultdict
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess, os
+          
+          bench = Path(__file__).resolve().parent
+          repo = Path(os.sys.argv[1]).resolve()
+          seed = bench / "seed"
+          home = bench / "seed-builder-home"
+          home.mkdir(exist_ok=True)
+          env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+          start = date(2023, 12, 3)
+          days = 1096
+          last = start + timedelta(days=days-1)
+          assert last == date(2026,12,2)
+          if seed.exists():
+              raise SystemExit("refusing to overwrite existing seed")
+          shutil.copytree(repo / "templates/kaitu", seed)
+          files = {}
+          counts = Counter()
+          tables = defaultdict(list)
+          def day(i):
+              return (start + timedelta(days=i)).isoformat()
+          def save(rel, content):
+              path = seed / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(content, encoding="utf-8", newline="\n")
+              files[rel] = path.stat().st_size
+          def j(data):
+              return json.dumps(data, ensure_ascii=False, separators=(",",":"))
+          def doc(fm, title, body):
+              return "---\n"+"".join(f"{key}: {j(value)}\n" for key,value in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def ulid(ts_millis, index):
+              chars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+              n=(ts_millis << 80) | index
+              return "".join(chars[(n >> offset) & 31] for offset in range(125, -1, -5))
+          serial = 0
+          def record(label, directory, d, data):
+              global serial
+              serial += 1
+              dd=day(d)
+              ts=dd+"T12:00:00+08:00"
+              epoch_days=(start+timedelta(days=d)-date(1970,1,1)).days
+              oid=ulid((epoch_days*24+4)*3600*1000,serial)
+              row={"id":oid,"ts":ts,"by":"user",**data}
+              tables[directory+"/"+dd[:7]+".jsonl"].append(j(row))
+              counts[label]+=1
+          for i in range(days):
+              dd=day(i)
+              record("health", "health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+              record("health", "health/data/metrics",i,dict(kind="weight",value=60+i%7, unit="kg",source="synthetic"))
+              record("health", "health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+              record("health", "health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+              if i%2==0:
+                  record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+              for n in range(30):
+                  record("finance", "finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+              for n in range(4):
+                  record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+              for n in range(2):
+                  record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+                  record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):
+              record("tasks","me/data/tasks",days-1,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):
+              record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+              i=(days-1)*n//36
+              record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+              record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          for path, rows in tables.items():
+              save(path, "\n".join(rows)+"\n")
+          for n in range(2000):
+              dd=day((days-1)*n//1999)
+              name=f"合成记忆 {n}"
+              kind="person" if n%7==0 else "fact"
+              save(f"memory/item-{n:04}.md",doc(dict(type=kind,name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"))
+              counts["memories"]+=1
+          for n in range(500):
+              dd=day((days-1)*n//499)
+              save(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"))
+              counts["handoffs"]+=1
+          for n in range(400):
+              dd=day((days-1)*n//399)
+              save(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n")
+              counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+              for n in range(count):
+                  slug=("project" if area=="projects" else "topic")+f"-{n}"
+                  title=f"合成{area} {n}"
+                  save(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(days-1)+"T12:00:00+08:00",next=[]),title,"合成内容。"))
+                  save(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+                  if area=="projects":
+                      save(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+                  counts[area]+=1
+          for n in range(36):
+              save(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n")
+              counts["decisions"]+=1
+          for n in range(158):
+              dd=day((days-1)*n//157)
+              save(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n")
+              counts["reviews"]+=1
+          for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
+              (seed/path).mkdir(parents=True,exist_ok=True)
+          settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
+          (seed/".kaitu/config.json").write_text(j(settings)+"\n", encoding="utf-8", newline="\n")
+          (seed/".kaitu/secrets.json").write_text("{}\n", encoding="utf-8", newline="\n")
+          (seed/".kaitu/secrets.json").chmod(0o600)
+          hist=seed/".kaitu/history.git"
+          history_source=(repo/"packages/core/src/history.ts").read_text(encoding="utf-8")
+          (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0], encoding="utf-8", newline="\n")
+          def git(*args):
+              return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
+          git("init","-q","-b","main")
+          (hist/"kaitu-internal-history").write_text("kaitu\n", encoding="utf-8", newline="\n")
+          git("add","--all")
+          env.update(GIT_AUTHOR_DATE=day(days-1)+"T12:00:00+08:00",GIT_COMMITTER_DATE=day(days-1)+"T12:00:00+08:00")
+          git("-c","user.name=Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","Synthetic three-year workspace")
+          h=hashlib.sha256()
+          for rel in sorted(tables):
+              h.update(rel.encode()+b"\0"+(seed/rel).read_bytes()+b"\0")
+          out={"kind":"A1 Linux reconstruction; verified record checksum","counts":counts,"start":day(0),"end":day(days-1),"generated_files":len(files),"generated_bytes":sum(files.values()),"jsonl_sha256_path_nul_bytes_nul":h.hexdigest(),"seed_head":git("rev-parse","HEAD")}
+          (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n", encoding="utf-8", newline="\n")
+          print(json.dumps(out,ensure_ascii=False))
+          assert out["jsonl_sha256_path_nul_bytes_nul"] == "9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"
+          PYTHON
+          cat > "$work/bench.mjs" <<'BENCH'
+          import { execFile, spawn } from 'node:child_process';
+          import { once } from 'node:events';
+          import { cpSync, mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+          import { resolve, join } from 'node:path';
+          import { setTimeout as delay } from 'node:timers/promises';
+          import { promisify } from 'node:util';
+          
+          const exec = promisify(execFile);
+          const [cwd, scratch, mode, seed] = process.argv.slice(2);
+          const entry = join(cwd, 'packages', 'cli', 'dist', 'main.js');
+          const root = mkdtempSync(join(scratch, 'run-'));
+          const home = join(root, 'home');
+          const ws = join(root, 'ws');
+          const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+            XDG_CACHE_HOME: home, XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, NODE_COMPILE_CACHE: join(scratch, 'compile-cache') };
+          mkdirSync(home);
+          const cli = (args) => exec(process.execPath, [entry, ...args, '--dir', ws, '--json-out'], { cwd, env });
+          const git = async (...args) => (await exec('git', ['--git-dir', join(ws,'.kaitu','history.git'), ...args], { env })).stdout.trim();
+          const inspect = async (...args) => {
+            try { return { text: await git(...args), error: false }; }
+            catch (error) { return { text: error.stdout?.trim() ?? '', error: true }; }
+          };
+          const receipts = [];
+          const errors = [];
+          const latencies = [];
+          let workbench;
+          let closed;
+          let uiStderr = '';
+          let uiArchived = 0;
+          async function add(i, measure = false) {
+            const month = new Date(Date.UTC(2023, i, 10)).toISOString();
+            const started = performance.now();
+            try {
+              const { stdout } = await cli(['record','add','workout','--json', JSON.stringify({
+                exercise:'Synthetic squat', sets:3, reps:12, weight_kg:60, session_id:'synthetic-'+i, ts:month,
+              })]);
+              receipts.push(JSON.parse(stdout));
+            } catch (error) {
+              errors.push({ code:error.code, stderr:error.stderr?.trim().split('\n').filter(line=>line.trim()).slice(0,5).join('\n'), message:error.message.split('\n')[0] });
+            }
+            if (measure) latencies.push(performance.now()-started);
+          }
+          try {
+            if (seed) cpSync(seed, ws, { recursive:true, preserveTimestamps:true });
+            else await cli(['init','--timezone','UTC']);
+            await cli(['record','types']); // Persist the ordinary workspace registration before any competing process opens it.
+            const baseline = await git('rev-parse','HEAD');
+            if (mode === 'cli') {
+              await Promise.all([0, 3].map(async offset => {
+                for (let i = 0; i < 3; i++) await add(i+offset);
+              }));
+            } else if (mode === 'ui') {
+              workbench = spawn(process.execPath, [entry,'ui','--no-open','--port','0','--dir',ws], { cwd, env });
+              closed = once(workbench, 'exit');
+              workbench.stderr.on('data', data => { uiStderr += data; });
+              const startup = new AbortController();
+              try {
+                await Promise.race([
+                  delay(30_000, undefined, { signal: startup.signal }).then(() => { throw Error('workbench startup did not respond'); }),
+                new Promise((done, reject) => {
+                  let output='';
+                  workbench.stdout.on('data', chunk => { output += chunk; if (/https?:\/\/127\.0\.0\.1:\d+/.test(output)) done(); });
+                  workbench.once('error', reject);
+                }),
+                closed.then(code => { throw Error('workbench exited at startup: '+code+' '+uiStderr); }),
+                ]);
+              } finally {
+                startup.abort();
+              }
+              const inbox = join(ws, 'inbox', 'agents');
+              await Promise.all([
+                Promise.all(Array.from({length:6}, async (_, i) => { await delay(i*200); await add(i); })),
+                Promise.all(Array.from({length:3}, async (_, i) => {
+                  await delay(i*350);
+                  const file = join(inbox,'synthetic-'+i+'.proposal.json');
+                  writeFileSync(file+'.tmp', JSON.stringify({title:'Synthetic proposal '+i,start:'20:00',end:'20:30',agent:'synthetic'}));
+                  renameSync(file+'.tmp', file);
+                })),
+              ]);
+              const saveDeadline=performance.now()+20_000;
+              do {
+                const files=(await inspect('ls-tree','-r','--name-only','HEAD','--','inbox/processed')).text.split('\n');
+                uiArchived=files.filter(file=>/\/synthetic-\d+\.proposal\.json$/.test(file)).length;
+                if(uiArchived===3) break;
+                await delay(300);
+              } while(performance.now()<saveDeadline);
+            } else {
+              for (let i=0;i<5;i++) await add(i, true);
+            }
+            const byVersion = new Map(receipts.filter(x=>x.version).map(x=>[x.version,x.file]));
+            const readHead = await inspect('rev-list','HEAD');
+            const readNew = await inspect('rev-list',baseline+'..HEAD');
+            const headReadErrors = Number(readHead.error) + Number(readNew.error);
+            const reachable = new Set(readHead.text.split('\n'));
+            const newVersions = readNew.text.split('\n').filter(Boolean);
+            let mixed = 0;
+            let uiVersions = 0;
+            let missingOwn = 0;
+            let unreadable = 0;
+            let uiArchiveMixed = 0;
+            for (const oid of new Set([...byVersion.keys(),...newVersions])) {
+              const tree = await inspect('diff-tree','--no-commit-id','--name-only','-r',oid);
+              if (tree.error) {
+                unreadable++;
+                continue;
+              }
+              const paths = tree.text.split('\n').filter(Boolean);
+              const own = byVersion.get(oid);
+              if (own) {
+                if (paths.some(path=>path!==own && path!=='OVERVIEW.md')) mixed++;
+                if (!paths.includes(own)) missingOwn++;
+              } else {
+                uiVersions++;
+                if (paths.some(path=>/workout/.test(path))) mixed++;
+                if (paths.filter(path=>/\/synthetic-\d+\.proposal\.json$/.test(path)).length>1) uiArchiveMixed++;
+              }
+            }
+            console.log(JSON.stringify({ mode, errors:errors.length, indexErrors:errors.filter(e=>e.stderr?.includes('Index')).length,
+              missing:[...byVersion.keys()].filter(oid=>!reachable.has(oid)).length, mixed, missingOwn, nullReceipts:receipts.filter(x=>!x.version).length,
+              receipts:receipts.length, uiVersions, uiArchived, uiArchiveMixed, unreadable, headReadErrors, latencies, errorSamples:errors.slice(0,3), uiStderr:uiStderr.slice(-500) }));
+          } finally {
+            if(workbench && workbench.exitCode===null) { workbench.kill(); await closed; }
+            rmSync(root, { recursive:true, force:true });
+          }
+          BENCH
+          cat > "$work/pairs.mjs" <<'PAIRS'
+          import { execFileSync } from "node:child_process";
+          import { join, resolve } from "node:path";
+          const [base,before,after] = process.argv.slice(2).map(x=>resolve(x));
+          const seed=join(base,"seed");
+          const cells={};
+          for(const variant of ["before","after"]) {
+            cells[variant]={};
+            for(const mode of ["cli","ui","single"]) {
+              cells[variant][mode]={errors:0,indexErrors:0,missing:0,mixed:0,missingOwn:0,nullReceipts:0,receipts:0,uiVersions:0,uiArchived:0,uiArchiveMixed:0,unreadable:0,headReadErrors:0,latencies:[]};
+            }
+          }
+          for (let round=0; round<10; round++) {
+            for (const variant of round%2===0?["before","after"]:["after","before"]) {
+              for(const mode of ["cli","ui","single"]) {
+                const out = execFileSync(process.execPath,[join(base,"bench.mjs"),variant==="before"?before:after,base,mode,seed],{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
+                const row = JSON.parse(out.trim());
+                console.log(JSON.stringify({round:round+1,variant,...row}));
+                const cell=cells[variant][mode];
+                for(const metric of Object.keys(cell)) {
+                  if(metric==="latencies") cell[metric].push(...row[metric]);
+                  else cell[metric]+=row[metric];
+                }
+              }
+            }
+          }
+          for(const byMode of Object.values(cells)) {
+            for(const cell of Object.values(byMode)) {
+              const samples=cell.latencies.sort((a,b)=>a-b);
+              if(samples.length) {
+                const middle=Math.floor(samples.length/2);
+                cell.medianMs=samples.length%2?samples[middle]:(samples[middle-1]+samples[middle])/2;
+                cell.p95Ms=samples[Math.ceil(samples.length*.95)-1];
+              }
+              delete cell.latencies;
+            }
+          }
+          console.log("G1 totals",JSON.stringify(cells));
+          let failed=false;
+          for(const mode of ["cli","ui","single"]) {
+            const cell=cells.after[mode];
+            if([cell.errors, cell.missing, cell.mixed, cell.nullReceipts, cell.missingOwn, cell.unreadable, cell.headReadErrors, cell.uiArchiveMixed].some(n=>n!==0)) failed=true;
+          }
+          if(cells.after.ui.uiArchived!==30) failed=true;
+          const medianDelta=cells.after.single.medianMs-cells.before.single.medianMs;
+          const p95Delta=cells.after.single.p95Ms-cells.before.single.p95Ms;
+          console.log("Timing deltas in ms",JSON.stringify({medianDelta,p95Delta}));
+          if(!Number.isFinite(medianDelta)||!Number.isFinite(p95Delta)||medianDelta>5||p95Delta>5) failed=true;
+          if(failed) process.exitCode=1;
+          PAIRS
+          python "$work/seed.py" "$PWD/before"
+          node "$work/pairs.mjs" "$work" "$PWD/before" "$PWD/after"
+      - name: Remove isolated data and builds
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/g1" "$RUNNER_TEMP/g1-test-home" before after lock
