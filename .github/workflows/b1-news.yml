@@ -271,4 +271,15 @@ jobs:
                       proc.send_signal(signal.SIGINT)
                       try:proc.wait(timeout=10)
                       except sp.TimeoutExpired:proc.kill();proc.wait()
-          for label in ['after']:case(label,1)
+          for n in range(1,11):case('after',n)
+          for width in (1280,390):
+              for language in ('zh-CN','en'):case('after',0,language,width,True)
+          PY
+          HOME="$PWD/isolated-home" ui-env/bin/python bench/ui.py
+          test "$(wc -l < evidence/ui.jsonl)" -eq 20
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: b1-news-evidence
+          path: evidence/
+
