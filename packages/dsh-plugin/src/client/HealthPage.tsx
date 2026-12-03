@@ -43,7 +43,8 @@ const hasHealthRecords = (data: HealthData) => {
         : data.steps.slice(-7).some((p) => p.value !== null) || data.sleep.some((p) => p.value !== null)),
   );
 };
-const number = (value: number) => new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(value);
+const numberFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+const number = (value: number) => numberFormat.format(value);
 const sessions = (n: number) => `${n} ${n === 1 ? "session" : "sessions"}`;
 const reps = (n: number) => `${n} ${n === 1 ? "rep" : "reps"}`;
 const makeAmount =
@@ -475,6 +476,8 @@ function HealthDashboard({ data }: { data: HealthData }) {
   const t = useT();
   const locale = useLocale();
   const dash = data.dashboard;
+  const [bodyDays, setBodyDays] = useState(84);
+  const bodyFrom = new Date(Date.parse(data.today) - (bodyDays - 1) * 86400000).toISOString().slice(0, 10);
   const localDay = (ts: string) =>
     new Intl.DateTimeFormat(locale, { timeZone: data.timeZone, dateStyle: "short" }).format(new Date(ts));
   const names: Record<string, string> = {
@@ -537,7 +540,13 @@ function HealthDashboard({ data }: { data: HealthData }) {
     { kind: "weight", title: t("体重", "Weight"), unit: "kg" },
     { kind: "body_fat", title: t("体脂率", "Body fat"), unit: "%" },
     { kind: "height", title: t("身高", "Height"), unit: "cm" },
-  ].flatMap((m) => series(m.kind, m.unit).map((s) => ({ ...m, ...s })));
+  ].flatMap((m) =>
+    series(m.kind, m.unit).map((series) => {
+      const points = series.points.filter((p) => p.date >= bodyFrom);
+      const change = points.length > 1 ? (points.at(-1)?.value ?? 0) - (points[0]?.value ?? 0) : null;
+      return { ...m, ...series, points, change: m.kind === "height" ? series.change : change };
+    }),
+  );
   const cardio = [
     { kind: "resting_hr", title: t("静息心率", "Resting heart rate"), unit: "bpm" },
     { kind: "hrv_sdnn", title: "HRV", unit: "ms" },
@@ -666,6 +675,21 @@ function HealthDashboard({ data }: { data: HealthData }) {
                 </div>
               )}
             </dl>
+            {body.some((m) => m.kind !== "height") && (
+              <fieldset className={css.actions} aria-label={t("身体指标时间范围", "Body trend period")}>
+                {[7, 30, 84].map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    className={bodyDays === days ? `${css.button} ${css.primary}` : css.button}
+                    aria-pressed={bodyDays === days}
+                    onClick={() => setBodyDays(days)}
+                  >
+                    {t(`${days} 天`, `${days} days`)}
+                  </button>
+                ))}
+              </fieldset>
+            )}
             {body
               .filter((m) => m.kind !== "height")
               .map((m) => (
@@ -959,15 +983,15 @@ export function HealthPage({
       setError({ kind: "ask", prompt: text });
     }
   };
-  const stamp = (ts: string) =>
-    new Intl.DateTimeFormat(locale, {
-      timeZone: data?.timeZone,
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(new Date(ts));
+  const stampFormat = new Intl.DateTimeFormat(locale, {
+    timeZone: data?.timeZone,
+    month: locale === "en" ? "short" : "2-digit",
+    day: locale === "en" ? "numeric" : "2-digit",
+    hour: locale === "en" ? "numeric" : "2-digit",
+    minute: "2-digit",
+    hour12: locale === "en",
+  });
+  const stamp = (ts: string) => stampFormat.format(new Date(ts));
   const training = data?.training;
   const pattern = training?.rule?.pattern;
   const target =
@@ -1001,6 +1025,11 @@ export function HealthPage({
     const change = point.value - previous.value;
     return Math.abs(change) > 3 ? [{ point, change }] : [];
   });
+  const mealEnergy = (meal: HealthData["nutrition"]["meals"][number]) => {
+    const error = meal.uncertainty ? ` ± ${number(meal.uncertainty)} kcal` : "";
+    const provenance = meal.aiEstimated ? t(" · AI 估算", " · AI estimate") : "";
+    return amount(meal.kcal, "kcal", meal.estimated && !meal.uncertainty) + error + provenance;
+  };
   const recent = [
     ...(training?.recent ?? []).map((session) => ({
       id: `workout-${session.id}`,
@@ -1014,7 +1043,7 @@ export function HealthPage({
       ts: meal.ts,
       kind: t("饮食", "Meal"),
       title: `${label(meal.meal)} · ${meal.items}`,
-      value: meal.kcal === null ? "" : amount(meal.kcal, "kcal", meal.estimated),
+      value: meal.kcal === null ? "" : mealEnergy(meal),
     })),
     ...(data?.metrics ?? []).flatMap((metric) =>
       metric.points.map((point) => ({
@@ -1449,7 +1478,7 @@ export function HealthPage({
                             </time>
                             <span className={css.grow}>{meal.items}</span>
                             <span>
-                              {amount(meal.kcal, "kcal", meal.estimated)} · {t("蛋白质", "Protein")}{" "}
+                              {mealEnergy(meal)} · {t("蛋白质", "Protein")}{" "}
                               {amount(meal.protein, t("克", "g"), meal.estimated)}
                             </span>
                           </article>

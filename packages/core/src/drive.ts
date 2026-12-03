@@ -41,12 +41,18 @@ import { type Workspace, stateDirectory } from "./workspace.js";
 
 export { localStateRoot } from "./local-state.js";
 
-export function currentWorkspace(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function rememberedWorkspace(env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (localStateRoot(env) === localStateRoot()) recoverRelocation();
   const pointer = join(localStateRoot(env), "current-workspace.json");
   if (!existsSync(pointer)) return;
   const root = JSON.parse(readFileSync(pointer, "utf8")).root;
-  return typeof root === "string" && existsSync(join(root, ".kaitu/config.json")) ? root : undefined;
+  if (typeof root !== "string" || !isAbsolute(root)) throw new Error("资料位置记录无效");
+  return root;
+}
+
+export function currentWorkspace(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const root = rememberedWorkspace(env);
+  return root && existsSync(join(root, ".kaitu/config.json")) ? root : undefined;
 }
 
 export function rememberWorkspace(root: string) {
@@ -370,14 +376,7 @@ function rebaseWithJournal(ws: Workspace, old: string, target: string) {
     replaceText(join(dir, `${randomUUID()}.json`), JSON.stringify(image));
     ws.writeText(rel, content, options);
   };
-  const observed = new Proxy(ws, {
-    get(source, key) {
-      if (key === "writeText") return write;
-      const item = Reflect.get(source, key, source);
-      return typeof item === "function" ? item.bind(source) : item;
-    },
-  });
-  rebaseProjectLinks(observed, old, target);
+  rebaseProjectLinks(ws, old, target, write);
 }
 
 function restoreLinks(dir: string, root: string, state: string) {
@@ -587,6 +586,8 @@ export function syncStatus(ws: Workspace) {
   };
 }
 
+type RelocationProgress = (stage: "盘点" | "搬移" | "存版本" | "检查") => void;
+
 const PROVIDER_NAMES: Record<SyncProvider, string> = {
   local: "本机",
   icloud: "iCloud",
@@ -598,10 +599,12 @@ const PROVIDER_NAMES: Record<SyncProvider, string> = {
 export async function enableSync(
   ws: Workspace,
   mode: Exclude<SyncMode, "local">,
-  options: { dir?: string; name?: string; provider?: SyncProvider } = {},
+  options: { dir?: string; name?: string; provider?: SyncProvider; progress?: RelocationProgress } = {},
   pendingMessage?: string,
   forceCheckpoint = false,
 ) {
+  const progress = options.progress;
+  progress?.("盘点");
   if (mode !== "icloud" && mode !== "drive") throw new KaituError("请选择 icloud 或 drive", "BAD_ARGS");
   if (syncStatus(ws).mode !== "local")
     throw new KaituError("已在同步模式，请先运行 kaitu sync disable 搬回本机", "CONFLICT");
@@ -634,8 +637,10 @@ export async function enableSync(
   separate(state, target);
   separate(state, old);
   const config = ws.readJson<Record<string, unknown>>(".kaitu/config.json");
+  progress?.("存版本");
   await checkpoint(ws, beforeMove(pendingMessage), "source", forceCheckpoint);
   return duringRelocation(ws, target, state, mode, async () => {
+    progress?.("搬移");
     moveLocalState(join(old, ".kaitu"), state);
     try {
       setStateBinding(old, state, mode);
@@ -664,7 +669,9 @@ export async function enableSync(
     relocationNote(old, target);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
     if (mode === "icloud") requestICloudDownload(target);
+    progress?.("存版本");
     await checkpoint(ws, `开启 ${PROVIDER_NAMES[provider]} 同步`, "destination", forceCheckpoint);
+    progress?.("检查");
     await verify(ws);
     return syncStatus(ws);
   });
@@ -722,10 +729,12 @@ function validReturnNotice(target: string, current: string, saved: ReturnType<ty
 
 export async function disableSync(
   ws: Workspace,
-  options: { to?: string } = {},
+  options: { to?: string; progress?: RelocationProgress } = {},
   pendingMessage?: string,
   forceCheckpoint = false,
 ) {
+  const progress = options.progress;
+  progress?.("盘点");
   if (syncStatus(ws).mode === "local") throw new KaituError("当前是本地模式", "CONFLICT");
   const unavailable = ws.unavailableFiles();
   if (unavailable.length)
@@ -753,8 +762,10 @@ export async function disableSync(
   if (extras.length) throw new KaituError("同步文件夹的 .kaitu/ 有额外文件，请先核对再迁移", "CONFLICT");
   const localState = join(target, ".kaitu");
   const stub = readFileSync(join(old, ".kaitu/config.json"));
+  progress?.("存版本");
   await checkpoint(ws, beforeMove(pendingMessage), "source", forceCheckpoint);
   return duringRelocation(ws, target, state, "local", async () => {
+    progress?.("搬移");
     if (hasReturnMarker()) {
       rmSync(join(target, "WORKSPACE-MOVED.md"));
       rmdirSync(target);
@@ -789,7 +800,9 @@ export async function disableSync(
     rememberWorkspace(target);
     relocationNote(old, target);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
+    progress?.("存版本");
     await checkpoint(ws, "关闭同步，搬回本机", "destination", forceCheckpoint);
+    progress?.("检查");
     await verify(ws);
     return syncStatus(ws);
   });
@@ -808,6 +821,7 @@ export async function moveWorkspace(
   drive: boolean,
   provider?: SyncProvider,
   pendingMessage?: string,
+  progress?: RelocationProgress,
 ) {
   if (!isAbsolute(target)) throw new KaituError("请选择绝对路径", "BAD_ARGS");
   if (provider !== undefined && !syncProviders.includes(provider))
@@ -827,16 +841,20 @@ export async function moveWorkspace(
       provider === "icloud" ? "icloud" : "drive",
       {
         dir: dirname(destination),
+        progress,
         name: destination.split(/[\\/]/).at(-1),
         ...(provider === undefined || provider === "icloud" || provider === "local" ? {} : { provider }),
       },
       pendingMessage,
       true,
     );
-  if (!drive && mode !== "local") return disableDrive(ws, { to: destination }, pendingMessage, true);
+  if (!drive && mode !== "local")
+    return disableDrive(ws, { to: destination, progress }, pendingMessage, true);
+  progress?.("盘点");
   const old = ws.root;
   separate(old, destination);
   const rename = mode === "local" ? new RenameHistory(old) : undefined;
+  progress?.("存版本");
   await checkpoint(ws, beforeMove(pendingMessage), "source", true, rename);
   const state = stateDirectory(old);
   // 已在同步时换了同步方式（例如 iCloud → 坚果云），绑定和记下的同步方式都要跟着换。
@@ -847,6 +865,7 @@ export async function moveWorkspace(
         : "drive"
       : mode;
   return duringRelocation(ws, destination, state, next, async () => {
+    progress?.("搬移");
     const renamed = move(old, destination, true);
     setStateBinding(
       destination,
@@ -864,7 +883,9 @@ export async function moveWorkspace(
     rememberWorkspace(destination);
     relocationNote(old, destination);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
+    progress?.("存版本");
     await checkpoint(ws, "你更换了资料存放位置", "destination", true, renamed ? rename : undefined);
+    progress?.("检查");
     await verify(ws);
     return driveStatus(ws);
   });

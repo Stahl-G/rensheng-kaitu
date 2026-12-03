@@ -821,7 +821,12 @@ export function startProjectGithubSync(ws: Workspace, notify: () => void = () =>
   };
 }
 
-export function rebaseProjectLinks(ws: Workspace, oldRoot: string, newRoot: string) {
+export function rebaseProjectLinks(
+  ws: Workspace,
+  oldRoot: string,
+  newRoot: string,
+  write: Workspace["writeText"] = (file, content, options) => ws.writeText(file, content, options),
+) {
   for (const slug of slugs(ws)) {
     const project = readProject(ws, slug);
     let changed = false;
@@ -833,7 +838,7 @@ export function rebaseProjectLinks(ws: Workspace, oldRoot: string, newRoot: stri
       }
     }
     if (changed)
-      ws.writeText(`${project.dir}/STATUS.md`, stringifyFrontmatter(project.data, project.body), {
+      write(`${project.dir}/STATUS.md`, stringifyFrontmatter(project.data, project.body), {
         internal: true,
       });
   }
