@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -36,7 +37,7 @@ import {
   syncProviders,
 } from "./sync-location.js";
 import { validateWorkspace } from "./validate.js";
-import { Workspace, stateDirectory } from "./workspace.js";
+import { type Workspace, stateDirectory } from "./workspace.js";
 
 export { localStateRoot } from "./local-state.js";
 
@@ -291,13 +292,13 @@ function optionalText(path: string): string | null {
   return readFileSync(path, "utf8");
 }
 
-function replaceText(path: string, text: string | null) {
+function replaceText(path: string, text: string | null, mode = 0o600) {
   if (text === null) {
     rmSync(path, { force: true });
     return;
   }
   const temp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temp, text, { mode: 0o600, flag: "wx" });
+  writeFileSync(temp, text, { mode, flag: "wx" });
   renameSync(temp, path);
 }
 
@@ -343,41 +344,56 @@ function reunitePrivate(from: string, to: string) {
   rmdirSync(from);
 }
 
+function childPath(base: string, path: string) {
+  const rel = relative(base, path);
+  return rel && !isAbsolute(rel) && rel.split(/[\\/]/)[0] !== ".." ? rel : undefined;
+}
+
 // Record each actual project-link rewrite before replacing its file. A reverse
 // path substitution would also change links that already pointed at the target.
 function rebaseWithJournal(ws: Workspace, old: string, target: string) {
-  class MovingWorkspace extends Workspace {
-    override writeText(
-      rel: string,
-      content: string | Uint8Array,
-      options: { internal?: boolean; mode?: number } = {},
-    ) {
-      const path = join(localStateRoot(), "relocation", "links");
-      mkdirSync(path, { recursive: true, mode: 0o700 });
-      const record = {
-        rel,
-        before: this.readText(rel),
-        after: createHash("sha256").update(content).digest("hex"),
-      };
-      replaceText(join(path, `${randomUUID()}.json`), JSON.stringify(record));
-      ws.writeText(rel, content, options);
-    }
-  }
-
-  rebaseProjectLinks(new MovingWorkspace(ws.root, { maintain: false }), old, target);
+  const state = stateDirectory(ws.root);
+  const write: Workspace["writeText"] = (rel, content, options) => {
+    const original = ws.resolve(rel, options);
+    const inState = childPath(state, original);
+    const path = inState ?? childPath(ws.root, original);
+    if (!path) throw new KaituError(`项目文件不在迁移目录中：${original}`, "MIGRATION_CHECK");
+    const dir = join(localStateRoot(), "relocation", "links");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const image = {
+      path,
+      inState: !!inState,
+      before: ws.readText(rel),
+      after: createHash("sha256").update(content).digest("hex"),
+    };
+    replaceText(join(dir, `${randomUUID()}.json`), JSON.stringify(image));
+    ws.writeText(rel, content, options);
+  };
+  const observed = new Proxy(ws, {
+    get(source, key) {
+      if (key === "writeText") return write;
+      const item = Reflect.get(source, key, source);
+      return typeof item === "function" ? item.bind(source) : item;
+    },
+  });
+  rebaseProjectLinks(observed, old, target);
 }
 
-function restoreLinks(dir: string, ws: Workspace) {
-  const path = join(dir, "links");
-  if (!existsSync(path)) return;
-  for (const name of readdirSync(path)) {
+function restoreLinks(dir: string, root: string, state: string) {
+  const links = join(dir, "links");
+  if (!existsSync(links)) return;
+  for (const name of readdirSync(links)) {
     if (!name.endsWith(".json")) continue;
-    const saved = JSON.parse(readFileSync(join(path, name), "utf8"));
-    const current = ws.readText(saved.rel);
+    const saved = JSON.parse(readFileSync(join(links, name), "utf8"));
+    const base = realpathSync(saved.inState ? state : root);
+    const file = join(base, saved.path);
+    if (!childPath(base, realpathSync(file)) || !lstatSync(file).isFile())
+      throw new KaituError(`项目文件已移出原位置：${file}`, "MIGRATION_CHECK");
+    const current = readFileSync(file, "utf8");
     if (current === saved.before) continue;
     if (createHash("sha256").update(current).digest("hex") !== saved.after)
-      throw new KaituError(`项目文件在迁移后已改变，请核对：${saved.rel}`, "MIGRATION_CHECK");
-    ws.writeText(saved.rel, saved.before, { internal: true });
+      throw new KaituError(`项目文件在迁移后已改变，请核对：${file}`, "MIGRATION_CHECK");
+    replaceText(file, saved.before, lstatSync(file).mode & 0o777);
   }
 }
 
@@ -438,7 +454,7 @@ function recoverRelocation() {
     setStateBinding(j.old, originalState, j.mode, j.id);
     replaceText(join(j.old, ".kaitu/config.json"), j.config);
     replaceText(join(originalState, "sync-location.json"), j.location);
-    restoreLinks(dir, new Workspace(j.old, { maintain: false }));
+    restoreLinks(dir, j.old, originalState);
     if (destOwns) {
       setStateBinding(j.target, join(j.target, ".kaitu"), "local", randomUUID());
     }
@@ -673,7 +689,7 @@ function validReturnNotice(target: string, current: string, saved: ReturnType<ty
     const marker = join(path, "WORKSPACE-MOVED.md");
     if (!lstatSync(marker).isFile()) return false;
     const text = readFileSync(marker, "utf8");
-    const next = text.split("\n")[2]?.match(/^当前位置：(.+)$/)?.[1];
+    const next = /^# 开图工作区已迁移\n\n当前位置：([\s\S]+)\n\n运行 kaitu ui 打开。\n$/.exec(text)?.[1];
     if (!next || !isAbsolute(next) || text !== movedNotice(next)) return false;
     // Older releases erased the home path on the second hop. Follow only
     // registered, vacated workspaces whose entire contents are our exact notice.
