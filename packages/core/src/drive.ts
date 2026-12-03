@@ -343,14 +343,54 @@ function reunitePrivate(from: string, to: string) {
   rmdirSync(from);
 }
 
+// Record each actual project-link rewrite before replacing its file. A reverse
+// path substitution would also change links that already pointed at the target.
+function rebaseWithJournal(ws: Workspace, old: string, target: string) {
+  class MovingWorkspace extends Workspace {
+    override writeText(
+      rel: string,
+      content: string | Uint8Array,
+      options: { internal?: boolean; mode?: number } = {},
+    ) {
+      const path = join(localStateRoot(), "relocation", "links");
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      const record = {
+        rel,
+        before: this.readText(rel),
+        after: createHash("sha256").update(content).digest("hex"),
+      };
+      replaceText(join(path, `${randomUUID()}.json`), JSON.stringify(record));
+      ws.writeText(rel, content, options);
+    }
+  }
+
+  rebaseProjectLinks(new MovingWorkspace(ws.root, { maintain: false }), old, target);
+}
+
+function restoreLinks(dir: string, ws: Workspace) {
+  const path = join(dir, "links");
+  if (!existsSync(path)) return;
+  for (const name of readdirSync(path)) {
+    if (!name.endsWith(".json")) continue;
+    const saved = JSON.parse(readFileSync(join(path, name), "utf8"));
+    const current = ws.readText(saved.rel);
+    if (current === saved.before) continue;
+    if (createHash("sha256").update(current).digest("hex") !== saved.after)
+      throw new KaituError(`项目文件在迁移后已改变，请核对：${saved.rel}`, "MIGRATION_CHECK");
+    ws.writeText(saved.rel, saved.before, { internal: true });
+  }
+}
+
 function recoverRelocation() {
   const dir = join(localStateRoot(), "relocation");
   if (!existsSync(dir)) return;
   const owner = readdirSync(dir).find((n) => /^owner-\d+$/.test(n));
   if (!owner) throw new KaituError("迁移记录缺少执行者，请核对本机状态目录", "MIGRATION_CHECK");
   try {
-    process.kill(Number(owner.slice(6)), 0);
-    return;
+    const pid = Number(owner.slice(6));
+    process.kill(pid, 0);
+    if (pid === process.pid) return;
+    throw new KaituError("资料迁移正在进行，请稍后再打开", "CONFLICT");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
   }
@@ -398,12 +438,15 @@ function recoverRelocation() {
     setStateBinding(j.old, originalState, j.mode, j.id);
     replaceText(join(j.old, ".kaitu/config.json"), j.config);
     replaceText(join(originalState, "sync-location.json"), j.location);
+    restoreLinks(dir, new Workspace(j.old, { maintain: false }));
     if (destOwns) {
-      rebaseProjectLinks(new Workspace(j.old, { maintain: false }), j.target, j.old);
       setStateBinding(j.target, join(j.target, ".kaitu"), "local", randomUUID());
     }
-    if (j.marker !== null && !existsSync(j.target)) {
-      mkdirSync(j.target);
+    if (
+      j.marker !== null &&
+      (!existsSync(j.target) || (directoryIdentity(j.target) && !readdirSync(j.target).length))
+    ) {
+      mkdirSync(j.target, { recursive: true });
       replaceText(join(j.target, "WORKSPACE-MOVED.md"), j.marker);
     }
     rememberWorkspace(j.old);
@@ -455,10 +498,16 @@ async function duringRelocation<T>(
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
+  let keep = false;
   try {
     return await perform();
+  } catch (error) {
+    // When the existing rollback itself failed, retain its intent for the next
+    // process. A post-move validation error still leaves the published root usable.
+    keep = error instanceof AggregateError || !existsSync(join(ws.root, ".kaitu/config.json"));
+    throw error;
   } finally {
-    removeIntent(dir);
+    if (!keep) removeIntent(dir);
   }
 }
 
@@ -572,7 +621,7 @@ export async function enableSync(
     }
     setStateBinding(target, state, mode, stateBinding(old).id);
     ws.root = target;
-    rebaseProjectLinks(ws, old, target);
+    rebaseWithJournal(ws, old, target);
     rememberWorkspace(target);
     relocationNote(old, target);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
@@ -586,7 +635,14 @@ export async function enableSync(
 function readSyncLocation(state: string): { local?: string; firstCloud?: string } {
   const path = join(state, "sync-location.json");
   if (!existsSync(path)) return {};
-  const saved = JSON.parse(readFileSync(path, "utf8"));
+  let saved: { local?: unknown; firstCloud?: unknown } | null;
+  try {
+    saved = JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    if (e instanceof SyntaxError) return {};
+    throw e;
+  }
+  if (!saved) return {};
   return {
     ...(typeof saved.local === "string" && isAbsolute(saved.local) ? { local: saved.local } : {}),
     ...(typeof saved.firstCloud === "string" && isAbsolute(saved.firstCloud)
@@ -677,7 +733,7 @@ export async function disableSync(
     const { state_dir: _state, ...local } = config;
     ws.writeJson(".kaitu/config.json", local, { internal: true });
     rmSync(join(target, ".kaitu/sync-location.json"), { force: true });
-    rebaseProjectLinks(ws, old, target);
+    rebaseWithJournal(ws, old, target);
     rememberWorkspace(target);
     relocationNote(old, target);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
@@ -752,7 +808,7 @@ export async function moveWorkspace(
       writeFileSync(join(state, "sync-location.json"), `${JSON.stringify(location)}\n`);
     }
     ws.root = destination;
-    rebaseProjectLinks(ws, old, destination);
+    rebaseWithJournal(ws, old, destination);
     rememberWorkspace(destination);
     relocationNote(old, destination);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());

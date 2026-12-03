@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -212,7 +212,7 @@ jobs:
           const code=fs.readFileSync(file,'utf8'), src=ts.createSourceFile(file,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
           const edits=[];
           const targets=new Set(['enableSync','disableSync','moveWorkspace','duringRelocation']);
-          const mut=/^(?:await (?:verify|checkpoint)\(|moveLocalState\(|move\(old,|const renamed = move\(|setStateBinding\(|mkdirSync\(join\(old|ws\.writeJson\("\.kaitu\/config|writeFileSync\(join\(state|rmSync\(join\(state|rmSync\(join\(target|rmSync\(localState|rmdirSync\(target\)|ws\.root = |rebaseProjectLinks\(|rememberWorkspace\(|relocationNote\(|renameSync\(staging, dir\))/;
+          const mut=/^(?:await (?:verify|checkpoint)\(|moveLocalState\(|move\(old,|const renamed = move\(|setStateBinding\(|mkdirSync\(join\(old|ws\.writeJson\("\.kaitu\/config|writeFileSync\(join\(state|rmSync\(join\(state|rmSync\(join\(target|rmSync\(localState|rmdirSync\(target\)|ws\.root = |rebase(?:ProjectLinks|WithJournal)\(|rememberWorkspace\(|relocationNote\(|renameSync\(staging, dir\))/;
           for(const fn of src.statements) {
            if(!ts.isFunctionDeclaration(fn)||!fn.name||!targets.has(fn.name.text))continue;
            let n=0;
@@ -239,7 +239,6 @@ jobs:
             cp "$RUNNER_TEMP/y1-code/$variant" packages/core/dist/drive.js
             for file in sync-files state-binding validate; do cp "$YBASE/$file.js" "packages/core/dist/$file.js"; done
             python3 "$YBASE/instrument.py"
-            node "$GITHUB_WORKSPACE/node_modules/typescript/bin/tsc" --version
             node "$YBASE/boundaries.cjs"
             cp packages/core/dist/drive.js "$YBASE/$variant.instrumented"
           done
@@ -519,7 +518,7 @@ jobs:
           js="import {Workspace,initWorkspace,moveWorkspace,rememberWorkspace} from './packages/core/dist/index.js';"
           # Scope currentWorkspace exports to drive.js without assuming index re-exports it.
           js="import {Workspace,initWorkspace,moveWorkspace} from './packages/core/dist/index.js'; import {rememberWorkspace} from './packages/core/dist/drive.js';"
-          small=p/('small-'+os.environ['Y_REV']); env0=dict(os.environ,HOME=str(p/'home'),KAITU_LOCAL_STATE_DIR=str(p/'smallstate'))
+          small=p/('small-'+os.environ['Y_REV']); env0=dict(PATH=os.environ['PATH'],HOME=str(p/'home'),LANG='C.UTF-8',TZ='UTC',GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL='/dev/null',KAITU_LOCAL_STATE_DIR=str(p/'smallstate'))
           sp.run(node+[js+"await initWorkspace(process.argv[1]);",str(small)],check=True,env=env0)
           def inventory(root):
            return {f.relative_to(root).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in root.rglob('*') if f.is_file() and f.relative_to(root).parts[0]!='.kaitu'}
@@ -535,6 +534,8 @@ jobs:
             if kind!='enable':
              sp.run(node+[mover,str(old),str(a),'folder'],env=e,stdout=sp.DEVNULL,check=True)
              source=a;dest=(old if kind=='disable' else b);provider=('local' if kind=='disable' else 'google-drive')
+            links=js+"const [root,dest]=process.argv.slice(1);const w=new Workspace(root);const {createProject,linkProject}=await import('./packages/core/dist/index.js');const p=await createProject(w,{title:'Synthetic Y1 links',kind:'personal'});for(const path of [root+'/learning',dest+'/learning'])await linkProject(w,p.slug,{role:'folder',path});"
+            sp.run(node+[links,str(source),str(dest)],env=e,stdout=sp.DEVNULL,check=True)
             man=inventory(source); flag=box/'flag'; steps=box/'steps'
             child=sp.Popen(node+[mover,str(source),str(dest),provider],env=dict(e,Y_FAULT=str(steps),Y_POINT=stop,Y_FLAG=str(flag)),stdout=sp.DEVNULL,stderr=sp.PIPE,text=True)
             try:
