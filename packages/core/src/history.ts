@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import fs from "node:fs";
+import type { Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import git, { type TreeEntry } from "isomorphic-git";
 import { quarantineBankContent } from "./bank-mail.js";
 import { KaituError } from "./errors.js";
+import { historyGitFs as fs, withHistoryLock } from "./history-lock.js";
 import { HISTORY_MARKER } from "./history-ownership.js";
 import { batchOverview, refreshOverview } from "./overview.js";
 import {
@@ -240,7 +241,7 @@ function shareRead<T>(pending: Map<string, Promise<T>>, path: string, read: () =
 
 function firstSnapshotFs(io: ReturnType<typeof historyFs>, sizes?: Map<string, number>) {
   const reads = new Map<string, Promise<string | Buffer>>();
-  const stats = new Map<string, Promise<fs.Stats>>();
+  const stats = new Map<string, Promise<Stats>>();
   const exclude = /[\\/]info[\\/]exclude$/;
   const readFile = ((path, options) => {
     const read = () => io.promises.readFile(path, options);
@@ -556,7 +557,7 @@ export class RenameHistory {
 
   constructor(readonly source: string) {}
 
-  private stamp(stat: fs.Stats) {
+  private stamp(stat: Stats) {
     return [stat.dev, stat.ino, stat.mode, stat.size, stat.ctimeMs, stat.mtimeMs].join(":");
   }
 
@@ -673,6 +674,15 @@ async function saveSnapshot(
   message: SnapshotMessage,
   now: Date,
   options: SnapshotOptions = {},
+): Promise<string | null> {
+  return withHistoryLock(historyDirectory(ws), () => saveSnapshotLocked(ws, message, now, options));
+}
+
+async function saveSnapshotLocked(
+  ws: Workspace,
+  message: SnapshotMessage,
+  now: Date,
+  options: SnapshotOptions,
 ): Promise<string | null> {
   await ensureHistory(ws);
   const dir = ws.root;
