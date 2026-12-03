@@ -2,6 +2,7 @@ import { createReadStream, readFileSync, statSync } from "node:fs";
 import { Unzip, UnzipInflate } from "fflate";
 import { SaxesParser } from "saxes";
 import { KaituError } from "../errors.js";
+import { healthWorkerEntry, parseHealthInWorker } from "../health-import.js";
 import type { SleepStageName } from "../sleep-stages.js";
 import { isoInZone, localDate, localTimeToInstant, parseTs, shiftDate } from "../time.js";
 import type { Workspace } from "../workspace.js";
@@ -640,7 +641,12 @@ export async function importAppleHealth(ws: Workspace, inputFile: string, opts: 
     ? (read: number, size: number) =>
         console.error(`正在读取 Apple 健康导出… ${Math.floor((100 * read) / (size || 1))}%`)
     : undefined;
-  const { candidates, ignored } = await parseAppleHealth(inputFile, ws.timeZone(), report);
+  // 大文件解析完成后释放线程堆，再在工作区主进程保存记录和版本。
+  const worker = statSync(inputFile).size > MAX_BYTES ? healthWorkerEntry() : undefined;
+  const zone = ws.timeZone();
+  const { candidates, ignored } = worker
+    ? await parseHealthInWorker(inputFile, zone, false, report, worker)
+    : await parseAppleHealth(inputFile, zone, report);
   return importBatch(ws, "apple-health", candidates, { ...opts, ignored });
 }
 

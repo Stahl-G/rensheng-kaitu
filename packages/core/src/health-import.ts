@@ -1,13 +1,32 @@
 import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { KaituError } from "./errors.js";
 import type { parseAppleHealth } from "./importers/apple-health.js";
 
 type ParsedHealth = Awaited<ReturnType<typeof parseAppleHealth>>;
-export function parseHealthInWorker(file: string, zone: string, shortcut: boolean): Promise<ParsedHealth> {
-  let entry = new URL("./health-import-worker.js", import.meta.url);
-  if (!existsSync(fileURLToPath(entry))) entry = new URL("../dist/health-import-worker.js", import.meta.url);
+export function healthWorkerEntry(): URL | undefined {
+  const sibling = new URL("./health-import-worker.js", import.meta.url);
+  if (existsSync(sibling)) return sibling;
+  const built = new URL("../dist/health-import-worker.js", import.meta.url);
+  return existsSync(built) ? built : undefined;
+}
+
+interface WorkerMessage {
+  read?: number;
+  size?: number;
+  result?: ParsedHealth;
+  error?: string;
+  limited?: boolean;
+}
+
+export function parseHealthInWorker(
+  file: string,
+  zone: string,
+  shortcut: boolean,
+  onProgress?: (read: number, size: number) => void,
+  entry = healthWorkerEntry(),
+): Promise<ParsedHealth> {
+  if (!entry) return Promise.reject(new KaituError("健康文件解析线程不可用", "INVALID_IMPORT"));
   return new Promise((resolve, reject) => {
     const worker = new Worker(entry, {
       workerData: { file, zone, shortcut },
@@ -26,12 +45,16 @@ export function parseHealthInWorker(file: string, zone: string, shortcut: boolea
       () => finish(new KaituError("健康文件连续 5 秒没有处理进展，请分批导入", "IMPORT_LIMIT")),
       5000,
     );
-    worker.on("message", (message: { read?: number; result?: ParsedHealth; error?: string }) => {
+    worker.on("message", (message: WorkerMessage) => {
       if (message.read !== undefined) {
         timer.refresh();
+        if (message.size !== undefined) onProgress?.(message.read, message.size);
         return;
       }
-      if (message.error) finish(new KaituError(message.error, "INVALID_IMPORT"));
+      if (message.error)
+        finish(
+          new KaituError(message.error, !shortcut && message.limited ? "IMPORT_LIMIT" : "INVALID_IMPORT"),
+        );
       else finish(undefined, message.result);
     });
     worker.once("error", () => finish(new KaituError("健康文件超出可处理范围", "INVALID_IMPORT")));
