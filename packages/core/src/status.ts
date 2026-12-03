@@ -43,10 +43,8 @@ export function dailyRecordTotals(
   return totals;
 }
 
-const STATUS_RECORD_TYPES = new Set(["task", "workout", "sleep", "meal", "metric"]);
-
 export function readStatus(ws: Workspace, now = new Date(), remote: boolean | AgentConnection = false) {
-  const data = readWorkbench(ws, now, remote, true, STATUS_RECORD_TYPES);
+  const data = readWorkbench(ws, now, remote, true);
   return summarizeStatus(data);
 }
 

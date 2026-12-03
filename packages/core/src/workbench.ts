@@ -14,7 +14,7 @@ import { normalizeLocale, pick, readPreferences } from "./locale.js";
 import { listMemories } from "./memory.js";
 import { listModules, listRecordTypes, recordFilePattern } from "./modules.js";
 import { listProjects, projectStatusFiles } from "./projects.js";
-import { readRecordRevisions, readRecords } from "./records.js";
+import { readRecords } from "./records.js";
 import { formatErrors, schemas } from "./schema.js";
 import { completeTask, listTasks, tasksForToday } from "./tasks.js";
 import { templateOutdated } from "./template-version.js";
@@ -134,7 +134,6 @@ export function readWorkbenchInputs(
   ws: Workspace,
   selected?: ReadonlySet<string>,
   connection?: AgentConnection,
-  projectedRecords?: ReadonlySet<string>,
 ) {
   const warnings: ReadWarning[] = [];
   if (historyNeedsRetry(ws))
@@ -177,23 +176,12 @@ export function readWorkbenchInputs(
         read(
           type,
           () => {
-            const onError = (error: KaituError) => warnings.push(readWarning(error));
-            if (projectedRecords && !projectedRecords.has(type)) {
-              // Status still reports corrupt files and preserves the module's read boundary.
-              // The other record types contribute diagnostics, not rows, to its result.
-              const previousWarnings = warnings.length;
-              const revisions = readRecordRevisions(ws, type, { onError });
-              if (
-                !revisions.some(
-                  (row) => !/(Z|[+-]\d{2}:\d{2})$/i.test(row.ts) || !Number.isFinite(Date.parse(row.ts)),
-                )
-              ) {
-                if (connection) publicRecords(ws, type, [], connection);
-                return [];
-              }
-              warnings.length = previousWarnings;
-            }
-            const rows = readRecords(ws, type, { onError }, recordTypes);
+            const rows = readRecords(
+              ws,
+              type,
+              { onError: (error) => warnings.push(readWarning(error)) },
+              recordTypes,
+            );
             return connection ? publicRecords(ws, type, rows, connection) : rows;
           },
           [],
@@ -214,7 +202,6 @@ export function readWorkbench(
   now = new Date(),
   remote: boolean | AgentConnection = false,
   summary = false,
-  projectedRecords?: ReadonlySet<string>,
 ) {
   const connection = remote === true ? "remote-mcp" : remote || undefined;
   const canRead = connection ? agentReadFilter(ws, connection) : undefined;
@@ -223,7 +210,6 @@ export function readWorkbench(
     ws,
     undefined,
     connection,
-    projectedRecords,
   );
   const modules = listModules(ws);
   const docs = (dir: string) => files(ws, dir, ".md").map((file) => ({ file, body: ws.readText(file) }));
