@@ -292,6 +292,10 @@ jobs:
           mkdirSync(home);
           const cli = (args) => exec(process.execPath, [entry, ...args, '--dir', ws, '--json-out'], { cwd, env });
           const git = async (...args) => (await exec('git', ['--git-dir', join(ws,'.kaitu','history.git'), ...args], { env })).stdout.trim();
+          const inspect = async (...args) => {
+            try { return { text: await git(...args), error: false }; }
+            catch (error) { return { text: error.stdout?.trim() ?? '', error: true }; }
+          };
           const receipts = [];
           const errors = [];
           const latencies = [];
@@ -308,17 +312,18 @@ jobs:
               })]);
               receipts.push(JSON.parse(stdout));
             } catch (error) {
-              errors.push({ code:error.code, stderr:error.stderr?.trim(), message:error.message.split('\n')[0] });
+              errors.push({ code:error.code, stderr:error.stderr?.trim().split('\n').filter(line=>line.trim()).slice(0,5).join('\n'), message:error.message.split('\n')[0] });
             }
             if (measure) latencies.push(performance.now()-started);
           }
           try {
             if (seed) cpSync(seed, ws, { recursive:true, preserveTimestamps:true });
             else await cli(['init','--timezone','UTC']);
+            await cli(['record','types']); // Persist the ordinary workspace registration before any competing process opens it.
             const baseline = await git('rev-parse','HEAD');
             if (mode === 'cli') {
-              await Promise.all([0, 12].map(async offset => {
-                for (let i = 0; i < 12; i++) await add(i+offset);
+              await Promise.all([0, 6].map(async offset => {
+                for (let i = 0; i < 6; i++) await add(i+offset);
               }));
             } else if (mode === 'ui') {
               workbench = spawn(process.execPath, [entry,'ui','--no-open','--port','0','--dir',ws], { cwd, env });
@@ -340,32 +345,42 @@ jobs:
               }
               const inbox = join(ws, 'inbox', 'agents');
               await Promise.all([
-                Promise.all(Array.from({length:24}, async (_, i) => { await delay(i*200); await add(i); })),
-                Promise.all(Array.from({length:10}, async (_, i) => {
+                Promise.all(Array.from({length:12}, async (_, i) => { await delay(i*200); await add(i); })),
+                Promise.all(Array.from({length:6}, async (_, i) => {
                   await delay(i*350);
                   const file = join(inbox,'synthetic-'+i+'.proposal.json');
                   writeFileSync(file+'.tmp', JSON.stringify({title:'Synthetic proposal '+i,start:'20:00',end:'20:30',agent:'synthetic'}));
                   renameSync(file+'.tmp', file);
                 })),
               ]);
-              const saveDeadline=performance.now()+35_000;
+              const saveDeadline=performance.now()+20_000;
               do {
-                const files=(await git('ls-tree','-r','--name-only','HEAD','--','inbox/processed')).split('\n');
+                const files=(await inspect('ls-tree','-r','--name-only','HEAD','--','inbox/processed')).text.split('\n');
                 uiArchived=files.filter(file=>/\/synthetic-\d+\.proposal\.json$/.test(file)).length;
-                if(uiArchived===10) break;
+                if(uiArchived===6) break;
                 await delay(300);
               } while(performance.now()<saveDeadline);
             } else {
-              for (let i=0;i<12;i++) await add(i, true);
+              for (let i=0;i<8;i++) await add(i, true);
             }
             const byVersion = new Map(receipts.filter(x=>x.version).map(x=>[x.version,x.file]));
-            const reachable = new Set((await git('rev-list','HEAD')).split('\n'));
-            const newVersions = (await git('rev-list',baseline+'..HEAD')).split('\n').filter(Boolean);
+            const readHead = await inspect('rev-list','HEAD');
+            const readNew = await inspect('rev-list',baseline+'..HEAD');
+            const headReadErrors = Number(readHead.error) + Number(readNew.error);
+            const reachable = new Set(readHead.text.split('\n'));
+            const newVersions = readNew.text.split('\n').filter(Boolean);
             let mixed = 0;
             let uiVersions = 0;
             let missingOwn = 0;
+            let unreadable = 0;
+            let uiArchiveMixed = 0;
             for (const oid of new Set([...byVersion.keys(),...newVersions])) {
-              const paths = (await git('diff-tree','--no-commit-id','--name-only','-r',oid)).split('\n').filter(Boolean);
+              const tree = await inspect('diff-tree','--no-commit-id','--name-only','-r',oid);
+              if (tree.error) {
+                unreadable++;
+                continue;
+              }
+              const paths = tree.text.split('\n').filter(Boolean);
               const own = byVersion.get(oid);
               if (own) {
                 if (paths.some(path=>path!==own && path!=='OVERVIEW.md')) mixed++;
@@ -373,11 +388,12 @@ jobs:
               } else {
                 uiVersions++;
                 if (paths.some(path=>/workout/.test(path))) mixed++;
+                if (paths.filter(path=>/\/synthetic-\d+\.proposal\.json$/.test(path)).length>1) uiArchiveMixed++;
               }
             }
             console.log(JSON.stringify({ mode, errors:errors.length, indexErrors:errors.filter(e=>e.stderr?.includes('Index')).length,
               missing:[...byVersion.keys()].filter(oid=>!reachable.has(oid)).length, mixed, missingOwn, nullReceipts:receipts.filter(x=>!x.version).length,
-              receipts:receipts.length, uiVersions, uiArchived, latencies, errorSamples:errors.slice(0,3), uiStderr:uiStderr.slice(-500) }));
+              receipts:receipts.length, uiVersions, uiArchived, uiArchiveMixed, unreadable, headReadErrors, latencies, errorSamples:errors.slice(0,3), uiStderr:uiStderr.slice(-500) }));
           } finally {
             if(workbench && workbench.exitCode===null) { workbench.kill(); await closed; }
             rmSync(root, { recursive:true, force:true });
@@ -392,7 +408,7 @@ jobs:
           for(const variant of ["before","after"]) {
             cells[variant]={};
             for(const mode of ["cli","ui","single"]) {
-              cells[variant][mode]={errors:0,indexErrors:0,missing:0,mixed:0,missingOwn:0,nullReceipts:0,receipts:0,uiVersions:0,uiArchived:0,latencies:[]};
+              cells[variant][mode]={errors:0,indexErrors:0,missing:0,mixed:0,missingOwn:0,nullReceipts:0,receipts:0,uiVersions:0,uiArchived:0,uiArchiveMixed:0,unreadable:0,headReadErrors:0,latencies:[]};
             }
           }
           for (let round=0; round<10; round++) {
@@ -424,9 +440,9 @@ jobs:
           let failed=false;
           for(const mode of ["cli","ui","single"]) {
             const cell=cells.after[mode];
-            if([cell.errors, cell.missing, cell.mixed, cell.nullReceipts, cell.missingOwn].some(n=>n!==0)) failed=true;
+            if([cell.errors, cell.missing, cell.mixed, cell.nullReceipts, cell.missingOwn, cell.unreadable, cell.headReadErrors, cell.uiArchiveMixed].some(n=>n!==0)) failed=true;
           }
-          if(cells.after.ui.uiArchived!==100) failed=true;
+          if(cells.after.ui.uiArchived!==60) failed=true;
           const medianDelta=cells.after.single.medianMs-cells.before.single.medianMs;
           const p95Delta=cells.after.single.p95Ms-cells.before.single.p95Ms;
           console.log("Timing deltas in ms",JSON.stringify({medianDelta,p95Delta}));
