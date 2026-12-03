@@ -203,6 +203,30 @@ it("文档写入只收录本批文件，关联记录校验失败时回退整批"
     ).rejects.toThrow(/books\/data/);
     expect(ws.exists("books/module.json")).toBe(false);
     expect(ws.readText("learning/test/notes.md")).toBe("合成笔记");
+    const rules = ws.readText("me/rules.md");
+    const prior = parseFrontmatter(rules);
+    const row = {
+      id: "01J9Z8Y7X6W5V4T3S2R1Q0P9N8",
+      ts: "2026-11-01T01:00:00+08:00",
+      by: "agent",
+      exercise: "合成",
+      modality: "cardio",
+      duration_min: 10,
+    };
+    ws.writeText("health/data/workouts/2026-11.jsonl", `${JSON.stringify(row)}\n`);
+    await expect(
+      writeFiles(
+        ws,
+        [
+          {
+            path: "me/rules.md",
+            content: stringifyFrontmatter({ ...prior.data, timezone: "America/New_York" }, prior.body),
+          },
+        ],
+        true,
+      ),
+    ).rejects.toThrow(/2026-10/);
+    expect(ws.readText("me/rules.md")).toBe(rules);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

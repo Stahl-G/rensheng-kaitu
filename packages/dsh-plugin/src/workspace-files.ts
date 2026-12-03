@@ -44,11 +44,22 @@ export async function writeFiles(
     if (previous.has(path)) throw new Error("一次写入不能包含重复路径");
     previous.set(path, ws.exists(path) ? readAgentFile(ws, path) : undefined);
   }
+  let previousTimeZone: string | undefined;
+  if (previous.has("me/rules.md")) {
+    try {
+      previousTimeZone = ws.timeZone();
+    } catch {
+      // A corrected rules file can restore a previously invalid time zone.
+      previousTimeZone = "";
+    }
+  }
   return withSnapshotWrites(ws, async () => {
     try {
       for (const { path, content } of files)
         ws.writeText(path, proposeAgentDocument(path, content, previous.get(path)));
-      const issues = files.flatMap(({ path }) => validateWorkspace(ws, path, true));
+      const issues = files.flatMap(({ path }) =>
+        validateWorkspace(ws, path, { includeDependents: true, previousTimeZone }),
+      );
       if (issues.length) throw new Error(JSON.stringify(issues));
     } catch (error) {
       for (const [path, content] of previous) {

@@ -59,14 +59,18 @@ function check(fn: ValidateFunction, data: unknown, file: string, issues: Issue[
 }
 
 /** 按 schema 校验整个工作区；给了 path 只报告该路径（文件或目录）下的问题。 */
-export function validateWorkspace(ws: Workspace, path?: string, includeDependents = false): Issue[] {
-  const schemaChanged = includeDependents && path?.endsWith(".schema.json");
+export function validateWorkspace(
+  ws: Workspace,
+  path?: string,
+  options: { includeDependents?: boolean; previousTimeZone?: string } = {},
+): Issue[] {
+  const schemaChanged = options.includeDependents && path?.endsWith(".schema.json");
   const reg = schemaChanged ? new SchemaRegistry() : schemas();
   const issues: Issue[] = [];
   const prefix = path ? relative(ws.root, join(ws.root, path)).replace(/\\/g, "/") : "";
   const files = scopedFiles(ws, prefix);
   const ownerDir = prefix.split("/")[0] ?? "";
-  const moduleChanged = includeDependents && prefix === `${ownerDir}/module.json`;
+  const moduleChanged = options.includeDependents && prefix === `${ownerDir}/module.json`;
   const affectedFiles = new Set<string>();
   const inScope = (f: string) =>
     !prefix || f === prefix || f.startsWith(`${prefix}/`) || affectedFiles.has(f);
@@ -96,16 +100,39 @@ export function validateWorkspace(ws: Workspace, path?: string, includeDependent
   };
 
   let tz: string | undefined;
-  try {
-    tz = ws.timeZone();
-  } catch (e) {
-    issues.push({ file: "me/rules.md", message: (e as Error).message });
+  if (
+    !prefix ||
+    schemaChanged ||
+    moduleChanged ||
+    files.some((f) => f === "me/rules.md" || f.endsWith(".jsonl") || /^handoffs\/[^/]+\.md$/.test(f))
+  ) {
+    try {
+      tz = ws.timeZone();
+    } catch (e) {
+      issues.push({ file: "me/rules.md", message: (e as Error).message });
+    }
+  }
+
+  const zoneChanged =
+    prefix === "me/rules.md" &&
+    options.previousTimeZone !== undefined &&
+    tz !== undefined &&
+    options.previousTimeZone !== tz;
+  if (zoneChanged) {
+    for (const dir of ["chats", "handoffs"]) {
+      for (const file of scopedFiles(ws, dir)) {
+        if ((dir === "chats" && file.endsWith(".jsonl")) || /^handoffs\/[^/]+\.md$/.test(file)) {
+          files.push(file);
+          affectedFiles.add(file);
+        }
+      }
+    }
   }
 
   // module.json
   const hasManifest = files.some((f) => /^[^/]+\/module\.json$/.test(f));
   // Duplicate type names depend on all module definitions. An individual record only needs its owner.
-  const needsModuleList = !prefix || hasManifest;
+  const needsModuleList = !prefix || hasManifest || zoneChanged;
   const modules = needsModuleList ? listModules(ws) : [];
   if (!needsModuleList && (schemaChanged || files.some((f) => f.endsWith(".jsonl")))) {
     const dir = ownerDir;
@@ -145,7 +172,6 @@ export function validateWorkspace(ws: Workspace, path?: string, includeDependent
 
   // 记录：逐行校验，并检查是否放在 ts 本地月份对应的文件
   const seenTypes = new Map<string, string>();
-  const base = reg.builtin("record-base.schema.json");
   const refs = modules.flatMap((module) =>
     Object.entries(module.def.records ?? {}).map(([type, def]) => ({ module, type, def })),
   );
@@ -164,6 +190,7 @@ export function validateWorkspace(ws: Workspace, path?: string, includeDependent
     const moduleInScope =
       !schemaChanged && (!prefix || prefix === module.dir || prefix === `${module.dir}/module.json`);
     const affectedRecords =
+      zoneChanged ||
       (moduleChanged && module.dir === ownerDir) ||
       (schemaChanged && `${module.dir}/${def.schema}` === prefix);
     if (!moduleInScope && !affectedRecords && !inScope(dir) && !prefix.startsWith(`${dir}/`)) continue;
@@ -173,6 +200,7 @@ export function validateWorkspace(ws: Workspace, path?: string, includeDependent
     } catch {
       continue;
     }
+    const base = reg.builtin("record-base.schema.json");
     const tomb = reg.builtin("tombstone.schema.json");
     let lines: ReturnType<typeof recordLines>;
     try {
