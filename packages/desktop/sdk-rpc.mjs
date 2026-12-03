@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const resolveModule = createRequire(join(process.env.KAITU_DSH_MODULES, "package.json")).resolve;
 const load = (name) => import(pathToFileURL(resolveModule(name)).href);
@@ -91,6 +92,20 @@ export function apply(ctx) {
     if (method === "initialize") {
       await ctx.loader.await();
       if (params.cwd !== process.env.KAITU_DIR) throw new Error("工作区不匹配");
+      if (params.profileRoute) {
+        const adapter = ctx
+          .get("configEditor")
+          ?.entries()
+          .find((entry) => entry.options.id === "llm-pi-ai");
+        const options = adapter?.options;
+        const route = options?.config?.providers?.[params.provider];
+        if (
+          options?.name !== "@deepseek-ai/dsh-llm-pi-ai" ||
+          adapter.disabled ||
+          !isDeepStrictEqual(route, params.profileRoute)
+        )
+          return { profileRouteChanged: true };
+      }
       const result = await sdk.initialize(params);
       initialized = true;
       return result;

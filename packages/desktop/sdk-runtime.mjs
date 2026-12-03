@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { KaituError } from "../core/dist/index.js";
@@ -152,6 +153,34 @@ export function sdkRuntimePatch({
   ];
 }
 
+// Node validates cached bytecode against the module source and its own runtime version.
+// Keep this disposable data outside both the workspace and DSH's upgrade backups.
+function sdkChildEnv(env, workspace) {
+  if (env.NODE_COMPILE_CACHE !== undefined || env.NODE_DISABLE_COMPILE_CACHE === "1") return env;
+  // Filling a fresh bytecode cache on Windows delays the first conversation.
+  // Leave disk caching opt-in there for both SDK and credential helper processes.
+  if (process.platform === "win32") return env;
+  const base =
+    process.platform === "darwin"
+      ? join(homedir(), "Library", "Caches")
+      : env.XDG_CACHE_HOME || join(homedir(), ".cache");
+  if (!isAbsolute(base)) return env;
+  const cache = join(base, "kaitu-node-compile-cache");
+  try {
+    assertDesktopIsolation(workspace, cache);
+    // Reject shared or linked directories.
+    for (const dir of [base, cache]) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const stat = lstatSync(dir);
+      if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o022)))
+        return env;
+    }
+    return { ...env, NODE_COMPILE_CACHE: cache };
+  } catch {
+    return env;
+  }
+}
+
 export function createSdkRuntime({
   executable,
   archive,
@@ -177,6 +206,11 @@ export function createSdkRuntime({
   };
   // A desktop launch must not inherit a developer shell's model credential.
   for (const key of Object.keys(env)) if (/(?:API_KEY|AUTH_TOKEN)$/.test(key)) delete env[key];
+  let childEnv;
+  const getChildEnv = () => {
+    childEnv ??= sdkChildEnv(env, workspace);
+    return childEnv;
+  };
   const readSettings = () =>
     existsSync(settingsFile)
       ? JSON.parse(readFileSync(settingsFile, "utf8"))
@@ -194,8 +228,7 @@ export function createSdkRuntime({
       });
     return directory;
   };
-  const loadSettings = async () => {
-    const stored = readSettings();
+  const loadSettings = async (stored = readSettings()) => {
     // ChatGPT SIWC is a built-in route; it does not need the pi-ai catalog
     // subprocess before a conversation can start.
     if (stored.provider !== "chatgpt-siwc") await loadDirectory();
@@ -204,7 +237,10 @@ export function createSdkRuntime({
   };
   const credential = (operation, input) =>
     new Promise((resolve, reject) => {
-      const child = spawn(executable, [helper, operation], { env, stdio: ["pipe", "pipe", "ignore"] });
+      const child = spawn(executable, [helper, operation], {
+        env: getChildEnv(),
+        stdio: ["pipe", "pipe", "ignore"],
+      });
       const timer = setTimeout(() => {
         child.kill("SIGTERM");
         reject(new KaituError("AI 凭据读取超时，请重试", "AI_CREDENTIALS"));
@@ -544,11 +580,35 @@ export function createSdkRuntime({
       connection = "local-ask",
       textOnly = false,
       signal = undefined,
+      useProfileRoute = true,
     ) {
       const siwcEpoch = siwcGeneration;
       if (!["scoped", "full"].includes(mode)) throw new Error("无效模式");
       // 能力进程只用来读写服务商和登录，不需要当前选中的模型。
-      const settings = capabilities ? {} : await loadSettings();
+      // configure() has already saved custom routes in the SDK profile. Ask the
+      // conversation process to verify its live route before resolving the model.
+      // Older settings and nonstandard profiles still use provider discovery.
+      const stored = capabilities ? {} : readSettings();
+      let settings;
+      let profileRoute;
+      if (
+        useProfileRoute &&
+        stored.choice === "builtin" &&
+        stored.provider?.startsWith("custom-") &&
+        stored.baseURL &&
+        stored.api &&
+        stored.auth !== "dsh"
+      ) {
+        try {
+          const custom = selection({ ...stored, provider: "kaitu-custom" });
+          settings = { choice: stored.choice, ...custom, provider: stored.provider };
+          profileRoute = providerPatch(custom)[0].config.providers["kaitu-custom"];
+          profileRoute.apiKeyEnv = credentialRef(settings.provider);
+        } catch {
+          // Old app settings may omit route details that the SDK profile can still resolve.
+        }
+      }
+      settings ??= capabilities ? {} : await loadSettings(stored);
       if (!capabilities) {
         const info =
           settings.provider === "chatgpt-siwc"
@@ -566,7 +626,7 @@ export function createSdkRuntime({
       writeFileSync(
         profile,
         JSON.stringify([
-          ...(capabilities ? [] : providerPatch(settings)),
+          ...(capabilities || profileRoute ? [] : providerPatch(settings)),
           ...sdkRuntimePatch({
             workspace,
             plugin,
@@ -593,7 +653,7 @@ export function createSdkRuntime({
         // 宿主只在本机程序目录启动；会话 cwd 由 initialize 明确传入，避免启动器读取资料里的 .env。
         cwd: home,
         env: {
-          ...env,
+          ...getChildEnv(),
           DSH_PERMISSION_MODE: mode === "full" && !textOnly ? "danger-full-access" : "workspace-write",
           KAITU_AGENT_MODE: capabilities ? undefined : textOnly ? "scoped" : mode,
           KAITU_AGENT_CONNECTION: capabilities ? undefined : connection,
@@ -671,7 +731,7 @@ export function createSdkRuntime({
       };
       if (!capabilities && settings.provider === "chatgpt-siwc") activeSiwcRuntimes.add(close);
       try {
-        await rpc.request(
+        const initialized = await rpc.request(
           "initialize",
           capabilities
             ? { capabilities: true }
@@ -679,10 +739,15 @@ export function createSdkRuntime({
                 cwd: workspace,
                 provider: settings.provider,
                 model: settings.model,
+                ...(profileRoute ? { profileRoute } : {}),
                 ...(settings.reasoningEffort ? { reasoningEffort: settings.reasoningEffort } : {}),
               },
           signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
         );
+        if (profileRoute && initialized?.profileRouteChanged) {
+          await close();
+          return api.runtime(mode, capabilities, connection, textOnly, signal, false);
+        }
       } catch {
         await close();
         throw new KaituError("内置 AI 未能初始化，请检查连接设置后重试", "AI_CONNECTION");
