@@ -157,7 +157,7 @@ jobs:
             cp "packages/core/dist/$module.js" "$RUNNER_TEMP/c3/compiled/before/"
           done
           git fetch --no-tags --depth=1 origin refs/heads/codex/1203b29-m5-mcp-reads
-          git checkout b8190b11499178ddec67e5ea073aa41463300aff -- packages/core/src/onboarding.ts packages/core/src/status.ts packages/core/src/workbench.ts packages/core/test/workbench.test.ts
+          git checkout ef7ac2bc80f95fdbf9c624cd079b1903c059036f -- packages/core/src/onboarding.ts packages/core/src/status.ts packages/core/src/workbench.ts packages/core/test/workbench.test.ts
           pnpm --filter @kaitu/core exec tsc -p tsconfig.json
           for module in onboarding status workbench; do
             cp "packages/core/dist/$module.js" "$RUNNER_TEMP/c3/compiled/after/"
