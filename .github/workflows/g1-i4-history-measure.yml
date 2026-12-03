@@ -1,4 +1,4 @@
-name: G1 directory lock paired with I4 draft
+name: G1 platform locks paired with I4 draft
 on:
   push:
     branches: [codex/1203b29-g1-history-lock-measure]
@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 754e21cf94305d85f13b90b84e194e49aa7619a9
+          ref: acb93348f90b732d8cf990482d77eceeee2236cc
           path: lock
           persist-credentials: false
       - name: Assemble the G1 and I4 outer boundaries in the after checkout
