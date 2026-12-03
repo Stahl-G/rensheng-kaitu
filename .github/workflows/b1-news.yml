@@ -21,7 +21,7 @@ jobs:
           node-version: 24
       - name: Build CLI
         working-directory: after
-        run: pnpm install --frozen-lockfile && pnpm --filter @kaitu/cli... build
+        run: pnpm install --frozen-lockfile && pnpm build
       - name: Rebuild synthetic workspace and measure news_read
         run: |
           mkdir bench isolated-home
