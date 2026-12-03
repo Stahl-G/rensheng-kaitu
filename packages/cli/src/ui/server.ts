@@ -13,6 +13,7 @@ import { startPhoneSnapshots } from "@kaitu/core";
 import {
   type CalendarExecutor,
   CalendarPush,
+  type DeferredSnapshot,
   FRAME_CSP,
   type ImportSource,
   KaituError,
@@ -290,7 +291,32 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
   const versionDelay = options.versionDelayMs ?? 2000;
   const snapshotDelay = options.snapshotDelayMs ?? 30000;
   holdOverview(ws);
-  deferSnapshots(ws, (message) => {
+  const inboxVersions: DeferredSnapshot[] = [];
+  let drainingInbox = false;
+  function saveInboxVersions() {
+    const flush = versionQueue.then(async () => {
+      while (inboxVersions.length) {
+        await inboxVersions[0]?.save();
+        inboxVersions.shift();
+      }
+    });
+    versionQueue = flush.catch(() => {});
+    return flush;
+  }
+  deferSnapshots(ws, (message, snapshot) => {
+    if (snapshot) {
+      inboxVersions.push(snapshot);
+      if (!drainingInbox) {
+        drainingInbox = true;
+        void saveInboxVersions()
+          .catch(reportError)
+          .finally(() => {
+            drainingInbox = false;
+            if (!closed) scheduleSave(messages.length ? versionDelay : snapshotDelay);
+          });
+      }
+      return;
+    }
     messages.push(message);
     scheduleSave(versionDelay);
   });
@@ -366,10 +392,19 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       saveTimer = undefined;
       saveAt = Number.POSITIVE_INFINITY;
       saveQueued = true;
-      void saveExternal(true).catch(reportError);
+      // A full save must not absorb an inbox write before its immutable version is queued.
+      void exclusive(async () => {
+        if (activeInbox !== undefined || drainingInbox) {
+          saveQueued = false;
+          scheduleSave(versionDelay);
+          return;
+        }
+        await saveExternal(true);
+      }).catch(reportError);
     }, delay);
   }
-  function saveExternal(changedOnly = false) {
+  async function saveExternal(changedOnly = false) {
+    if (inboxVersions.length) await saveInboxVersions();
     const result = versionQueue.then(() => {
       saveQueued = false;
       return saveExternalNow(changedOnly);
@@ -394,7 +429,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     try {
       // The SDK can append a record until prepareRelocation has stopped it. moveStorage
       // takes its own full source checkpoint after watching stops.
-      if (movingStorage) await versionQueue;
+      if (movingStorage) await saveInboxVersions();
       else await saveExternal();
     } catch (error) {
       options.ask?.relocate(ws.root);
@@ -436,7 +471,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         try {
           await phones.stop();
           if (restoring) {
-            await versionQueue;
+            await saveInboxVersions();
             // restore takes a safety snapshot. Named pending writes need their own commit.
             if (messages.length) await saveExternal();
             return await request(method, args);

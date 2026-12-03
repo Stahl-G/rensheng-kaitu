@@ -11,6 +11,7 @@ import {
   type CalendarPushResult,
   type CalendarPushSettings,
   type City,
+  type DeferredSnapshot,
   type FinanceAccess,
   type HandoverPack,
   type HomeState,
@@ -263,10 +264,10 @@ export class KaituOverviewService extends TypertRemoteService {
       return new Promise<T>((resolve, reject) => {
         const slot = this.slots.then(() =>
           performWrite(async () => {
-            const messages: string[] = [];
+            const messages: (string | DeferredSnapshot)[] = [];
             const resume = host.savesVersions
               ? () => {}
-              : deferSnapshots(this.workspace, (message) => messages.push(message));
+              : deferSnapshots(this.workspace, (message, snapshot) => messages.push(snapshot ?? message));
             try {
               resolve(await operation());
             } catch (error) {
@@ -279,7 +280,10 @@ export class KaituOverviewService extends TypertRemoteService {
             // 先把响应交给调用方，再开始版本的同步扫描；等待仍属于当前槽，关闭会一起排空。
             await new Promise<void>((resolve) => setImmediate(resolve));
             try {
-              for (const message of messages) await snapshotNow(this.workspace, message);
+              for (const message of messages) {
+                if (typeof message === "string") await snapshotNow(this.workspace, message);
+                else await message.save();
+              }
             } catch (error) {
               ctx.logger.warn(`资料已保存，后台版本记录未完成：${String(error)}`);
             } finally {

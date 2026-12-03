@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import fs, { rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import git from "isomorphic-git";
 import { expect, it } from "vitest";
 import * as packaged from "../dist/index.js";
 import {
+  type DeferredSnapshot,
   buildPhoneToday,
+  deferSnapshots,
   history,
+  historyDirectory,
   inboxNotes,
   listMemories,
   localDate,
@@ -609,5 +613,34 @@ it("原件归档后保留不同内容的冲突副本，不覆盖同一来源的�
     expect(digest).not.toContain("different copy");
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("后台收件版本保留提交时的共享文件内容，各自只归档本件", async () => {
+  const ws = await clonedWorkspace();
+  const queue: DeferredSnapshot[] = [];
+  const resume = deferSnapshots(ws, (_message, item) => {
+    if (item) queue.push(item);
+  });
+  const files = ["one.records.jsonl", "two.records.jsonl"];
+  try {
+    for (const file of files) {
+      ws.writeText(`inbox/agents/${file}`, JSON.stringify({ type: "workout", ...workout, agent: file }));
+    }
+    await processInbox(ws, { stableMs: 0 });
+  } finally {
+    resume();
+  }
+  expect(queue).toHaveLength(2);
+  ws.writeText("me/separate.md", "合成手工笔记");
+  for (const [i, item] of queue.entries()) {
+    const oid = await item.save();
+    expect(oid).toBeTruthy();
+    const repo = { fs, dir: ws.root, gitdir: historyDirectory(ws), oid: String(oid) };
+    const receipt = await git.readBlob({ ...repo, filepath: ".kaitu/inbox-records.json" });
+    const ledger = JSON.parse(Buffer.from(receipt.blob).toString());
+    expect(Object.keys(ledger).filter((name) => files.includes(name))).toEqual(files.slice(0, i + 1));
+    expect((await git.readCommit(repo)).commit.message).toContain(files[i]);
+    expect(await git.listFiles({ ...repo, ref: String(oid) })).not.toContain("me/separate.md");
   }
 });

@@ -669,8 +669,19 @@ async function withInboxLock(ws: Workspace, operation: () => Promise<void>) {
   }
 }
 
-function snapshotInboxFile(ws: Workspace, message: () => string, operation: () => Promise<void>) {
-  return withSnapshotWrites(ws, () => batchSnapshot(ws, message, operation));
+function snapshotInboxFile(
+  ws: Workspace,
+  file: string,
+  message: string | (() => string),
+  operation: () => Promise<void>,
+) {
+  return withSnapshotWrites(ws, () =>
+    batchSnapshot(
+      ws,
+      () => `${typeof message === "function" ? message() : message}：${basename(file)}`,
+      operation,
+    ),
+  );
 }
 
 async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string>, result: InboxResult) {
@@ -710,8 +721,9 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
           continue;
         }
         let count = 0;
-        await batchSnapshot(
+        await snapshotInboxFile(
           ws,
+          file,
           () =>
             errors.length
               ? "Apple 健康文件转为待整理笔记"
@@ -740,7 +752,7 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
       const text = ws.readText(file);
       const phone = phoneInboxName.test(basename(file));
       if (phone && file.endsWith(".actions.jsonl")) {
-        await batchSnapshot(ws, "你在 iPhone 上处理了待办", async () => {
+        await snapshotInboxFile(ws, file, "你在 iPhone 上处理了待办", async () => {
           await applyPhoneActions(ws, file, text);
           moveInboxFile(ws, file, `inbox/processed/${localDate(new Date(), ws.timeZone())}`);
           result.processed.push(file);
@@ -787,6 +799,7 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
       const agent = prepared && "agent" in prepared ? prepared.agent : metadata.agent;
       await snapshotInboxFile(
         ws,
+        file,
         () =>
           errors.length || !prepared
             ? `Agent（Drive 收件箱：${sourceAgent(agent)}）留了一条待整理笔记`

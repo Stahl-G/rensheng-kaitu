@@ -339,10 +339,88 @@ export async function pendingWorkspaceFiles(ws: Workspace): Promise<string[]> {
   return files;
 }
 
-const deferred = new WeakMap<Workspace, (message: string) => void>();
+export interface DeferredSnapshot {
+  writtenFiles: readonly string[];
+  save(): Promise<string | null>;
+}
+
+type ScheduleSnapshot = (message: string, snapshot?: DeferredSnapshot) => void;
+const deferred = new WeakMap<Workspace, ScheduleSnapshot>();
+
+// Shared monthly records and the receipt ledger may already have been written again
+// by the time the background queue reaches this version. Keep the bytes at handoff.
+function captureSnapshot(
+  ws: Workspace,
+  message: string,
+  now: Date,
+  writtenFiles: readonly string[],
+): DeferredSnapshot {
+  const dir = ws.root;
+  const files = new Map<string, { bytes: Buffer; mode: number } | undefined>();
+  for (const file of new Set(writtenFiles)) {
+    if (
+      !file ||
+      file.includes("\\") ||
+      file.split("/").some((part) => !part || [".", "..", ".git"].includes(part))
+    )
+      throw new KaituError("版本路径必须是工作区内的文件", "BAD_ARGS");
+    if (neverTrack(file) || !snapshotFile(ws, file)) continue;
+    const path = ws.resolve(file, { internal: true });
+    // Keep device-local state outside the workspace history, as in saveSnapshot.
+    if (path !== join(dir, file)) continue;
+    const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new KaituError("版本路径必须是文件", "BAD_ARGS");
+    files.set(
+      file,
+      stat ? { bytes: ws.readBytes(file), mode: stat.mode & 0o100 ? 0o100755 : 0o100644 } : undefined,
+    );
+  }
+  return {
+    writtenFiles: [...files.keys()],
+    async save() {
+      if (ws.root !== dir) throw new KaituError("资料位置已变化", "CONFLICT");
+      try {
+        await ensureHistory(ws);
+        const cache = {};
+        const repo = { fs, dir, gitdir: historyDirectory(ws), cache };
+        const head = await headOid(ws);
+        const tracked = new Set(await git.listFiles(repo));
+        const paths: string[] = [];
+        for (const [filepath, data] of files) {
+          if (!tracked.has(filepath) && (!data || (await git.isIgnored({ ...repo, filepath })))) continue;
+          if (data) {
+            const oid = await git.writeBlob({ ...repo, blob: data.bytes });
+            await git.updateIndex({ ...repo, filepath, oid, mode: data.mode, add: true });
+          } else {
+            await git.updateIndex({ ...repo, filepath, remove: true, force: true });
+          }
+          paths.push(filepath);
+        }
+        if (!paths.length) return null;
+        const tree = await writtenTree(ws, head, paths, cache);
+        if (head && tree === (await git.readCommit({ ...repo, oid: head })).commit.tree) return null;
+        const oid = await git.commit({
+          ...repo,
+          tree,
+          message,
+          author: {
+            ...AUTHOR,
+            timestamp: Math.floor(now.getTime() / 1000),
+            timezoneOffset: now.getTimezoneOffset(),
+          },
+        });
+        savedRoots.delete(ws);
+        return oid;
+      } catch (error) {
+        failedSnapshots.add(ws);
+        throw error;
+      }
+    },
+  };
+}
 
 /** 常驻进程里存版本交给后台；返回的函数恢复此前的调度。 */
-export function deferSnapshots(ws: Workspace, schedule: (message: string) => void): () => void {
+export function deferSnapshots(ws: Workspace, schedule: ScheduleSnapshot): () => void {
   const previous = deferred.get(ws);
   deferred.set(ws, schedule);
   return () => {
@@ -394,7 +472,10 @@ async function scheduleSnapshot(
   if (batchDepth.get(ws)) return null;
   const schedule = deferred.get(ws);
   if (!schedule) return snapshotNow(ws, message, now, options);
-  schedule(message);
+  schedule(
+    message,
+    options.writtenFiles ? captureSnapshot(ws, message, now, options.writtenFiles) : undefined,
+  );
   return null;
 }
 
