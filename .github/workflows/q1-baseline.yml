@@ -1,4 +1,4 @@
-name: Q1 scoped validation baseline
+name: Q1 paired validation measurements
 on:
   push:
     branches: [codex/1202b27-q1-measure]
@@ -11,6 +11,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -152,21 +153,99 @@ jobs:
           python "$RUNNER_TEMP/c3/bench/seed.py"
           python -c 'import json,sys;assert json.load(open(sys.argv[1]))["jsonl_sha256_path_nul_bytes_nul"]=="9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"' "$RUNNER_TEMP/c3/bench/seed-manifest.json"
           export KAITU_DIR="$RUNNER_TEMP/c3/bench/seed"
-          for scope in '' me/STATUS.md health; do
-            set +e
-            /usr/bin/time -f "Q1 scope='$scope' seconds=%e status=%x" node packages/cli/dist/main.js validate ${scope:+"$scope"} > "$RUNNER_TEMP/issues"
-            rc=$?
-            set -e
-            test "$rc" -le 1
-          done
-          cd packages/dsh-plugin
-          cat > q1-measure.ts <<'TS'
+          d="$RUNNER_TEMP/c3"
+          base=336b592d838b2cc7ac512a9c3bf7064341f59767
+          after=860cba9689a1b7d8c2a3bc6ae8e8b501ca6fd39a
+          for side in before after; do
+            ref="$base"
+            if [ "$side" = after ]; then ref="$after"; fi
+            git show "$ref:packages/core/src/validate.ts" > packages/core/src/validate.ts
+            git show "$ref:packages/dsh-plugin/src/workspace-files.ts" > packages/dsh-plugin/src/workspace-files.ts
+            pnpm --filter @kaitu/core exec tsc -p tsconfig.json
+            cp packages/core/dist/validate.js "$d/$side.js"
+            cat > packages/dsh-plugin/q1-driver.ts <<'TS'
           import { Workspace } from "@kaitu/core";
           import { writeFiles } from "./src/workspace-files";
           const ws = new Workspace(process.env.KAITU_DIR!);
           const start = performance.now();
-          const result = await writeFiles(ws,[{path:"learning/q1/notes.md",content:"# Q1 合成文档\n"}],true);
-          console.log("Q1 writeFiles ms", performance.now()-start, result);
+          const r = await writeFiles(ws,[{path:"learning/q1/notes.md", content:"# 合成笔记 "+process.argv[2]+"\n"}],false);
+          if (!r.version) throw new Error("missing version");
+          console.log(performance.now()-start);
           TS
-          pnpm exec esbuild q1-measure.ts --bundle --platform=node --format=esm --packages=external --outfile=q1-measure.mjs
-          node q1-measure.mjs
+            (cd packages/dsh-plugin && pnpm exec esbuild q1-driver.ts --platform=node --format=esm --bundle --packages=external --outfile="q1-$side.mjs")
+            cp -a "$KAITU_DIR" "$d/$side-ws"
+          done
+          cat > "$d/profile.mjs" <<'JS'
+          import fs from "node:fs";
+          import {syncBuiltinESMExports} from "node:module";
+          const v={walk:0,read:0,validate:0,snapshot:0};
+          globalThis.q1profile=v;
+          for(const [key,group] of Object.entries({readdirSync:"walk",lstatSync:"walk",statSync:"walk",readFileSync:"read"})){
+           const fn=fs[key];fs[key]=function(...args){if(!v.active)return fn.apply(this,args);let start=performance.now();try{return fn.apply(this,args)}finally{v[group]+=performance.now()-start}}
+          }
+          syncBuiltinESMExports();
+          process.on("exit",()=>console.error("PROFILE"+JSON.stringify(v)));
+          JS
+          cat > "$d/paired.py" <<'PY'
+          import os,sys,shutil,subprocess,json,statistics,time
+          from pathlib import Path
+          d=Path(os.environ['RUNNER_TEMP'])/'c3'
+          core=Path('packages/core/dist')
+          cli=Path('packages/cli/dist/main.js')
+          hist=core/'history.js'
+          s=hist.read_text()
+          tok='export async function snapshot('
+          assert tok in s
+          hist.write_text(s.replace(tok,'''export async function snapshot(...args) {
+           const p=globalThis.q1profile, start=performance.now();
+           try {return await q1Snapshot(...args)} finally {p.snapshot+=performance.now()-start}
+          }
+          async function q1Snapshot('''))
+          def select(side):
+           s=(d/(side+'.js')).read_text()
+           tok='export function validateWorkspace('
+           assert tok in s
+           (core/'validate.js').write_text(s.replace(tok,'''export function validateWorkspace(...args) {
+            const p=globalThis.q1profile, start=performance.now(), io=p.walk+p.read;
+            p.active=true;
+            try {return q1Validate(...args)} finally {p.active=false;p.validate+=performance.now()-start-(p.walk+p.read-io)}
+           }
+           function q1Validate('''))
+          def run(side,mode,n,parity=False):
+           ws=d/(side+'-ws')
+           cmd=['node','--import',str(d/'profile.mjs')]
+           if mode=='write':
+            cmd+=['packages/dsh-plugin/q1-'+side+'.mjs',str(n)]
+           else:
+            cmd+=[str(cli),'validate','--json']+([mode] if mode!='all' else [])
+           start=time.perf_counter()
+           p=subprocess.run(cmd,env=dict(os.environ,KAITU_DIR=str(ws)),capture_output=True,text=True)
+           total=(time.perf_counter()-start)*1000
+           if p.returncode not in ([1] if parity else [0]):
+            raise RuntimeError((cmd,p.returncode,p.stdout[:600],p.stderr[:600]))
+           if mode=='write':total=float(p.stdout.strip())
+           if parity:return json.loads(p.stdout)['issues']
+           v=json.loads(p.stderr.split('PROFILE')[-1])
+           return dict(total=total,walk=v['walk'],read=v['read'],validate=v['validate'],snapshot=v['snapshot'])
+          modes=['all','me/STATUS.md','health','write']
+          rows={}
+          for n in range(10):
+           for side in (['before','after'] if n%2==0 else ['after','before']):
+            select(side)
+            for mode in modes:rows.setdefault((mode,side),[]).append(run(side,mode,n))
+          for (mode,side),vals in rows.items():
+           print('Q1DATA',json.dumps(dict(mode=mode,side=side,ms={k:[round(statistics.median(v[k] for v in vals),2),round(max(v[k] for v in vals),2)] for k in vals[0]})),flush=True)
+          before={}
+          for side in ['before','after']:
+           select(side)
+           ws=d/(side+'-ws')
+           (ws/'me/STATUS.md').write_text('bad status\n')
+           (ws/'health/STATUS.md').write_text('bad status\n')
+           with (ws/'health/data/workouts/2026-12.jsonl').open('a') as f:f.write('{invalid\n')
+           for mode in modes[:3]:
+            got=run(side,mode,0,True)
+            if side=='before':before[mode]=got
+            else:assert before[mode]==got,(mode,before[mode],got)
+            print('Q1ISSUES',mode,side,json.dumps(got,ensure_ascii=False))
+          PY
+          python "$d/paired.py"
