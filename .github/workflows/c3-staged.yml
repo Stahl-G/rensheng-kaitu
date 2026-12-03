@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 814710eae5a38d87cf1af45129876e428ae6b179
+          ref: d84b08f4208bef138876ae00d8434d8d4dfeb72e
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -102,12 +102,23 @@ jobs:
           C3STAGE
           for side in after before; do
             if [ "$side" = before ]; then
-              git restore --source=85a89c409adab181f9146b99520fc472e55b9180 -- packages/cli/src/main.ts packages/cli/src/commands.ts packages/desktop/package-payload.mjs
+              git restore --source=336b592d838b2cc7ac512a9c3bf7064341f59767 -- packages/cli/src/main.ts packages/cli/src/commands.ts packages/desktop/package-payload.mjs
               pnpm --filter ./packages/cli exec tsc -p tsconfig.json
             fi
             node packages/desktop/test/c3-full.mjs "$side"
             cp -R packages/cli/dist "packages/cli/c3-$side"
           done
+      - name: Stage the exact pre-integration commit for end-to-end timing
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/c3"
+          git worktree add --detach "$d/pre-integration" 814710eae5a38d87cf1af45129876e428ae6b179
+          cp packages/desktop/test/c3-full.mjs "$d/pre-integration/packages/desktop/test/"
+          cd "$d/pre-integration"
+          pnpm install --frozen-lockfile
+          pnpm build
+          node packages/desktop/test/c3-full.mjs pre-integration
       - name: Check output and real host bridge loading
         run: |
           set -eu
@@ -174,6 +185,18 @@ jobs:
             text,n=re.subn(pattern,lambda m:"globalThis.c3mark('opening');"+m[0]+"globalThis.c3mark('opened');",text)
             if n:f.write_text(text);matches+=n
            assert matches==1,(kind,side,matches)
+          if mode=='v2-wall':
+           rows={}
+           for side in ['pre-integration','after']:
+            ws=d/('v2-wall'+side);shutil.copytree(seed,ws)
+            r=run('staged',side,args['list'],ws);assert r.returncode==0,r.stderr
+           for i in range(10):
+            for key,argv in args.items():
+             for side in (['pre-integration','after'] if i%2==0 else ['after','pre-integration']):
+              ws=d/('v2-wall'+side);t=time.perf_counter();r=run('staged',side,argv,ws);total=(time.perf_counter()-t)*1000
+              assert r.returncode==0,(side,key,r.stderr);rows.setdefault((side,key),[]).append(total)
+           for (side,key),values in rows.items():print('INTEGRATED_WALL',side,key,round(statistics.median(values),1),round(max(values),1),flush=True)
+           sys.exit(0)
           if mode=='stages':
            for kind in ['source','staged']:
             for side in ['before','after']:instrument(kind,side)
@@ -341,4 +364,5 @@ jobs:
           process.on('exit',()=>process.stderr.write('C3MARK'+JSON.stringify(marks)+'\n'));
           JS
           python "$d/c3.py" wall
+          python "$d/c3.py" v2-wall
           python "$d/c3.py" stages
