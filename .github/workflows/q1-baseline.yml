@@ -217,7 +217,7 @@ jobs:
            if mode=='write':
             cmd+=['packages/dsh-plugin/q1-'+side+'.mjs',str(n)]
            else:
-            cmd+=[str(cli),'validate','--json']+([mode] if mode!='all' else [])
+            cmd+=[str(cli),'validate']+(['--json-out'] if parity else [])+([mode] if mode!='all' else [])
            start=time.perf_counter()
            p=subprocess.run(cmd,env=dict(os.environ,KAITU_DIR=str(ws)),capture_output=True,text=True)
            total=(time.perf_counter()-start)*1000
