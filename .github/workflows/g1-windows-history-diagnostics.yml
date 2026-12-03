@@ -80,8 +80,9 @@ jobs:
               throw error;
             }
           };
+          require('node:module').syncBuiltinESMExports();
           TRACE
-          trace="$(node -e 'console.log(require("node:path").resolve(process.argv[1]))' "$work/trace.cjs")"
+          trace="$(node -e 'console.log(require("node:url").pathToFileURL(process.argv[1]).href)' "$work/trace.cjs")"
           set +e
           failures=0
           for revision in before after; do
@@ -90,7 +91,7 @@ jobs:
             mkdir -p "$work/$revision-home"
             (
               cd "$revision"
-              HOME="$work/$revision-home" USERPROFILE="$work/$revision-home" G1_TRACE_LOG="$abslog" NODE_OPTIONS="--require=\"$trace\"" pnpm exec vitest run --disableConsoleIntercept packages/cli/test/project-feedback.test.ts packages/core/test/chats.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts --maxWorkers=3
+              HOME="$work/$revision-home" USERPROFILE="$work/$revision-home" G1_TRACE_LOG="$abslog" NODE_OPTIONS="--import=$trace" pnpm exec vitest run --disableConsoleIntercept packages/cli/test/project-feedback.test.ts packages/core/test/chats.test.ts packages/dsh-plugin/test/first-use-goal-flow.test.ts --maxWorkers=3
             )
             status="$?"
             echo "G1 diagnostics $revision exit $status"
