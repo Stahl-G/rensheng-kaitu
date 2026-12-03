@@ -186,7 +186,7 @@ jobs:
              src=js.read_text()
              src=wrap(src,'shasum','const b=a[0];return b.length>5&&b[0]===98&&b[1]===108&&b[2]===111&&b[3]===98&&b[4]===32?globalThis.r3span("hash",b.byteLength,()=>raw_shasum(...a)):raw_shasum(...a);')
              src=wrap(src,'_writeTree','return globalThis.r3span("writeTree",0,()=>raw__writeTree(...a));')
-             src=wrap(src,'_statusMatrix','return globalThis.r3span("status",0,()=>raw__statusMatrix(...a));')
+             src=wrap(src,'statusMatrix','return globalThis.r3span("status",0,()=>raw_statusMatrix(...a));')
              tmp=js.with_suffix('.r3tmp');tmp.write_text(src);tmp.replace(js);patched+=1
             assert patched
            p.write_text(s)
