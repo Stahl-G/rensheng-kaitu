@@ -40,6 +40,12 @@ function browserGlobals() {
 
 test("command search keeps working sources executable and retries incomplete reads without losing the query", async () => {
   browserGlobals();
+  let nextFrame: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    nextFrame = callback;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
   const ws = await freshWorkspace();
   let overview = await readOverviewPage(ws);
   let readWarnings: ReadWarning[] = [
@@ -83,6 +89,11 @@ test("command search keeps working sources executable and retries incomplete rea
     });
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(app.root.findByType(LifeHome).props.data.root).toBe(ws.root);
+    expect(loadLifeMap).not.toHaveBeenCalled();
+    await act(async () => nextFrame?.(0));
+    expect(loadLifeMap).not.toHaveBeenCalled();
+    await act(async () => nextFrame?.(16));
+    expect(loadLifeMap).toHaveBeenCalledOnce();
     const open = () => app.root.findByProps({ "aria-label": "搜索或输入动作" }).props.onClick();
     const panel = () => app.root.findByType(CommandPalette);
     const query = (value: string) => panel().findByType("input").props.onChange({ target: { value } });
