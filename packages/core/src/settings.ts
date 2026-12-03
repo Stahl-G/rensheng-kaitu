@@ -25,14 +25,15 @@ export interface NetworkSearchSettings {
   providers: { id: string; name: string; configured: boolean; keyUrl: string }[];
 }
 
-export async function readSettings(ws: Workspace) {
+export async function readSettings(ws: Workspace, limit = 40, before?: string) {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Invalid version limit");
   return {
     automation: readAutomation(ws),
     organizer: organizerStatus(ws),
     backup: workspaceBackupStatus(ws),
     storage: driveStatus(ws),
     financeAccess: readFinanceAccess(ws),
-    versions: await history(ws),
+    versions: await history(ws, { limit, before }),
     version: kaituPackage.version,
     dshVersion: process.env.DSH_CLIENT_VERSION ?? null,
     timeZone: ws.timeZone(),

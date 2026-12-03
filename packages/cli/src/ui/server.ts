@@ -401,6 +401,62 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       throw error;
     }
   }
+  async function relocateWorkspace(method: string, args: unknown[]) {
+    try {
+      await pauseWatching();
+      await options.onWorkspaceChanging?.();
+      if (method !== "moveStorage") return await request(method, args);
+      const oldRoot = ws.root;
+      const pending = messages.splice(0);
+      try {
+        return await request(method, args, undefined, [...new Set(pending)].join("；"));
+      } catch (error) {
+        if (ws.root === oldRoot) messages.unshift(...pending);
+        throw error;
+      }
+    } finally {
+      await resumeWatching();
+      if (!closed) await options.onWorkspaceChanged?.();
+    }
+  }
+  function changeWorkspace(method: string, args: unknown[]) {
+    return exclusive(() =>
+      withoutSnapshotTimer(async () => {
+        workspaceGeneration++;
+        await calendarQueue;
+        const restoring = method === "restoreVersion";
+        const moving = method === "moveStorage";
+        if (restoring) await options.ask?.prepareRelocation();
+        else {
+          const target =
+            method === "workspaceBackup" ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
+          await finishAskWrites(typeof target === "string" ? target : undefined, moving);
+        }
+        const external = restoring ? externalHealthPaths(ws) : undefined;
+        try {
+          await phones.stop();
+          if (restoring) {
+            await versionQueue;
+            // restore takes a safety snapshot. Named pending writes need their own commit.
+            if (messages.length) await saveExternal();
+            return await request(method, args);
+          }
+          return await relocateWorkspace(method, args);
+        } finally {
+          if (!closed) {
+            options.ask?.relocate(ws.root);
+            phones.start();
+            if (external) {
+              if (JSON.stringify(external) !== JSON.stringify(externalHealthPaths(ws))) startWatching();
+              changedFile("工作区");
+              scheduleInbox();
+            }
+          }
+          if (!restoring) notify();
+        }
+      }),
+    );
+  }
   async function saveExternalNow(changedOnly = false) {
     const own = [...new Set(messages)];
     messages = [];
@@ -790,45 +846,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
             : method.startsWith("ask") || method === "projectGoalSuggest"
               ? await request(method, args)
               : relocate || method === "restoreVersion"
-                ? await exclusive(() =>
-                    withoutSnapshotTimer(async () => {
-                      workspaceGeneration++;
-                      await calendarQueue;
-                      const opening = method === "workspaceBackup" && args[0] === "activate";
-                      const target = opening ? (args[1] as { root?: unknown } | undefined)?.root : undefined;
-                      await finishAskWrites(
-                        typeof target === "string" ? target : undefined,
-                        method === "moveStorage",
-                      );
-                      await phones.stop();
-                      try {
-                        await pauseWatching();
-                        if (relocate) await options.onWorkspaceChanging?.();
-                        if (method === "moveStorage") {
-                          const oldRoot = ws.root;
-                          const pending = messages.splice(0);
-                          try {
-                            return await request(method, args, undefined, [...new Set(pending)].join("；"));
-                          } catch (error) {
-                            if (ws.root === oldRoot) messages.unshift(...pending);
-                            throw error;
-                          }
-                        }
-                        return await request(method, args);
-                      } finally {
-                        try {
-                          await resumeWatching();
-                          if (relocate && !closed) await options.onWorkspaceChanged?.();
-                        } finally {
-                          if (!closed) {
-                            options.ask?.relocate(ws.root);
-                            phones.start();
-                          }
-                          notify();
-                        }
-                      }
-                    }),
-                  )
+                ? await changeWorkspace(method, args)
                 : productMutations.has(method) && !backupRead
                   ? await exclusive(() => request(method, args))
                   : await request(method, args);
