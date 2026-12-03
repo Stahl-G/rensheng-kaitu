@@ -178,7 +178,7 @@ jobs:
              const h=document.querySelector('section[aria-label="Today"] header h1');
              if(!m.first && visible(h) && h.textContent==='Today')m.first=stamp();
              const receipt=document.querySelector('form:has(#today-ask) output[aria-live]');
-             if(m.submit && visible(receipt) && receipt.textContent.trim()==='Saved'){m.receipt=stamp();return}
+             if(m.submit && visible(receipt) && receipt.textContent.trim()==='Saved'){m.receipt=stamp();document.documentElement.dataset.captureMeasured='yes';return}
              requestAnimationFrame(frame);
            }
            requestAnimationFrame(frame);
@@ -204,7 +204,7 @@ jobs:
                page.locator('label[for="today-ask"]').click()
                page.locator('#today-ask').fill(text)
                page.locator('form:has(#today-ask)').get_by_role('button',name='Save',exact=True).click()
-               page.wait_for_function('window.startupMeasure?.receipt && window.startupMeasure?.first')
+               page.locator('html[data-capture-measured=yes]').wait_for(state='attached')
                m=page.evaluate('({...window.startupMeasure,nav:performance.timeOrigin})')
                files=[p for p in (ws/'inbox/notes').rglob('*.md') if text in p.read_text()]
                assert len(files)==1,(n,variant,files)
