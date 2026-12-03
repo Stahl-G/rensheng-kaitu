@@ -114,8 +114,10 @@ it("暂存写到一半的 CLI 被强制结束后，下一次正常保存能接�
       child.kill("SIGKILL");
       await closed;
     }
-    const { version } = await record(root, "2024-02");
-    expect((await history(ws)).map(({ oid }) => oid)).toContain(version);
+    const receipts = await Promise.all([record(root, "2024-02"), record(root, "2024-03")]);
+    const versions = (await history(ws)).map(({ oid }) => oid);
+    expect(new Set(receipts.map(({ version }) => version)).size).toBe(2);
+    for (const { version } of receipts) expect(versions).toContain(version);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
