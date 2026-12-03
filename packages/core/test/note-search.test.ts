@@ -1,4 +1,5 @@
 import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import { expect, it, vi } from "vitest";
 import { deferSnapshots, readLearning, restore, saveLearningCheckin, startLearning } from "../src/index.js";
 import { disposeNoteIndex, searchLibraryNotes } from "../src/note-search.js";
@@ -14,9 +15,11 @@ vi.mock("node:fs", async (original) => {
     ...fs,
     watch: (...args: Parameters<typeof fs.watch>) => {
       const watcher = fs.watch(...args);
-      watcher.on("change", (_event, file) =>
-        events.observed?.(file ? String(file).replaceAll("\\", "/") : null),
-      );
+      const dir = basename(String(args[0]));
+      watcher.on("change", (_event, file) => {
+        const name = file ? String(file).replaceAll("\\", "/") : null;
+        events.observed?.(name && ["learning", "decisions"].includes(dir) ? `${dir}/${name}` : name);
+      });
       return watcher;
     },
   };
