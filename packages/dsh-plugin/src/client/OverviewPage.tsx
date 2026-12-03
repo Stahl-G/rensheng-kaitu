@@ -425,7 +425,16 @@ function Overview({
   const [slot, setSlot] = useState<{ file: string; id: string } | null>(null);
   const [calendar, setCalendar] = useState<CalendarData | null>(null);
   // Navigation owns unsaved input; no files, query results or whole pages are retained.
-  const [libraryQueries, setLibraryQueries] = useState<Record<string, string>>({});
+  const libraryRoot = askRoot;
+  const [librarySearch, setLibrarySearch] = useState<{ root?: string; query: string }>({ query: "" });
+  useLayoutEffect(() => {
+    if (!libraryRoot) return;
+    setLibrarySearch((current) =>
+      current.root === libraryRoot
+        ? current
+        : { root: libraryRoot, query: current.root ? "" : current.query },
+    );
+  }, [libraryRoot]);
   const [learningTopics, setLearningTopics] = useState<Record<string, string>>({});
   const [learningDrafts, setLearningDrafts] = useState<Record<string, LearningDraft>>({});
   const learningSaves = useRef(new Map<string, ReturnType<LibraryProps["saveLearning"]>>());
@@ -1950,11 +1959,12 @@ function Overview({
             )}
             {!record ? (
               <LibraryPage
-                key={workspaceRoot}
-                query={libraryQueries[workspaceRoot ?? ""] ?? ""}
-                onQuery={(query) => {
-                  if (workspaceRoot) setLibraryQueries((current) => ({ ...current, [workspaceRoot]: query }));
-                }}
+                key={libraryRoot}
+                canSearch={!!libraryRoot}
+                query={!librarySearch.root || librarySearch.root === libraryRoot ? librarySearch.query : ""}
+                onQuery={(query) =>
+                  setLibrarySearch((current) => ({ root: libraryRoot ?? current.root, query }))
+                }
                 searchLibraryNotes={props.searchLibraryNotes}
                 data={library}
                 readError={libraryReadError}
