@@ -11,7 +11,7 @@ export function parseHealthInWorker(file: string, zone: string, shortcut: boolea
   return new Promise((resolve, reject) => {
     const worker = new Worker(entry, {
       workerData: { file, zone, shortcut },
-      resourceLimits: { maxOldGenerationSizeMb: 128 },
+      resourceLimits: { maxOldGenerationSizeMb: shortcut ? 128 : 256 },
     });
     let settled = false;
     const finish = (error?: Error, result?: ParsedHealth) => {
