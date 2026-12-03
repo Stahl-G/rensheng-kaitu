@@ -1,50 +1,39 @@
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeCliBundle, writeProtocolBridges } from "../package-payload.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
+const cli = createRequire(join(root, "packages/cli/package.json"));
+const { build } = createRequire(join(root, "packages/dsh-plugin/package.json"))("esbuild");
 
-// Use the installed host packages, preserving pnpm's per-package dependency resolution.
-// All directory links point to copies inside the staged host.
-function stageHost(archive, names) {
-  const copied = new Map();
-  function linkPackage(source, link) {
-    const original = realpathSync(source);
-    let copy = copied.get(original);
-    if (!copy) {
-      copy = join(archive, "store", String(copied.size));
-      copied.set(original, copy);
-      cpSync(original, copy, { recursive: true, filter: (path) => basename(path) !== "node_modules" });
-      const manifest = JSON.parse(readFileSync(join(copy, "package.json"), "utf8"));
-      for (const name of Object.keys({
-        ...manifest.dependencies,
-        ...manifest.peerDependencies,
-        ...manifest.optionalDependencies,
-      })) {
-        for (let dir = original; ; dir = dirname(dir)) {
-          const installed = join(dir, "node_modules", name);
-          if (existsSync(installed)) {
-            linkPackage(installed, join(copy, "node_modules", name));
-            break;
-          }
-          if (dir === dirname(dir)) break;
-        }
-      }
-    }
-    mkdirSync(dirname(link), { recursive: true });
-    if (!existsSync(link)) symlinkSync(copy, link, "junction");
+// Keep the real host entry points and their JS dependencies. The CLI regression
+// exercises these exports without copying pnpm's optional peers and development files.
+async function stageHost(archive, imports) {
+  const modules = join(archive, "dsh/node_modules");
+  const entries = {};
+  for (const specifier of imports) {
+    const name = specifier.split("/").slice(0, 2).join("/");
+    const pkg = realpathSync(join(root, "packages/cli/node_modules", name));
+    const input = cli.resolve(specifier);
+    const output = join(name, relative(pkg, input)).replace(/\.js$/, "");
+    entries[output] = input;
+    mkdirSync(join(modules, name), { recursive: true });
+    cpSync(join(pkg, "package.json"), join(modules, name, "package.json"));
   }
-  for (const name of names)
-    linkPackage(join(root, "packages/cli/node_modules", name), join(archive, "dsh/node_modules", name));
+  await build({
+    entryPoints: entries,
+    outdir: modules,
+    chunkNames: "shared/[hash]",
+    splitting: true,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+  });
+  mkdirSync(join(modules, "shared"), { recursive: true });
+  writeFileSync(join(modules, "shared/package.json"), '{"type":"module"}');
 }
 
 // Stage only the unsigned CLI and its runtime assets. Plain Node reads the unpacked
@@ -53,8 +42,7 @@ export async function stageCli(parent) {
   const payload = join(parent, "kaitu");
   const archive = join(parent, "app.asar");
   const imports = await writeCliBundle(payload);
-  const packages = new Set([...imports].map((name) => name.split("/").slice(0, 2).join("/")));
-  stageHost(archive, packages);
+  await stageHost(archive, imports);
   await writeProtocolBridges(payload, imports, archive, {
     extractFile: (dir, path) => readFileSync(join(dir, path)),
   });

@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { stageCli } from "./stage-cli.mjs";
 
@@ -13,13 +14,15 @@ const probe = join(root, "inputs.mjs");
 const seed = join(root, "seed");
 const ws = join(root, "fixture");
 let staged: string;
+const exec = promisify(execFile);
 
-function run(cli: string, args: string[], trace: string) {
-  const result = spawnSync(
+async function run(cli: string, args: string[], trace: string) {
+  const { stdout, stderr } = await exec(
     process.execPath,
     ["--disable-warning=ExperimentalWarning", "--import", pathToFileURL(probe).href, cli, ...args],
     {
       cwd: root,
+      encoding: "buffer",
       env: {
         ...process.env,
         HOME: home,
@@ -32,14 +35,12 @@ function run(cli: string, args: string[], trace: string) {
       },
     },
   );
-  expect(result.error).toBeUndefined();
-  expect(result.status, result.stderr?.toString()).toBe(0);
-  return { stdout: result.stdout, stderr: result.stderr, status: result.status };
+  // execFile rejects on every nonzero exit. Compare both output streams as raw bytes.
+  return { stdout, stderr };
 }
 
 beforeAll(async () => {
   mkdirSync(home);
-  staged = await stageCli(root);
   writeFileSync(
     probe,
     `
@@ -59,7 +60,10 @@ registerHooks({load(url,ctx,next){
 }});
 `,
   );
-  run(source, ["init", seed, "--timezone", "UTC"], join(root, "init.log"));
+  [staged] = await Promise.all([
+    stageCli(root),
+    run(source, ["init", seed, "--timezone", "UTC"], join(root, "init.log")),
+  ]);
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const commands = [
@@ -72,18 +76,18 @@ const commands = [
 ];
 
 for (const args of commands) {
-  it(`staged CLI matches source for ${args.slice(0, 2).join(" ")}`, () => {
-    function fromSeed(cli: string, trace: string) {
+  it(`staged CLI matches source for ${args.slice(0, 2).join(" ")}`, async () => {
+    async function fromSeed(cli: string, trace: string) {
       cpSync(seed, ws, { recursive: true });
       try {
-        return run(cli, args, trace);
+        return await run(cli, args, trace);
       } finally {
         rmSync(ws, { recursive: true, force: true });
       }
     }
-    const baseline = fromSeed(source, join(root, "source.log"));
+    const baseline = await fromSeed(source, join(root, "source.log"));
     const trace = join(root, `staged-${args[0]}.log`);
-    const actual = fromSeed(staged, trace);
+    const actual = await fromSeed(staged, trace);
     expect(actual).toEqual(baseline);
     if (args[0] === "--version") {
       const { version } = JSON.parse(readFileSync("packages/cli/package.json", "utf8"));
