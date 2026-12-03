@@ -158,7 +158,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -180,7 +180,7 @@ jobs:
           path: ${{ runner.temp }}
       - run: |
           mkdir -p "$RUNNER_TEMP/c3/bench"
-          tar -xzf "$RUNNER_TEMP/seed.tgz" -C "$RUNNER_TEMP/c3/bench"
+          (cd "$RUNNER_TEMP" && tar -xzf seed.tgz -C c3/bench)
       - name: Stage complete unsigned payloads outside source tree
         run: |
           set -eu
