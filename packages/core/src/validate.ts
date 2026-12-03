@@ -1,13 +1,12 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { ValidateFunction } from "ajv";
 import { normalizeHandoff, normalizeNow, normalizeStatus } from "./doc-input.js";
 import { hasFrontmatter, parseFrontmatter } from "./frontmatter.js";
 import { normalizedMemory } from "./memory.js";
-import { listModules, listRecordTypes, recordFilePattern } from "./modules.js";
-import { projectStatusFiles } from "./projects.js";
+import { listModules, moduleAtDirectory, recordFilePattern, resolveRecordPath } from "./modules.js";
 import { recordLines } from "./records.js";
-import { formatErrors, schemas } from "./schema.js";
+import { SchemaRegistry, formatErrors, schemas } from "./schema.js";
 import { isUserProfile } from "./sync-files.js";
 import { localMonth, parseTs } from "./time.js";
 import type { Workspace } from "./workspace.js";
@@ -18,18 +17,39 @@ export interface Issue {
   message: string;
 }
 
+function skip(ws: Workspace, rel: string, name: string): boolean {
+  return (
+    name === ".git" ||
+    name === "node_modules" ||
+    isUserProfile(rel) ||
+    ws.shouldSkipSyncFile(rel) ||
+    [".kaitu/cache", ".kaitu/history.git", "handoffs/archive"].includes(rel)
+  );
+}
+
 function walk(ws: Workspace, dir: string, out: string[]): void {
-  const root = ws.root;
-  for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
-    const name = entry.name;
-    if (entry.isSymbolicLink()) continue;
-    if (name === ".git" || name === "node_modules") continue;
-    const rel = dir ? `${dir}/${name}` : name;
-    if (isUserProfile(rel) || ws.shouldSkipSyncFile(rel)) continue;
-    if ([".kaitu/cache", ".kaitu/history.git", "handoffs/archive"].includes(rel)) continue;
+  for (const entry of readdirSync(join(ws.root, dir), { withFileTypes: true })) {
+    const rel = dir ? `${dir}/${entry.name}` : entry.name;
+    if (entry.isSymbolicLink() || skip(ws, rel, entry.name)) continue;
     if (entry.isDirectory()) walk(ws, rel, out);
     else out.push(rel);
   }
+}
+
+function scopedFiles(ws: Workspace, prefix: string): string[] {
+  const files: string[] = [];
+  if (prefix) {
+    let rel = "";
+    for (const part of prefix.split("/")) {
+      rel = rel ? `${rel}/${part}` : part;
+      if (part === ".." || skip(ws, rel, part)) return files;
+      const stat = lstatSync(join(ws.root, rel), { throwIfNoEntry: false });
+      if (!stat || stat.isSymbolicLink()) return files;
+      if (!stat.isDirectory()) return rel === prefix ? [rel] : files;
+    }
+  }
+  walk(ws, prefix, files);
+  return files;
 }
 
 function check(fn: ValidateFunction, data: unknown, file: string, issues: Issue[], line?: number): void {
@@ -39,13 +59,17 @@ function check(fn: ValidateFunction, data: unknown, file: string, issues: Issue[
 }
 
 /** 按 schema 校验整个工作区；给了 path 只报告该路径（文件或目录）下的问题。 */
-export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
-  const reg = schemas();
+export function validateWorkspace(ws: Workspace, path?: string, includeDependents = false): Issue[] {
+  const schemaChanged = includeDependents && path?.endsWith(".schema.json");
+  const reg = schemaChanged ? new SchemaRegistry() : schemas();
   const issues: Issue[] = [];
-  const files: string[] = [];
-  walk(ws, "", files);
   const prefix = path ? relative(ws.root, join(ws.root, path)).replace(/\\/g, "/") : "";
-  const inScope = (f: string) => !prefix || f === prefix || f.startsWith(`${prefix}/`);
+  const files = scopedFiles(ws, prefix);
+  const ownerDir = prefix.split("/")[0] ?? "";
+  const moduleChanged = includeDependents && prefix === `${ownerDir}/module.json`;
+  const affectedFiles = new Set<string>();
+  const inScope = (f: string) =>
+    !prefix || f === prefix || f.startsWith(`${prefix}/`) || affectedFiles.has(f);
 
   const json = (f: string): unknown => {
     try {
@@ -79,9 +103,28 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
   }
 
   // module.json
-  const modules = listModules(ws);
+  const hasManifest = files.some((f) => /^[^/]+\/module\.json$/.test(f));
+  // Duplicate type names depend on all module definitions. An individual record only needs its owner.
+  const needsModuleList = !prefix || hasManifest;
+  const modules = needsModuleList ? listModules(ws) : [];
+  if (!needsModuleList && (schemaChanged || files.some((f) => f.endsWith(".jsonl")))) {
+    const dir = ownerDir;
+    try {
+      const owner = !ws.conflictCopy(dir) && moduleAtDirectory(ws, dir);
+      if (owner) modules.push(owner);
+    } catch {
+      // A malformed owner is reported when its module.json is in scope.
+    }
+  }
   for (const m of modules) {
     const f = `${m.dir}/module.json`;
+    if (
+      schemaChanged &&
+      m.dir === ownerDir &&
+      Object.values(m.def.records ?? {}).some((def) => `${m.dir}/${def.schema}` === prefix)
+    )
+      affectedFiles.add(f);
+    if (!inScope(f)) continue;
     check(reg.builtin("module.schema.json"), m.def, f, issues);
     if (m.def.id !== m.dir) issues.push({ file: f, message: `id「${m.def.id}」应与目录名「${m.dir}」一致` });
     for (const [type, def] of Object.entries(m.def.records ?? {})) {
@@ -103,14 +146,27 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
   // 记录：逐行校验，并检查是否放在 ts 本地月份对应的文件
   const seenTypes = new Map<string, string>();
   const base = reg.builtin("record-base.schema.json");
-  for (const ref of listRecordTypes(ws)) {
+  const refs = modules.flatMap((module) =>
+    Object.entries(module.def.records ?? {}).map(([type, def]) => ({ module, type, def })),
+  );
+  for (const ref of refs) {
+    const { module, def } = ref;
     const other = seenTypes.get(ref.type);
+    if (other && moduleChanged && (other === ownerDir || module.dir === ownerDir))
+      affectedFiles.add(`${module.dir}/module.json`);
     if (other)
       issues.push({
         file: `${ref.module.dir}/module.json`,
         message: `记录类型 ${ref.type} 与 ${other} 模块重复`,
       });
     seenTypes.set(ref.type, ref.module.dir);
+    const { dir, match } = recordFilePattern(ref);
+    const moduleInScope =
+      !schemaChanged && (!prefix || prefix === module.dir || prefix === `${module.dir}/module.json`);
+    const affectedRecords =
+      (moduleChanged && module.dir === ownerDir) ||
+      (schemaChanged && `${module.dir}/${def.schema}` === prefix);
+    if (!moduleInScope && !affectedRecords && !inScope(dir) && !prefix.startsWith(`${dir}/`)) continue;
     let fn: ValidateFunction;
     try {
       fn = reg.forModule(ref.module.def.id, join(ws.root, ref.module.dir), ref.def.schema);
@@ -118,10 +174,18 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
       continue;
     }
     const tomb = reg.builtin("tombstone.schema.json");
-    const { match } = recordFilePattern(ref);
     let lines: ReturnType<typeof recordLines>;
     try {
-      lines = recordLines(ws, ref);
+      if (moduleInScope || affectedRecords || inScope(dir)) {
+        lines = recordLines(ws, ref);
+      } else {
+        const name = prefix.slice(dir.length + 1);
+        if (!match.test(name) || !files.includes(prefix)) continue;
+        resolveRecordPath(ws, ref, prefix);
+        lines = (ws.scanText(prefix) ?? "")
+          .split("\n")
+          .flatMap((raw, i) => (raw.trim() ? [{ file: prefix, line: i + 1, raw }] : []));
+      }
     } catch (error) {
       issues.push({ file: `${ref.module.dir}/module.json`, message: (error as Error).message });
       continue;
@@ -129,6 +193,7 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
     let previousFile: string | undefined;
     let fileMonth: string | undefined;
     for (const l of lines) {
+      if (affectedRecords) affectedFiles.add(l.file);
       if (!inScope(l.file)) continue;
       let rec: Record<string, unknown>;
       try {
@@ -166,10 +231,6 @@ export function validateWorkspace(ws: Workspace, path?: string): Issue[] {
         }
       }
     }
-  }
-
-  for (const { file } of projectStatusFiles(ws)) {
-    if (file.startsWith(".kaitu/") && !files.includes(file)) files.push(file);
   }
 
   const zone = tz ?? "UTC";
