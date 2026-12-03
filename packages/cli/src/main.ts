@@ -2,7 +2,10 @@
 import { enableCompileCache } from "node:module";
 import { parseArgs } from "node:util";
 
+import manifest from "../package.json" with { type: "json" };
+
 const options = {
+  version: { type: "boolean" },
   via: { type: "string" },
   create: { type: "boolean" },
   "backup-text": { type: "boolean" },
@@ -76,6 +79,10 @@ async function start(argv: string[]): Promise<number> {
         ? argv.map((arg) => (arg === "--json" ? "--json-out" : arg))
         : argv;
   const { values, positionals } = parseArgs({ args: inputArgs, options, allowPositionals: true });
+  if (values.version) {
+    console.log(manifest.version);
+    return 0;
+  }
   const [cmd, ...args] = positionals;
   if (!values.help && !values["json-out"]) {
     if (cmd === "init") console.error("正在准备开图工作区…");
