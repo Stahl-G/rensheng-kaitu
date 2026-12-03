@@ -17,6 +17,13 @@ jobs:
           node-version: 24
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Compile candidate against the same dependencies
+        run: |
+          cp -a packages/core/dist "$RUNNER_TEMP/before"
+          git fetch --depth=1 origin eda139a5c4430cd16bde169936e6fa6a9e2b13f5
+          git checkout FETCH_HEAD -- packages/core/src/importers/apple-health.ts packages/core/src/health-import.ts packages/core/src/health-import-worker.ts
+          pnpm --filter @kaitu/core build
+          cp -a packages/core/dist "$RUNNER_TEMP/after"
       - name: Rebuild and verify A1 synthetic workspace
         run: |
           set -eu
@@ -190,13 +197,127 @@ jobs:
                                   index += 1
                           out.write(b'</HealthData>')
                   print(f'xml={size+26} zip={archive.stat().st_size} samples={count}',flush=True)
+                  import collections, json, threading, time, urllib.request, xml.etree.ElementTree as ET
+                  expected = collections.Counter()
+                  with zipfile.ZipFile(archive) as z, z.open('apple_health_export/export.xml') as stream:
+                      tree = ET.iterparse(stream,events=('start','end'))
+                      _, xmlroot = next(tree)
+                      for event, elem in tree:
+                          if event == 'end' and elem.tag in ('Record','Workout'):
+                              kind = elem.attrib.get('type','Workout').replace('HKQuantityTypeIdentifier','')
+                              expected[kind] += 1
+                              xmlroot.clear()
+                  print('Independent XML tally',target,dict(expected),flush=True)
+                  wanted = {'weight':(expected['BodyMass'],70),'resting_hr':(expected['RestingHeartRate'],59),'hrv_sdnn':(expected['HeartRateVariabilitySDNN'],51),'activity':(expected['StepCount'],33),'sleep':(expected['HKCategoryTypeIdentifierSleepAnalysis'],420),'workout':(expected['Workout'],30)}
+                  def records(ws):
+                      result = collections.defaultdict(list)
+                      for filename in (ws/'health/data').rglob('*.jsonl'):
+                          with filename.open() as stream:
+                              for line in stream:
+                                  row = json.loads(line)
+                                  if row.get('by') != 'import:apple-health': continue
+                                  kind = row.get('kind') or ('activity' if 'steps' in row else 'workout' if 'exercise' in row else 'sleep')
+                                  result[kind].append(row.get('value',row.get('steps',row.get('duration_min'))))
+                      return {kind:(len(vals),min(vals),max(vals)) for kind,vals in result.items()}
                   for trial in range(3):
-                      ws = root / f'work-{target}-{trial}'
-                      shutil.copytree(pathlib.Path(os.environ['RUNNER_TEMP'])/'c3/bench/seed',ws)
-                      for mode,args in [('preview',['import','apple-health',str(archive),'--dry-run']),('confirm',['import','apple-health',str(archive)]),('inbox',['inbox','process'])]:
-                          if mode == 'inbox':
-                              dest = ws/'inbox/health/export.zip'
-                              dest.parent.mkdir(parents=True,exist_ok=True)
-                              shutil.copyfile(archive,dest)
-                          result = subprocess.run(['/usr/bin/time','-f',f'H4 {target} {trial} {mode} elapsed=%e peakKiB=%M exit=%x','node',cli,*args,'--dir',str(ws),'--json-out'],env=env,capture_output=True,text=True)
-                          print(result.stdout[:1000],result.stderr[-1500:],flush=True)
+                      for version in (('before','after') if trial%2==0 else ('after','before')):
+                          dist = pathlib.Path('packages/core/dist')
+                          shutil.copytree(pathlib.Path(os.environ['RUNNER_TEMP'])/version,dist,dirs_exist_ok=True)
+                          for entry in ('cli','inbox'):
+                              ws = root/f'w-{target}-{trial}-{version}-{entry}'
+                              shutil.copytree(pathlib.Path(os.environ['RUNNER_TEMP'])/'c3/bench/seed',ws)
+                              import re, signal
+                              ui = subprocess.Popen(['node',cli,'ui','--no-open','--port','0','--dir',str(ws)],env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+                              url = re.search(r'https?://[^\s]+',ui.stdout.readline()).group().rstrip('/')
+                              def api(method,body):
+                                  request = urllib.request.Request(url+'/api/product/'+method,data=json.dumps(body).encode(),headers={'X-Kaitu':'1','Origin':url,'Content-Type':'application/json'})
+                                  with urllib.request.urlopen(request) as response: return json.load(response)
+                              while api('home',[]).get('loading',False): time.sleep(.1)
+                              stop = threading.Event()
+                              uiTimes = []
+                              def probe():
+                                  if stop.wait(0.15): return
+                                  while not stop.is_set():
+                                      for method,body in [('home',[]),('capture',[f'H4 synthetic {time.monotonic_ns()}'])]:
+                                          started=time.monotonic()
+                                          try:
+                                              api(method,body)
+                                              uiTimes.append((method,round(time.monotonic()-started,3)))
+                                          except Exception as error: print('probe error',str(error),flush=True)
+                                      stop.wait(2)
+                              probeThread = threading.Thread(target=probe)
+                              def run(mode,args):
+                                  t = time.monotonic()
+                                  import pty, errno
+                                  master,slave=pty.openpty()
+                                  process = subprocess.Popen(['/usr/bin/time','-f','PEAK_KIB %M','node',cli,*args,'--dir',str(ws),'--json-out'],env=env,stderr=slave,stdout=subprocess.PIPE,text=True)
+                                  os.close(slave)
+                                  marks = []
+                                  def listen():
+                                      with os.fdopen(master) as lines:
+                                          try:
+                                              for line in lines: marks.append((round(time.monotonic()-t,3),line.strip()))
+                                          except OSError as e:
+                                              if e.errno != errno.EIO: raise
+                                  listener = threading.Thread(target=listen)
+                                  listener.start()
+                                  output = process.stdout.read()
+                                  code = process.wait()
+                                  listener.join()
+                                  print('H4',target,trial,version,entry,mode,'elapsed',round(time.monotonic()-t,3),'code',code,'output',output[:800],'stderr',marks,flush=True)
+                                  return code
+                              if entry == 'cli':
+                                  args = ['import','apple-health',str(archive)]
+                                  run('preview',args+['--dry-run'])
+                                  probeThread.start()
+                                  run('confirm',args)
+                              else:
+                                  dest = ws/'inbox/health/export.zip'
+                                  dest.parent.mkdir(exist_ok=True,parents=True)
+                                  progress = []
+                                  def events():
+                                      try:
+                                          with urllib.request.urlopen(url+'/api/events') as feed:
+                                              inbox = False
+                                              for raw in feed:
+                                                  line=raw.decode().strip()
+                                                  if line.startswith('event:'): inbox=line=='event: inbox'
+                                                  if inbox and line.startswith('data:'): progress.append((round(time.monotonic()-began,3),line))
+                                      except OSError: pass
+                                  began=time.monotonic()
+                                  threading.Thread(target=events,daemon=True).start()
+                                  tmpfile=ws/'h4-import.tmp'
+                                  shutil.copyfile(archive,tmpfile)
+                                  began=time.monotonic()
+                                  tmpfile.rename(dest)
+                                  probeThread.start()
+                                  peak=0
+                                  while dest.exists() or not (list((ws/'inbox/processed').rglob('*.zip')) or list((ws/'inbox/notes').rglob('*.zip'))):
+                                      if ui.poll() is not None: raise RuntimeError('UI exited')
+                                      for line in pathlib.Path(f'/proc/{ui.pid}/status').read_text().splitlines():
+                                          if line.startswith('VmHWM:'): peak=max(peak,int(line.split()[1]))
+                                      time.sleep(.05)
+                                  print('H4 inbox watch',target,trial,version,'elapsed',round(time.monotonic()-began,3),'peakKiB',peak,'events',progress,flush=True)
+                              stop.set()
+                              probeThread.join()
+                              print('H4 responsiveness',target,trial,version,entry,uiTimes,flush=True)
+                              for method in ['home','health']:
+                                  page=api(method,[])
+                                  print('H4 view',method,str(page)[:140],flush=True)
+                              ui.send_signal(signal.SIGTERM)
+                              ui.wait()
+
+                              actual = records(ws)
+                              print('H4 COUNT',target,trial,version,entry,actual,'match',actual=={k:(n,v,v) for k,(n,v) in wanted.items()},flush=True)
+                              if version=='after' and actual and trial==0:
+                                  if entry=='inbox': shutil.copyfile(archive,dest)
+                                  run('replay',args if entry=='cli' else ['inbox','process'])
+                                  print('H4 REPLAY',entry,actual==records(ws),flush=True)
+                                  if entry=='inbox':
+                                      copies=list((ws/'inbox/processed').rglob('*.zip'))
+                                      import hashlib
+                                      def digest(f):
+                                          with f.open('rb') as reader: return hashlib.file_digest(reader,'sha256').hexdigest()
+                                      tracked=subprocess.check_output(['git','--git-dir',str(ws/'.kaitu/history.git'),'ls-tree','-r','--name-only','HEAD'],text=True).splitlines()
+                                      print('H4 ARCHIVE',len(copies),all(digest(f)==digest(archive) for f in copies),[p for p in tracked if p.endswith('.zip')],flush=True)
+                              shutil.rmtree(ws)
