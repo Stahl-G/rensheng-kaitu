@@ -7,6 +7,8 @@ import { HOST_API } from "./payload-loader.mjs";
 import { adaptSiwcSource } from "./siwc-compat.mjs";
 const directory = dirname(fileURLToPath(import.meta.url));
 const root = resolve(directory, "../..");
+const requirePlugin = createRequire(join(root, "packages/dsh-plugin/package.json"));
+const { build } = requirePlugin("esbuild");
 const nodeBanner = [
   'import { createRequire as kaituRequire } from "node:module";',
   'import { dirname as kaituDirname } from "node:path";',
@@ -17,8 +19,6 @@ const nodeBanner = [
 ].join("\n");
 
 export async function writePayload({ payload, archive, asar, payloadVersion, dshVersion, target }) {
-  const requirePlugin = createRequire(join(root, "packages/dsh-plugin/package.json"));
-  const { build } = requirePlugin("esbuild");
   mkdirSync(join(payload, "dist"), { recursive: true });
   cpSync(join(root, "packages/core/dist/validators"), join(payload, "dist/validators"), { recursive: true });
   writeFileSync(
@@ -83,16 +83,7 @@ export async function writePayload({ payload, archive, asar, payloadVersion, dsh
     banner: { js: nodeBanner },
     external: ["better-sqlite3"],
   });
-  await build({
-    entryPoints: [join(root, "packages/cli/dist/main.js")],
-    outfile: join(payload, "dist/cli.mjs"),
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "node22",
-    banner: { js: nodeBanner },
-    external: ["@deepseek-ai/*", "better-sqlite3"],
-  });
+  const cliImports = await writeCliBundle(payload);
   // Bundle the reviewed SIWC host implementation; DSH services remain shared with the host.
   await build({
     entryPoints: [requirePlugin.resolve("dsh-plugin-chatgpt-siwc")],
@@ -201,12 +192,44 @@ export async function writePayload({ payload, archive, asar, payloadVersion, dsh
     cpSync(join(root, folder), join(payload, folder), { recursive: true });
   cpSync(join(root, "packages/core/data"), join(payload, "data"), { recursive: true });
   // 插件里用到的每个 DSH 入口都转接到宿主自带的同一份模块；从构建结果里找，内核新增子路径时不会漏。
-  const bridges = new Map();
-  for (const file of ["dist/index.js", "dist/sdk-plugin.mjs", "dist/cli.mjs", "dist/chatgpt-siwc.mjs"])
-    for (const [, name, subpath] of readFileSync(join(payload, file), "utf8").matchAll(
-      /from ?"(@deepseek-ai\/[\w-]+)(\/[\w-]+)?"/g,
+  for (const file of ["dist/index.js", "dist/sdk-plugin.mjs", "dist/chatgpt-siwc.mjs"])
+    for (const [, specifier] of readFileSync(join(payload, file), "utf8").matchAll(
+      /from ?"(@deepseek-ai\/[\w-]+(?:\/[\w./-]+)?)"/g,
     ))
-      bridges.set(name, new Set([...(bridges.get(name) ?? []), subpath ? `.${subpath}` : "."]));
+      cliImports.add(specifier);
+  await writeProtocolBridges(payload, cliImports, archive, asar);
+}
+
+export async function writeCliBundle(payload) {
+  const { metafile } = await build({
+    entryPoints: { cli: join(root, "packages/cli/dist/main.js") },
+    outdir: join(payload, "dist"),
+    outExtension: { ".js": ".mjs" },
+    chunkNames: "cli-[hash]",
+    splitting: true,
+    metafile: true,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    banner: { js: nodeBanner },
+    external: ["@deepseek-ai/*", "better-sqlite3"],
+  });
+  const specifiers = new Set();
+  for (const output of Object.values(metafile.outputs))
+    for (const item of output.imports)
+      if (item.external && item.path.startsWith("@deepseek-ai/")) specifiers.add(item.path);
+  return specifiers;
+}
+
+export async function writeProtocolBridges(payload, specifiers, archive, asar) {
+  const bridges = new Map();
+  for (const specifier of specifiers) {
+    const [scope, pkg, ...segments] = specifier.split("/");
+    const name = `${scope}/${pkg}`;
+    if (!bridges.has(name)) bridges.set(name, new Set());
+    bridges.get(name).add(segments.length ? `./${segments.join("/")}` : ".");
+  }
   for (const [name, subpaths] of bridges)
     await writeProtocolBridge(payload, build, name, [...subpaths], archive, asar);
 }

@@ -4,8 +4,9 @@ import { sleepStageMinutes, sleepStageTimeline, validSleepStages } from "./sleep
 import { localDate, shiftDate } from "./time.js";
 
 const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+export const aiEstimated = (row: StoredRecord) => /nut.?ai|ai.?estim|ai.?估算/i.test(String(row.source));
 export const estimated = (row: StoredRecord) =>
-  Number(row.uncertainty) > 0 || /估算|estimate|caloriemate|nut.?ai/i.test(String(row.source));
+  Number(row.uncertainty) > 0 || aiEstimated(row) || /估算|estimate|caloriemate/i.test(String(row.source));
 
 /** Pure projection of already folded records. The caller owns reading, invalidation and publication. */
 export function buildHealthDashboard(
