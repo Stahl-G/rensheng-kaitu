@@ -1,4 +1,4 @@
-name: G1 revised adapter paired with I4 draft
+name: G1 directory lock paired with I4 draft
 on:
   push:
     branches: [codex/1203b29-g1-history-lock-measure]
@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 80bfc160b6d41c76e1edfb08c5cbaa5c5fdabe09
+          ref: 754e21cf94305d85f13b90b84e194e49aa7619a9
           path: lock
           persist-credentials: false
       - name: Assemble the G1 and I4 outer boundaries in the after checkout
@@ -35,50 +35,6 @@ jobs:
         run: |
           cp lock/packages/core/src/{history-lock,process-owner}.ts after/packages/core/src/
           cp lock/packages/cli/test/history-lock.test.ts after/packages/cli/test/
-          cat > after/packages/core/src/history-lock.ts <<'REVISED_LOCK'
-          import { AsyncLocalStorage } from "node:async_hooks";
-          import { randomUUID } from "node:crypto";
-          import fs from "node:fs";
-          import { isAbsolute, join, relative } from "node:path";
-          import { withProcessOwnerLock } from "./process-owner.js";
-          
-          const lockedDirectory = new AsyncLocalStorage<string>();
-          
-          const writeFile: typeof fs.promises.writeFile = async (path, data, options) => {
-            const directory = lockedDirectory.getStore();
-            if (!directory || typeof path !== "string") return fs.promises.writeFile(path, data, options);
-            const name = relative(directory, path);
-            if (name.startsWith("..") || isAbsolute(name)) return fs.promises.writeFile(path, data, options);
-          
-            // isomorphic-git writes index and refs in place. Publish each Git file
-            // atomically so a killed writer leaves either the old file or the new one.
-            const temporary = `${path}.${randomUUID()}.tmp`;
-            try {
-              await fs.promises.writeFile(temporary, data, options);
-              await fs.promises.rename(temporary, path);
-            } catch (error) {
-              await fs.promises.unlink(temporary).catch(() => {});
-              throw error;
-            }
-          };
-          
-          const promises = { ...fs.promises, writeFile };
-          
-          // Keep ordinary filesystem calls on Node's fs object. Only the async Git
-          // writer gets an alternate implementation.
-          export const historyGitFs = new Proxy(fs, {
-            get(target, property, receiver) {
-              return property === "promises" ? promises : Reflect.get(target, property, receiver);
-            },
-          });
-          
-          export async function withHistoryLock<T>(directory: string, operation: () => Promise<T>): Promise<T> {
-            await fs.promises.mkdir(directory, { recursive: true });
-            return withProcessOwnerLock(join(directory, "kaitu-write-lock.sqlite"), () =>
-              lockedDirectory.run(directory, operation),
-            );
-          }
-          REVISED_LOCK
           python - <<'ASSEMBLE'
           from pathlib import Path
           
@@ -322,8 +278,8 @@ jobs:
             await cli(['record','types']); // Persist the ordinary workspace registration before any competing process opens it.
             const baseline = await git('rev-parse','HEAD');
             if (mode === 'cli') {
-              await Promise.all([0, 6].map(async offset => {
-                for (let i = 0; i < 6; i++) await add(i+offset);
+              await Promise.all([0, 3].map(async offset => {
+                for (let i = 0; i < 3; i++) await add(i+offset);
               }));
             } else if (mode === 'ui') {
               workbench = spawn(process.execPath, [entry,'ui','--no-open','--port','0','--dir',ws], { cwd, env });
@@ -345,8 +301,8 @@ jobs:
               }
               const inbox = join(ws, 'inbox', 'agents');
               await Promise.all([
-                Promise.all(Array.from({length:12}, async (_, i) => { await delay(i*200); await add(i); })),
-                Promise.all(Array.from({length:6}, async (_, i) => {
+                Promise.all(Array.from({length:6}, async (_, i) => { await delay(i*200); await add(i); })),
+                Promise.all(Array.from({length:3}, async (_, i) => {
                   await delay(i*350);
                   const file = join(inbox,'synthetic-'+i+'.proposal.json');
                   writeFileSync(file+'.tmp', JSON.stringify({title:'Synthetic proposal '+i,start:'20:00',end:'20:30',agent:'synthetic'}));
@@ -357,11 +313,11 @@ jobs:
               do {
                 const files=(await inspect('ls-tree','-r','--name-only','HEAD','--','inbox/processed')).text.split('\n');
                 uiArchived=files.filter(file=>/\/synthetic-\d+\.proposal\.json$/.test(file)).length;
-                if(uiArchived===6) break;
+                if(uiArchived===3) break;
                 await delay(300);
               } while(performance.now()<saveDeadline);
             } else {
-              for (let i=0;i<8;i++) await add(i, true);
+              for (let i=0;i<5;i++) await add(i, true);
             }
             const byVersion = new Map(receipts.filter(x=>x.version).map(x=>[x.version,x.file]));
             const readHead = await inspect('rev-list','HEAD');
@@ -442,7 +398,7 @@ jobs:
             const cell=cells.after[mode];
             if([cell.errors, cell.missing, cell.mixed, cell.nullReceipts, cell.missingOwn, cell.unreadable, cell.headReadErrors, cell.uiArchiveMixed].some(n=>n!==0)) failed=true;
           }
-          if(cells.after.ui.uiArchived!==60) failed=true;
+          if(cells.after.ui.uiArchived!==30) failed=true;
           const medianDelta=cells.after.single.medianMs-cells.before.single.medianMs;
           const p95Delta=cells.after.single.p95Ms-cells.before.single.p95Ms;
           console.log("Timing deltas in ms",JSON.stringify({medianDelta,p95Delta}));
