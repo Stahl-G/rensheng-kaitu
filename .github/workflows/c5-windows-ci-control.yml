@@ -1,0 +1,28 @@
+name: C5 Windows CI baseline control
+on:
+  push:
+    branches: ['codex/1203b30-c5-cli-write-measure']
+permissions:
+  contents: read
+jobs:
+  check-base:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c28069112ad2bb174af5359be6d222f618b4532a
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - name: Build and typecheck
+        run: pnpm build
+      - run: pnpm --filter @kaitu/dsh-plugin build:testsite
+      - name: Run unchanged base through the original Windows test command
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/kaitu-node-compile-cache
+        run: pnpm test --maxWorkers=3
