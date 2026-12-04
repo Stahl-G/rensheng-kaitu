@@ -1,6 +1,5 @@
 import { isAbsolute } from "node:path";
 import {
-  AI_NETWORK_RULES,
   type AgentConnectionId,
   type ExperienceInput,
   Workspace,
@@ -90,7 +89,7 @@ export function apply(
   ctx.systemPrompt?.section({
     name: "kaitu:workspace",
     order: 3000,
-    text: `${workspaceAgentGuide()}\n${instructions}\n${skillToolGuide}\n${AI_NETWORK_RULES}`,
+    text: `${workspaceAgentGuide()}\n${instructions}\n${skillToolGuide}`,
     interpolate: false,
   });
 
