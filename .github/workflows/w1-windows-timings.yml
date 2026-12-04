@@ -17,12 +17,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: packages/core/test/experience-imports.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: fine-main-experience
-          - file: packages/core/test/experience-imports.test.ts
-            ref: e2c4c507ca76f356a213588ec39ac7719ea01bac
-            group: baseline-experience
+          - file: packages/core/test/navigation.test.ts
+            ref: cf2e14cdae2188a0831190773941f9b821a8f375
+            group: nav-cf2e14cd
+          - file: packages/core/test/navigation.test.ts
+            ref: 1e98e71fe10bd16c72e64e8291412d85a215e4d1
+            group: nav-1e98e71f
+          - file: packages/core/test/navigation.test.ts
+            ref: 9b24f4105b0211168cd4a735609a0c3cc46ed800
+            group: nav-9b24f410
+          - file: packages/core/test/navigation.test.ts
+            ref: 5b00d825df0648fe99c1caf5a40718c76d1f689b
+            group: nav-5b00d825
+          - file: packages/core/test/navigation.test.ts
+            ref: c28069112ad2bb174af5359be6d222f618b4532a
+            group: nav-c2806911
+          - file: packages/core/test/navigation.test.ts
+            ref: dcb80ed140757ed3b601447d16fa00fd7ece602d
+            group: nav-dcb80ed1
+          - file: packages/core/test/navigation.test.ts
+            ref: 3a115a1dd42d1544df15043e0addbf2c09f85d2f
+            group: nav-3a115a1d
+          - file: packages/core/test/navigation.test.ts
+            ref: d501fe677de1b77a1751e478b550b36f1cc9d645
+            group: nav-d501fe67
     runs-on: windows-latest
     timeout-minutes: 55
     steps:
