@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type OnboardingMatter, initWorkspace, readOnboardingMatter } from "@kaitu/core";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createAskService } from "../../cli/src/ui/ask.js";
 import { productRequest } from "../../cli/src/ui/product.js";
 // @ts-expect-error Desktop adapters run as native ESM.
@@ -14,6 +13,7 @@ import { createSdkRuntime } from "../sdk-runtime.mjs";
 // Exercise the same product command as the desktop onboarding UI and capture DSH's provider request.
 test("desktop first-use model gets a redacted submission only, with no workspace tools or instructions", async ({
   onTestFailed,
+  signal,
 }) => {
   let stage = "setup";
   onTestFailed(() => console.error("First-use SDK stage:", stage));
@@ -50,6 +50,9 @@ test("desktop first-use model gets a redacted submission only, with no workspace
     const cli = createRequire(new URL("../../cli/package.json", import.meta.url));
     const modules = resolve("packages/cli/node_modules");
     const helper = resolve("packages/cli/dist/engine/sdk-credentials.mjs");
+    // The desktop defaults to no disk bytecode cache on Windows. CI opts in globally
+    // for the full suite; keep this cold-start fixture independent of that shared cache.
+    if (process.platform === "win32") vi.stubEnv("NODE_COMPILE_CACHE", undefined);
     const sdk = createSdkRuntime({
       executable: process.execPath,
       modules,
@@ -60,10 +63,11 @@ test("desktop first-use model gets a redacted submission only, with no workspace
       hostPlugin: resolve("packages/cli/dist/engine/sdk-host.mjs"),
       helper,
     });
+    vi.unstubAllEnvs();
     ask = createAskService({
       state: home,
       workspace: ws.root,
-      runtime: (mode, connection, textOnly) => sdk.runtime(mode, false, connection, textOnly),
+      runtime: (mode, connection, textOnly) => sdk.runtime(mode, false, connection, textOnly, signal),
       settings: (images) => sdk.settings(images),
       configure: (input) => sdk.configure(input),
       models: async () => [],
@@ -79,10 +83,12 @@ test("desktop first-use model gets a redacted submission only, with no workspace
       baseURL: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
     };
     writeFileSync(join(home, "kaitu-ai.json"), JSON.stringify(settings));
-    execFileSync(process.execPath, [helper, "save"], {
-      env: { ...process.env, DSH_HOME: home, KAITU_DSH_MODULES: modules },
-      input: JSON.stringify({ ref: "KAITU_KAITU_CUSTOM_API_KEY", apiKey: "synthetic-loopback-key" }),
-    });
+    // JSON is valid YAML. Seed the local provider's versioned store with a synthetic key.
+    writeFileSync(
+      join(home, ".credentials.yaml"),
+      JSON.stringify({ version: 1, refs: { KAITU_KAITU_CUSTOM_API_KEY: "synthetic-loopback-key" } }),
+      { mode: 0o600 },
+    );
     stage = "configuration.saved";
     const credential = "sk-notARealCredential0123456789";
     const privatePath = "/Users/synthetic/private-notes.md";
