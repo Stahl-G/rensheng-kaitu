@@ -114,6 +114,9 @@ function duplicateFeature(t: FinanceTransaction): string {
     t.description,
   ]);
 }
+function refundFeature(t: FinanceTransaction): string {
+  return JSON.stringify([t.account, t.currency, t.counterparty, t.description]);
+}
 const link = (a: FinanceTransaction, b: FinanceTransaction) => {
   a.related_ids = [...new Set([...a.related_ids, b.id])].sort();
   b.related_ids = [...new Set([...b.related_ids, a.id])].sort();
@@ -168,13 +171,38 @@ export function reconcileFinance(input: FinanceTransaction[]): FinanceTransactio
       a.review_reason = "transfer_counterpart_missing_or_ambiguous";
     }
   }
+  // 退款只和同账户、同币种、同对方、同说明的支出配对，按这四项分组后只在组内比，不用每笔退款都扫全部流水。
+  const position = new Map<FinanceTransaction, number>();
+  const byId = new Map<string, FinanceTransaction[]>();
+  const expenses = new Map<string, FinanceTransaction[]>();
+  const refundsOf = new Map<string, Set<FinanceTransaction>>();
+  const refundTo = (id: string, refund: FinanceTransaction) => {
+    const set = refundsOf.get(id) ?? new Set<FinanceTransaction>();
+    set.add(refund);
+    refundsOf.set(id, set);
+  };
+  const push = (map: Map<string, FinanceTransaction[]>, key: string, row: FinanceTransaction) => {
+    const list = map.get(key);
+    if (list) list.push(row);
+    else map.set(key, [row]);
+  };
+  for (const [index, r] of rows.entries()) {
+    position.set(r, index);
+    push(byId, r.id, r);
+    if (r.category === "expense") push(expenses, refundFeature(r), r);
+    if (r.category === "refund") for (const id of r.related_ids) refundTo(id, r);
+  }
   for (const refund of rows.filter(
     (r) => r.category === "refund" && r.reconciliation !== "candidate_duplicate" && !r.corrected_by_user,
   )) {
-    const explicit = rows.filter((r) => refund.related_ids.includes(r.id) && r.category === "expense");
+    const explicit = [
+      ...new Set(
+        refund.related_ids.flatMap((id) => (byId.get(id) ?? []).filter((r) => r.category === "expense")),
+      ),
+    ].sort((a, b) => (position.get(a) ?? 0) - (position.get(b) ?? 0));
     const candidates = explicit.length
       ? explicit
-      : rows.filter(
+      : (expenses.get(refundFeature(refund)) ?? []).filter(
           (r) =>
             r.category === "expense" &&
             r.account === refund.account &&
@@ -187,7 +215,7 @@ export function reconcileFinance(input: FinanceTransaction[]): FinanceTransactio
         );
     const original = candidates[0];
     if (candidates.length === 1 && original) {
-      const totalRefunds = rows
+      const totalRefunds = [...(refundsOf.get(original.id) ?? [])]
         .filter(
           (r) =>
             r.id !== refund.id &&
@@ -198,6 +226,7 @@ export function reconcileFinance(input: FinanceTransaction[]): FinanceTransactio
         .reduce((sum, r) => add(sum, abs(r.amount)), abs(refund.amount));
       if (decimal(sub(abs(original.amount), totalRefunds)).units >= 0n) {
         link(refund, original);
+        refundTo(original.id, refund);
         refund.reconciliation = "ok";
         refund.review_reason = null;
         continue;
