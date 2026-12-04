@@ -17,6 +17,11 @@ jobs:
           ref: 9b24f4105b0211168cd4a735609a0c3cc46ed800
           path: before
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 890c9f8b7c4c48154b34701932c4269d9e65d7d5
+          path: after
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: before/package.json
@@ -278,8 +283,9 @@ jobs:
             };
           }
           
-          for (const parity of afterArg ? [false, true] : [false]) {
-            for (let round = 0; round < rounds; round++) {
+          for (const format of afterArg ? ['timing', 'json', 'text'] : ['timing']) {
+            const parity = format !== 'timing';
+            for (let round = 0; round < (format === 'text' ? 1 : rounds); round++) {
               let first;
               for (const arm of !afterArg ? ['before'] : round % 2 ? ['after', 'before'] : ['before', 'after']) {
                 const temp = join(work, 'case');
@@ -299,10 +305,13 @@ jobs:
                   const payload = {exercise:'Synthetic squat', sets:3, reps:12, weight_kg:60,
                     session_id:'synthetic-' + round, ts: new Date(Date.UTC(2026,11,4,11,round)).toISOString()};
                   const run = invoke(repos[arm], {flags: ['--import', preload],
-                    cli: ['record', 'add', 'workout', '--json', JSON.stringify(payload), '--dir', ws, '--json-out']},
+                    cli: ['record', 'add', 'workout', '--json', JSON.stringify(payload), '--dir', ws, ...(format === 'text' ? [] : ['--json-out'])]},
                     {...env, C5_PARITY: parity ? '1' : '0'});
-                  const receipt = JSON.parse(run.stdout);
-                  assert.match(receipt.version, /^[a-f0-9]{40}$/);
+                  const receipt = format === 'text'
+                    ? {file: /（([^）]+\.jsonl)）/.exec(run.stdout.toString())?.[1]}
+                    : JSON.parse(run.stdout);
+                  assert.ok(receipt.file);
+                  if (format !== 'text') assert.match(receipt.version, /^[a-f0-9]{40}$/);
                   if (parity) {
                     const raw = readFileSync(join(ws, receipt.file));
                     if (!first) first = [run.stdout, raw];
@@ -337,9 +346,9 @@ jobs:
           export XDG_CACHE_HOME="$work/build-home/cache" XDG_CONFIG_HOME="$work/build-home/config" XDG_DATA_HOME="$work/build-home/data"
           python "$work/seed.py" "$PWD/before"
           cd "$GITHUB_WORKSPACE"
-          for revision in before; do
+          for revision in before after; do
             python "$work/instrument.py" "$revision"
             (cd "$revision" && pnpm install --frozen-lockfile && pnpm build)
           done
-          node "$work/bench.mjs" "$work" "$PWD/before"
-          rm -rf "$work" before
+          node "$work/bench.mjs" "$work" "$PWD/before" "$PWD/after"
+          rm -rf "$work" before after
