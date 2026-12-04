@@ -102,8 +102,8 @@ function assertVacant(target: string) {
   if (!existsSync(target)) return;
   throw new KaituError(
     isKaituFolder(target)
-      ? `这里已有开图资料，未覆盖：${target}。要换用它，请打开已有工作区`
-      : `目标已存在，未覆盖：${target}`,
+      ? "这里已有开图资料。请打开已有工作区或选择其他文件夹"
+      : "目标已存在，请选择其他文件夹",
     "TARGET_EXISTS",
   );
 }
@@ -208,8 +208,10 @@ async function checkpoint(
   const oid = await snapshotNow(ws, message, new Date(), { checkpoint: force, rename });
   if (historyNeedsRetry(ws) || (force && !oid)) {
     const status =
-      side === "source" ? "迁移前的版本未保存，资料仍在" : "资料已搬到新位置，但迁移后的版本未保存";
-    throw new KaituError(`${status}：${ws.root}`, "MIGRATION_CHECK");
+      side === "source"
+        ? "迁移前的版本未保存。请检查原文件夹的权限后重试"
+        : "资料已搬移，新位置的版本未保存。请检查目标文件夹的权限后保存版本";
+    throw new KaituError(status, "MIGRATION_CHECK");
   }
 }
 
@@ -220,13 +222,7 @@ async function verify(ws: Workspace) {
   const checks = (await doctor(ws)).filter((c) => c.name !== "无同步冲突副本");
   const issues = validateWorkspace(ws);
   if (checks.some((c) => !c.ok) || issues.length) {
-    throw new KaituError(
-      `迁移已完成到 ${ws.root}，但检查未通过：${checks
-        .filter((c) => !c.ok)
-        .map((c) => `${c.name} ${c.detail ?? ""}`)
-        .join("；")}`,
-      "MIGRATION_CHECK",
-    );
+    throw new KaituError("资料已搬移，目标文件夹检查未通过。请运行工作区检查并核对备份。", "MIGRATION_CHECK");
   }
 }
 
@@ -386,7 +382,7 @@ export async function disableSync(
       entries[0] !== "WORKSPACE-MOVED.md" ||
       !readFileSync(join(target, entries[0]), "utf8").includes(old)
     ) {
-      throw new KaituError(`目标已存在，未覆盖：${target}`, "TARGET_EXISTS");
+      throw new KaituError("目标已存在，请选择其他文件夹", "TARGET_EXISTS");
     }
     return true;
   };
