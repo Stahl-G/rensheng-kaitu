@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import fs, { rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import git from "isomorphic-git";
 import { expect, it } from "vitest";
 import * as packaged from "../dist/index.js";
 import {
+  DeferredSnapshot,
   buildPhoneToday,
+  deferSnapshots,
   history,
+  historyDirectory,
   inboxNotes,
   listMemories,
   localDate,
@@ -77,12 +81,16 @@ it("四种收件箱各一个带来源版本，混合记录保留合法行与错�
         .join("\n")}\n`,
     };
     for (const [name, text] of Object.entries(files)) ws.writeText(`inbox/agents/${name}`, text);
+    const outside = "me/separate-note.md";
+    ws.writeText(outside, "合成的其他改动");
     const before = await history(ws);
     const result = await processInbox(ws, { stableMs: 30 });
     expect(result.processed).toHaveLength(4);
     expect(result.notes).toHaveLength(1);
     const versions = await history(ws);
     expect(versions.length).toBe(before.length + 5);
+    expect(await history(ws, { path: outside })).toEqual([]);
+    expect(ws.readText(outside)).toBe("合成的其他改动");
     for (const source of ["digest-source", "records-source", "memory-source", "proposal-source"]) {
       expect(versions.slice(0, 5).filter((v) => v.message.includes(source))).toHaveLength(1);
     }
@@ -605,5 +613,39 @@ it("原件归档后保留不同内容的冲突副本，不覆盖同一来源的�
     expect(digest).not.toContain("different copy");
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("后台收件版本保留提交时的共享文件内容，各自只归档本件", async () => {
+  const ws = await clonedWorkspace();
+  const queue: DeferredSnapshot[] = [];
+  const resume = deferSnapshots(ws, (_message, item) => {
+    if (item) queue.push(item);
+  });
+  const files = ["one.records.jsonl", "two.records.jsonl"];
+  try {
+    for (const file of files) {
+      ws.writeText(`inbox/agents/${file}`, JSON.stringify({ type: "workout", ...workout, agent: file }));
+    }
+    await processInbox(ws, { stableMs: 0 });
+  } finally {
+    resume();
+  }
+  expect(queue).toHaveLength(2);
+  ws.writeText("me/separate.md", "合成手工笔记");
+  const index = { fs, dir: ws.root, gitdir: historyDirectory(ws) };
+  await git.add({ ...index, filepath: "me/separate.md" });
+  const versions = await DeferredSnapshot.saveBatch(ws, queue);
+  expect(versions).toHaveLength(2);
+  expect(await git.listFiles(index)).toContain("me/separate.md");
+  expect(await git.resolveRef({ ...index, ref: "HEAD" })).toBe(versions[1]);
+  for (const [i, oid] of versions.entries()) {
+    expect(oid).toBeTruthy();
+    const repo = { fs, dir: ws.root, gitdir: historyDirectory(ws), oid: String(oid) };
+    const receipt = await git.readBlob({ ...repo, filepath: ".kaitu/inbox-records.json" });
+    const ledger = JSON.parse(Buffer.from(receipt.blob).toString());
+    expect(Object.keys(ledger).filter((name) => files.includes(name))).toEqual(files.slice(0, i + 1));
+    expect((await git.readCommit(repo)).commit.message).toContain(files[i]);
+    expect(await git.listFiles({ ...repo, ref: String(oid) })).not.toContain("me/separate.md");
   }
 });

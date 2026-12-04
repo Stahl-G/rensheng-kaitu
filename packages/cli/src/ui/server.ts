@@ -13,6 +13,7 @@ import { startPhoneSnapshots } from "@kaitu/core";
 import {
   type CalendarExecutor,
   CalendarPush,
+  DeferredSnapshot,
   FRAME_CSP,
   type ImportSource,
   KaituError,
@@ -290,7 +291,51 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
   const versionDelay = options.versionDelayMs ?? 2000;
   const snapshotDelay = options.snapshotDelayMs ?? 30000;
   holdOverview(ws);
-  deferSnapshots(ws, (message) => {
+  const inboxVersions: DeferredSnapshot[] = [];
+  let drainingInbox = false;
+  const versionBatchSize = 16;
+  function batchReady() {
+    return (
+      inboxVersions.length > 0 &&
+      (activeInbox === undefined || inboxCount <= 1 || inboxVersions.length >= versionBatchSize)
+    );
+  }
+  function saveInboxVersions(flushAll = true) {
+    const flush = versionQueue.then(async () => {
+      while (flushAll ? inboxVersions.length : batchReady()) {
+        // Files arriving while immutable objects are being written can use the
+        // same index. Remove only the entries actually published in this chain.
+        const saved = await DeferredSnapshot.saveBatch(ws, inboxVersions, 96);
+        inboxVersions.splice(0, saved.length);
+      }
+    });
+    versionQueue = flush.catch(() => {});
+    return flush;
+  }
+  function startInboxVersions() {
+    if (drainingInbox || !batchReady()) return;
+    drainingInbox = true;
+    void saveInboxVersions(false)
+      .then(
+        () => {
+          drainingInbox = false;
+          startInboxVersions();
+        },
+        () => {
+          drainingInbox = false;
+          reportError();
+        },
+      )
+      .finally(() => {
+        if (!closed) scheduleSave(messages.length ? versionDelay : snapshotDelay);
+      });
+  }
+  deferSnapshots(ws, (message, snapshot) => {
+    if (snapshot) {
+      inboxVersions.push(snapshot);
+      startInboxVersions();
+      return;
+    }
     messages.push(message);
     scheduleSave(versionDelay);
   });
@@ -366,14 +411,21 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       saveTimer = undefined;
       saveAt = Number.POSITIVE_INFINITY;
       saveQueued = true;
+      if (activeInbox !== undefined || drainingInbox) {
+        saveQueued = false;
+        scheduleSave(versionDelay);
+        return;
+      }
       void saveExternal(true).catch(reportError);
     }, delay);
   }
   function saveExternal(changedOnly = false) {
-    const result = versionQueue.then(() => {
-      saveQueued = false;
-      return saveExternalNow(changedOnly);
-    });
+    const ready = inboxVersions.length ? saveInboxVersions() : versionQueue;
+    const result = ready
+      .finally(() => {
+        saveQueued = false;
+      })
+      .then(() => saveExternalNow(changedOnly));
     versionQueue = result.catch(() => {});
     return result;
   }
@@ -394,7 +446,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
     try {
       // The SDK can append a record until prepareRelocation has stopped it. moveStorage
       // takes its own full source checkpoint after watching stops.
-      if (movingStorage) await versionQueue;
+      if (movingStorage) await saveInboxVersions();
       else await saveExternal();
     } catch (error) {
       options.ask?.relocate(ws.root);
@@ -436,7 +488,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         try {
           await phones.stop();
           if (restoring) {
-            await versionQueue;
+            await saveInboxVersions();
             // restore takes a safety snapshot. Named pending writes need their own commit.
             if (messages.length) await saveExternal();
             return await request(method, args);
@@ -505,9 +557,16 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       activeInbox = generation;
       inboxCount = 0;
       inboxAgain = false;
+      // Let an already-running full snapshot finish before it can see the first
+      // inbox write. Ordinary captures remain independent of the background save.
+      const previousVersion = versionQueue;
+      const write = workspaceWriter();
       void processInbox(ws, {
         stableMs: options.inboxStableMs,
-        write: workspaceWriter(),
+        write: async (operation) => {
+          await previousVersion;
+          return write(operation);
+        },
         onProgress: (count) => {
           if (closed || generation !== workspaceGeneration || inboxCount === count) return;
           const starting = inboxCount === 0;
@@ -527,6 +586,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         .finally(() => {
           if (activeInbox !== generation) return;
           activeInbox = undefined;
+          startInboxVersions();
           const displayed = inboxCount > 0;
           inboxCount = 0;
           if (closed || generation !== workspaceGeneration) return;
