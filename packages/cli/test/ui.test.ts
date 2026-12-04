@@ -3,7 +3,6 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  KaituError,
   createHomeCache,
   history,
   localDate,
@@ -14,7 +13,7 @@ import {
 } from "@kaitu/core";
 import { afterEach, expect, it } from "vitest";
 import { appleHealthZip, clonedWorkspace } from "../../core/test/helpers.js";
-import { startUi, uiErrorMessage } from "../src/ui/server.js";
+import { startUi } from "../src/ui/server.js";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -56,55 +55,7 @@ async function setup(prepareHome = false) {
   cleanup.push(ui.close);
   return { ws, ui };
 }
-it("按当前语言显示搬移错误和未知错误的操作提示", () => {
-  for (const raw of ["合成的底层错误详情", "Synthetic filesystem detail"]) {
-    const known = new KaituError(raw, "MIGRATION_CHECK");
-    expect(uiErrorMessage(known, "zh-CN")).toBe("资料搬移检查未通过，请核对资料位置和备份。");
-    expect(uiErrorMessage(known, "en")).toBe(
-      "The folder move check failed. Review the workspace location and backup.",
-    );
-    const unknown = new KaituError(raw, "NEW_BUSINESS_ERROR");
-    expect(uiErrorMessage(unknown, "zh-CN")).toBe("操作未完成，请检查输入后重试。");
-    expect(uiErrorMessage(unknown, "en")).toBe(
-      "The action could not be completed. Check the input and try again.",
-    );
-  }
-});
-
-it("保留产品的输入纠正和版本冲突原话", () => {
-  for (const [code, message] of [
-    ["BAD_ARGS", "缺少有效参数：file"],
-    ["BAD_REFERENCE", "尝试不属于这个方向"],
-    ["CONFLICT", "记录已更新，请刷新 / Record changed; refresh"],
-    ["INVALID_DOCUMENT", "项目状态格式不合法"],
-    ["INVALID_MEMORY", "记忆没有正文 text"],
-    ["INVALID_MEMORY", "记忆不合法：/ 缺少字段 text"],
-    ["INVALID_RECORD", "「sleep」记录不合法：/ 缺少字段 start；/ 缺少字段 end"],
-    ["INVALID_RECORD", "睡眠阶段须在记录起止时间内且结束晚于开始"],
-  ] as const) {
-    for (const locale of ["zh-CN", "en"] as const) {
-      expect(uiErrorMessage(new KaituError(message, code), locale)).toBe(message);
-    }
-  }
-});
-
-it("同一业务码下的底层详情与内层异常使用当前语言的固定提示", () => {
-  const authored = "缺少有效参数：file";
-  const errors = [
-    new KaituError("synthetic storage detail", "BAD_ARGS"),
-    new KaituError("合成位置 /synthetic/example.txt", "BAD_ARGS"),
-    new KaituError(String.raw`Synthetic location C:\synthetic\example.txt`, "BAD_ARGS"),
-    Object.assign(new Error(authored), { code: "BAD_ARGS" }),
-    Object.assign(new KaituError(authored, "BAD_ARGS"), { cause: new Error("synthetic detail") }),
-    Object.assign(new KaituError(authored, "BAD_ARGS"), { errors: [new Error("synthetic detail")] }),
-  ];
-  for (const error of errors) {
-    expect(uiErrorMessage(error, "zh-CN")).toBe("输入内容有误，请检查后重试。");
-    expect(uiErrorMessage(error, "en")).toBe("Check the input and try again.");
-  }
-});
-
-it("日历附件预览与确认使用同一份内容并返回导入回执", async () => {
+it("日历附件预览后确认导入，回执带导入前版本", async () => {
   const { ws, ui } = await setup();
   const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
   const calendar = [

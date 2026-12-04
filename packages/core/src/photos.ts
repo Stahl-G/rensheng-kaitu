@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { realpathSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { promisify } from "node:util";
 import { KaituError } from "./errors.js";
 import { invalidateHistoryFile, snapshot } from "./history.js";
@@ -34,7 +34,8 @@ function imageFormat(bytes: Buffer): "jpg" | "png" | "webp" | "heic" {
 }
 
 export function addPhoto(ws: Workspace, sourcePath: string, options: PhotoOptions) {
-  return addPhotoBytes(ws, readAttachmentFile(realpathSync(sourcePath), MAX_PHOTO_BYTES), options);
+  if (statSync(sourcePath).size > MAX_PHOTO_BYTES) throw new KaituError("照片不能超过 25MB", "TOO_LARGE");
+  return addPhotoBytes(ws, readFileSync(sourcePath), options);
 }
 
 export async function addPhotoBytes(ws: Workspace, input: Uint8Array, options: PhotoOptions) {
