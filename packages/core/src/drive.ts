@@ -400,7 +400,10 @@ function restoreLinks(dir: string, root: string, state: string) {
 
 // The mover holds this lock for the whole move. The system releases it when the
 // mover exits, so a crash leaves work to recover instead of a stale owner.
-let moving: DatabaseSync | undefined;
+let moving = false;
+// A move whose rollback also failed has reported both errors. This process leaves
+// that intent alone; the next process to open the workspace recovers it.
+const leftHere = new Set<string>();
 
 function relocationLock(): DatabaseSync | undefined {
   const base = localStateRoot();
@@ -418,7 +421,7 @@ function relocationLock(): DatabaseSync | undefined {
 
 function recoverRelocation() {
   const dir = join(localStateRoot(), "relocation");
-  if (moving || !existsSync(dir)) return;
+  if (moving || leftHere.has(dir) || !existsSync(dir)) return;
   const lock = relocationLock();
   if (!lock) throw new KaituError("资料迁移正在进行，请稍后再打开", "CONFLICT");
   try {
@@ -515,15 +518,13 @@ async function duringRelocation<T>(
   recoverRelocation();
   const lock = relocationLock();
   if (!lock) throw new KaituError("已经有迁移正在进行，请稍后再试", "CONFLICT");
-  moving = lock;
+  moving = true;
   try {
     return await relocateWithLock(ws, target, state, next, perform);
   } finally {
-    // An intent kept after a failed rollback stays with this process until it exits.
-    if (!existsSync(join(base, "relocation"))) {
-      moving = undefined;
-      lock.close();
-    }
+    moving = false;
+    if (existsSync(join(base, "relocation"))) leftHere.add(join(base, "relocation"));
+    lock.close();
   }
 }
 
