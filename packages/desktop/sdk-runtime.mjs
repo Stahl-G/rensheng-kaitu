@@ -608,6 +608,10 @@ export function createSdkRuntime({
           // Old app settings may omit route details that the SDK profile can still resolve.
         }
       }
+      // Older custom connections already store the entire route in the app settings.
+      // A text-only turn can validate that route locally without loading the service catalog.
+      if (textOnly && stored.choice === "builtin" && stored.provider === "kaitu-custom")
+        settings = { choice: stored.choice, ...selection(stored) };
       settings ??= capabilities ? {} : await loadSettings(stored);
       if (!capabilities) {
         const info =

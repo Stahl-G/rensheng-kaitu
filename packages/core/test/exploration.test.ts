@@ -147,6 +147,30 @@ it("真实尝试的完成与假设判断分开，负面结果可暂停方向，�
       { operation: "update_direction", id: created.id, expected_revision: 2, data: { status: "archived" } },
       "user",
     );
+    await expect(
+      writeExploration(
+        second,
+        {
+          operation: "update_note",
+          id: note.id,
+          expected_revision: 1,
+          data: { text: "第二次核对仍无人回访" },
+        },
+        "agent",
+      ),
+    ).resolves.toMatchObject({ record: { rev: 2, stance: "refutes" } });
+    await expect(
+      writeExploration(
+        ws,
+        { operation: "update_note", id: note.id, expected_revision: 1, data: { text: "首轮记录的补充" } },
+        "agent",
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT", message: expect.stringContaining("expected_revision") });
+    expect(
+      readExploration(second)
+        .timeline.filter((event) => event.record_id === note.id)
+        .map((event) => event.text),
+    ).toEqual(expect.arrayContaining(["当前开篇没有产生继续阅读的意愿", "第二次核对仍无人回访"]));
     expect(readExploration(second).notes).toHaveLength(1);
     expect(readExploration(second).experiments).toHaveLength(1);
     expect(readRecordRevisions(second, "direction")).toHaveLength(3);
@@ -192,13 +216,18 @@ it("AI 提议不替用户采纳，旧版本不能覆盖新状态，错方向的�
     await expect(
       writeExploration(ws, { operation: "create_experiment", data: input }, "agent"),
     ).rejects.toMatchObject({ code: "DIRECTION_INACTIVE" });
-    await expect(
-      writeExploration(
-        ws,
-        { operation: "update_direction", id: first.id, expected_revision: 1, data: { status: "active" } },
-        "agent",
-      ),
-    ).rejects.toMatchObject({ code: "USER_DECISION" });
+    for (const status of ["active", "paused", "archived"] as const) {
+      await expect(
+        writeExploration(
+          ws,
+          { operation: "update_direction", id: first.id, expected_revision: 1, data: { status } },
+          "agent",
+        ),
+      ).rejects.toMatchObject({ code: "USER_DECISION" });
+    }
+    expect(readExploration(ws).directions.find((direction) => direction.id === first.id)?.status).toBe(
+      "suggested",
+    );
     await expect(
       writeAgentRecord(ws, "update", "direction", "Agent", { status: "active" }, first.id),
     ).rejects.toMatchObject({ code: "USE_EXPLORATION_API" });

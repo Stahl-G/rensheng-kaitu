@@ -10,6 +10,7 @@ import {
   initWorkspace,
   readAutomation,
   rememberWorkspace,
+  rememberedWorkspace,
   schemas,
   splitImportedBlobs,
   upgradeWorkspace,
@@ -185,8 +186,7 @@ export async function startDesktop({ app, BrowserWindow, Menu, shell, dialog }) 
     app.quit();
     return;
   }
-  const paths = desktopPaths();
-  const { state } = paths;
+  const { state } = desktopPaths();
   const resources = dirname(dirname(fileURLToPath(import.meta.url)));
   const hostResources = process.env.KAITU_HOST_RESOURCES || dirname(resources);
   const launcher =
@@ -233,6 +233,7 @@ export async function startDesktop({ app, BrowserWindow, Menu, shell, dialog }) 
   // 让 macOS 先把窗口放上屏幕，再开始可能卡住的读写。
   await new Promise((resolve) => setTimeout(resolve, 0));
   step("window");
+  const paths = desktopPaths(process.env, rememberedWorkspace);
   const ws = await openDesktopWorkspace({ ...paths, window, dialog });
   if (!ws) {
     app.quit();

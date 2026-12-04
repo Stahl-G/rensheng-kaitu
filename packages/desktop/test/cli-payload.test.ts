@@ -96,3 +96,36 @@ for (const args of commands) {
     if (args[0] === "status") expect(readFileSync(trace, "utf8")).toContain("/node_modules/@deepseek-ai/");
   });
 }
+
+it("reports each relocation phase on stderr while JSON stdout remains parseable", async () => {
+  const cloud = join(root, "synthetic-cloud");
+  mkdirSync(cloud);
+  cpSync(seed, ws, { recursive: true });
+  try {
+    const enable = await run(
+      staged,
+      ["sync", "enable", "drive", "--dir", cloud, "--json-out"],
+      join(root, "move.log"),
+    );
+    const remote = join(cloud, "kaitu-ai-memory");
+    expect(JSON.parse(enable.stdout.toString()).root).toBe(remote);
+    const disabled = await run(
+      staged,
+      ["drive", "disable", "--dir", remote, "--to", ws, "--json-out"],
+      join(root, "return.log"),
+    );
+    expect(JSON.parse(disabled.stdout.toString()).root).toBe(ws);
+    for (const result of [enable, disabled])
+      expect(result.stderr.toString().trim().split(/\r?\n/)).toEqual([
+        "正在迁移资料…",
+        "盘点",
+        "存版本",
+        "搬移",
+        "存版本",
+        "检查",
+      ]);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(cloud, { recursive: true, force: true });
+  }
+});

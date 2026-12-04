@@ -292,7 +292,7 @@ it("a destination checkpoint failure retains the moved folder and pointer, but n
     try {
       await expect(moveWorkspace(ws, dest, false)).rejects.toMatchObject({
         code: "MIGRATION_CHECK",
-        message: expect.stringContaining(dest),
+        message: "资料已搬移，新位置的版本未保存。请检查目标文件夹的权限后保存版本",
       });
       expect(ws.root).toBe(dest);
       expect(existsSync(join(dest, "NOW.md"))).toBe(true);
@@ -514,6 +514,66 @@ it("坚果云往返：资料进同步文件夹、状态留本机；冲突副本�
     expect(readRecords(ws, "workout")[0]).toEqual(added.record);
     expect(mcpToken(ws)).toBe(token);
     expect(validateWorkspace(ws)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("returns to the original custom path after changing cloud providers without replacing an edited notice", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("KAITU_LOCAL_STATE_DIR", join(home, "state"));
+  try {
+    const local = join(home, "custom-home");
+    const ws = await initWorkspace(local);
+    const folder = join(home, "first");
+    mkdirSync(folder);
+    const first = await enableSync(ws, "drive", { dir: folder, provider: "folder" });
+    const second = join(home, "second", "life");
+    const validationCalls = vi.spyOn(validation, "validateWorkspace");
+    try {
+      await moveWorkspace(ws, second, true, "google-drive");
+      const checks = validationCalls.mock.calls.filter(([checked]) => checked.root === second);
+      expect(checks).toHaveLength(1);
+    } finally {
+      validationCalls.mockRestore();
+    }
+    const marker = join(local, "WORKSPACE-MOVED.md");
+    const original = readFileSync(marker, "utf8");
+    expect(original).toContain(first.root);
+    writeFileSync(marker, `${original}保留这条自写的备注`);
+    await expect(disableSync(ws)).rejects.toMatchObject({ code: "TARGET_EXISTS" });
+    expect(readFileSync(marker, "utf8")).toContain("保留这条自写的备注");
+    writeFileSync(marker, original);
+    await disableSync(ws);
+    expect(ws.root).toBe(local);
+    expect(defaultRoot()).toBe(local);
+    expect(existsSync(join(local, ".kaitu/history.git/HEAD"))).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("follows the old two-hop notices when the old cloud-provider record lost the original home", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("KAITU_LOCAL_STATE_DIR", join(home, "state"));
+  try {
+    const local = join(home, "legacy-custom-home");
+    const ws = await initWorkspace(local);
+    const folder = join(home, "folder");
+    mkdirSync(folder);
+    await enableSync(ws, "drive", { dir: folder, provider: "folder" });
+    await moveWorkspace(ws, join(home, "drive", "life"), true, "google-drive");
+    writeFileSync(
+      join(stateDirectory(ws.root), "sync-location.json"),
+      '{"mode":"drive","provider":"google-drive"}\n',
+    );
+    await disableSync(ws, { to: local });
+    expect(ws.root).toBe(local);
+    expect(existsSync(join(local, ".kaitu/history.git/HEAD"))).toBe(true);
   } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });

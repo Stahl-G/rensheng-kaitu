@@ -58,6 +58,10 @@ export function StorageChoice({
     const folder = key ? storage.suggested?.[key] : null;
     return folder ? `${folder}/kaitu-ai-memory` : "";
   };
+  const existingFolders = storage.existing ?? [];
+  const otherFolders = existingFolders.filter(
+    (existing) => !PROVIDERS.some((item) => item.key && samePath(cloud(item.id), existing)),
+  );
   const suggestion = (id: Choice) => {
     if (id === current) return storage.root;
     if (id === "github" || id === "local")
@@ -67,16 +71,12 @@ export function StorageChoice({
           ? `${storage.suggested.home}/kaitu`
           : "";
     if (id !== "folder") return cloud(id);
-    // Dropbox、OneDrive 等其他同步盘里已有的开图资料。
-    return (
-      (storage.existing ?? []).find(
-        (existing) => !PROVIDERS.some((item) => item.key && samePath(cloud(item.id), existing)),
-      ) ?? ""
-    );
+    return otherFolders.length === 1 ? (otherFolders[0] ?? "") : "";
   };
   const [provider, setProvider] = useState<Choice>(current);
   const [path, setPath] = useState(storage.root);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState("");
+  const busy = !!pending;
   const [error, setError] = useState("");
   // 用「选择文件夹…」选到的、已有开图资料的文件夹。
   const [found, setFound] = useState<string[]>([]);
@@ -93,18 +93,23 @@ export function StorageChoice({
   };
   const choose = (next: Choice) => {
     setProvider(next);
-    if (!path.trim() || PROVIDERS.some((item) => suggestion(item.id) === path) || path === storage.root)
+    if (
+      !path.trim() ||
+      path === storage.root ||
+      existingFolders.some((existing) => samePath(path, existing)) ||
+      PROVIDERS.some((item) => suggestion(item.id) === path)
+    )
       setPath(suggestion(next));
   };
-  const run = async (work: () => Promise<void>) => {
-    setBusy(true);
+  const run = async (label: string, work: () => Promise<void>) => {
+    setPending(label);
     setError("");
     try {
       await work();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setPending("");
     }
   };
   return (
@@ -113,13 +118,18 @@ export function StorageChoice({
       className={`${css.card} ${css["sub-form"]}`}
       onSubmit={(event) => {
         event.preventDefault();
-        void run(async () => {
+        const moved = path.trim() !== storage.root;
+        const label = opening
+          ? t("正在打开…", "Opening…")
+          : moved
+            ? t("正在迁移资料…", "Moving notes…")
+            : t("处理中…", "Working…");
+        void run(label, async () => {
           if (opening && workspaceBackup) {
             await workspaceBackup("activate", { root: path.trim() });
             await onDone(true, false, true);
             return;
           }
-          const moved = path.trim() !== storage.root;
           const github = provider === "github";
           const target = github ? "local" : provider;
           if (moved) await moveStorage(path.trim(), target !== "local", target);
@@ -152,6 +162,33 @@ export function StorageChoice({
           );
         })}
       </fieldset>
+      {provider !== "local" && provider !== "github" && workspaceBackup && existingFolders.length > 1 && (
+        <label>
+          {t(
+            "多个同步文件夹里已有开图资料。选择要打开的文件夹。",
+            "Several synced folders contain notes. Choose one to open.",
+          )}
+          <select
+            value={existingFolders.includes(path) ? path : ""}
+            disabled={busy}
+            onChange={(event) => {
+              const selected = event.target.value;
+              setPath(selected);
+              if (selected) {
+                const choice = PROVIDERS.find((item) => item.key && samePath(cloud(item.id), selected));
+                setProvider(choice?.id ?? "folder");
+              }
+            }}
+          >
+            <option value="">{t("选择文件夹…", "Choose folder…")}</option>
+            {existingFolders.map((folder) => (
+              <option key={folder} value={folder}>
+                {folder}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label>
         {t("文件夹位置", "Folder")}
         <input
@@ -167,7 +204,7 @@ export function StorageChoice({
         className={`${css.btn} ${css["btn-quiet"]}`}
         disabled={busy}
         onClick={() =>
-          void run(async () => {
+          void run(t("正在选择文件夹…", "Choosing a folder…"), async () => {
             const folder = await pickStorageFolder();
             if (folder) {
               const separator = folder.includes("\\") ? "\\" : "/";
@@ -201,7 +238,7 @@ export function StorageChoice({
         </p>
       )}
       <button type="submit" className={`${css.btn} ${css["btn-primary"]}`} disabled={busy || !path.trim()}>
-        {busy ? t("处理中…", "Working…") : opening ? t("打开这个文件夹", "Open this folder") : submitLabel}
+        {pending || (opening ? t("打开这个文件夹", "Open this folder") : submitLabel)}
       </button>
     </form>
   );

@@ -518,6 +518,11 @@ export async function processInbox(
   for (const entry of ready) {
     // 让 HTTP 写请求有机会进入队列；每份重新取得收件箱锁并复核指纹。
     await setTimeout(0);
+    // 健康导出只读不写，在队列外解析；写入前仍复核指纹。
+    const health =
+      entry[0].startsWith("inbox/health/") && !ws.isUnavailable(entry[0]) && !phoneConsumerStatus(ws).paused
+        ? new Map([[entry[0], await readHealthInbox(ws, entry[0])]])
+        : undefined;
     await options.write(async () => {
       if (phoneConsumerStatus(ws).paused) {
         result.pending.push(entry[0]);
@@ -525,7 +530,7 @@ export async function processInbox(
       }
       const received = result.processed.length + result.notes.length;
       const acquired = await withInboxLock(ws, async () => {
-        await applyObserved(ws, new Map([entry]), result);
+        await applyObserved(ws, new Map([entry]), result, health);
       });
       if (!acquired) result.pending.push(entry[0]);
       if (result.processed.length + result.notes.length > received) options.onProgress?.(--remaining);
@@ -684,7 +689,31 @@ function snapshotInboxFile(
   );
 }
 
-async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string>, result: InboxResult) {
+type HealthRead = {
+  parsed?: Awaited<ReturnType<typeof parseHealthInWorker>>;
+  errors: string[];
+  shortcut: boolean;
+};
+
+async function readHealthInbox(ws: Workspace, file: string): Promise<HealthRead> {
+  // 快捷指令导出的任何 .json，以及任何名字的 Apple 健康 .zip / .xml。
+  const shortcut = /\.json$/i.test(file);
+  try {
+    if (!shortcut && !/\.(zip|xml)$/i.test(file))
+      throw new KaituError("健康收件箱接受 Apple 健康导出的 .zip / .xml，或快捷指令的 .json", "BAD_INBOX");
+    const parsed = await parseHealthInWorker(ws.resolve(file), ws.timeZone(), shortcut);
+    return { parsed, errors: [], shortcut };
+  } catch (error) {
+    return { errors: [(error as Error).message], shortcut };
+  }
+}
+
+async function applyObserved(
+  ws: Workspace,
+  observed: ReadonlyMap<string, string>,
+  result: InboxResult,
+  health?: ReadonlyMap<string, HealthRead>,
+) {
   const ledger = inboxReceipts(ws);
   // 每份文件的 CLI 快照都会重建现状，批内不再为同一份文件额外重建一次。
   await batchOverview(ws, async () => {
@@ -699,23 +728,7 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
           result.pending.push(file);
           continue;
         }
-        let parsed: Awaited<ReturnType<typeof parseHealthInWorker>> | undefined;
-        // 快捷指令导出的任何 .json，以及任何名字的 Apple 健康 .zip / .xml。
-        const shortcut = /\.json$/i.test(file);
-        const errors: string[] = [];
-        try {
-          parsed =
-            shortcut || /\.(zip|xml)$/i.test(file)
-              ? await parseHealthInWorker(ws.resolve(file), ws.timeZone(), shortcut)
-              : undefined;
-          if (!parsed)
-            throw new KaituError(
-              "健康收件箱接受 Apple 健康导出的 .zip / .xml，或快捷指令的 .json",
-              "BAD_INBOX",
-            );
-        } catch (error) {
-          errors.push((error as Error).message);
-        }
+        const { parsed, errors, shortcut } = health?.get(file) ?? (await readHealthInbox(ws, file));
         if (!ws.exists(file) || stamp(ws, file) !== before) {
           result.pending.push(file);
           continue;
