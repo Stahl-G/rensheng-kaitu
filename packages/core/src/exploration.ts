@@ -1,7 +1,4 @@
-import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname, isAbsolute } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { isAbsolute } from "node:path";
 import { readDecisionTopics } from "./doing-page.js";
 import { KaituError, type ReadWarning, readIssue, readWarning } from "./errors.js";
 import { type ExperienceSource, readSourceContent } from "./experience-source.js";
@@ -110,8 +107,8 @@ function rows<T>(
 function revisionConflict(by: "user" | "agent") {
   return new KaituError(
     by === "agent"
-      ? "记录已更改或正在保存。请用 exploration_read 读取最新记录，核对后携带当前 expected_revision 再提交。"
-      : "记录已更改或正在保存。请读取最新版，核对后再修改。",
+      ? "记录已更改。请用 exploration_read 读取最新记录，核对后携带当前 expected_revision 再提交。"
+      : "记录已更改。请读取最新版，核对后再修改。",
     "CONFLICT",
   );
 }
@@ -129,8 +126,6 @@ function current<T extends ExplorationRecord>(
     throw revisionConflict(by);
   return record;
 }
-// The UI and stdio MCP can run in separate processes. SQLite releases the per-record
-// reservation on close or process exit. The JSONL remains the only record store.
 function updateExplorationRecord(
   ws: Workspace,
   type: string,
@@ -139,22 +134,11 @@ function updateExplorationRecord(
   patch: Record<string, unknown>,
   by: "user" | "agent",
 ) {
-  const key = createHash("sha256").update(type).update("\0").update(id).digest("hex");
-  const path = ws.resolve(`.kaitu/cache/exploration-locks/${key}.sqlite`, { internal: true });
-  mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
   try {
-    db.exec("BEGIN IMMEDIATE");
     return updateRecord(ws, type, id, patch, { by, expected_revision: revision });
   } catch (error) {
-    if (
-      (error instanceof KaituError && error.code === "CONFLICT") ||
-      (error instanceof Error && "errcode" in error && error.errcode === 5)
-    )
-      throw revisionConflict(by);
+    if (error instanceof KaituError && error.code === "CONFLICT") throw revisionConflict(by);
     throw error;
-  } finally {
-    db.close();
   }
 }
 
