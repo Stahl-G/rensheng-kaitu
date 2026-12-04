@@ -92,16 +92,14 @@ const MAP_EN: Record<string, string> = {
   修正已保存: "Correction saved",
   经历已隐藏: "Place hidden",
   隐藏已撤销: "Place restored",
-  "家乡 · 人生地图的起点": "Hometown · Your starting point",
+  家乡: "Hometown",
   关闭: "Close",
-  "⌂ 从这里出发": "⌂ Started here",
   从记忆生成: "Build from memories",
   重新读取: "Reload",
   撤销隐藏: "Undo hide",
   恢复这段经历: "Restore place",
-  "经历读取失败，请重试。": "Couldn’t load places. Try again.",
   "正在读取经历…": "Loading places…",
-  "地图工具 · 图层与时间": "Map tools · Layers and dates",
+  地图工具: "Map tools",
   经历连线: "Place routes",
   地图图层: "Map layers",
   显示方式: "View",
@@ -123,23 +121,28 @@ const MAP_EN: Record<string, string> = {
   地点待核对: "Place needs review",
   事实或时间待核对: "Fact or date needs review",
   人口暂无记录: "Population not recorded",
-  "没有候选城市，可修正地名。": "No candidate cities. Correct the place name.",
-  "这条记录是推测或日期仍在未来，核对后才计入已到访。":
-    "Review this inferred or future-dated record before counting it as a visited place.",
+  未找到匹配城市: "No matching cities",
+  尚未计入到访: "Not counted as visited",
   我的城市: "My cities",
   "这个筛选下暂无记录。": "No records match these filters.",
-  "⌂ 家乡 · 起点": "⌂ Hometown · Start",
   经历时间轴: "Place timeline",
-  生活的章节: "Chapters of life",
   人生起点: "Starting point",
-  查看家乡依据: "View hometown source",
   隐藏经历连线: "Hide place routes",
   显示经历连线: "Show place routes",
-  "城市级位置 · 连线表示经历顺序": "City-level locations · Lines follow the order of places",
+  找不到这条经历: "Record not found",
+  "这条经历已经更新，请重新读取后再修改": "This record changed. Reload before editing.",
+  这条经历并未隐藏: "This record is already visible.",
+  "这条经历已隐藏，请先撤销隐藏": "This record is hidden. Restore it before editing.",
+  "结束时间不能早于开始时间，请核对经历日期": "End date must be on or after the start date.",
+  请提供城市名和可选的国家代码: "Enter a city name. The country code is optional.",
+  "地点只接受城市名 name 和国家代码 country，坐标由城市表提供":
+    "Enter a city name and optional country code.",
+  找不到隐藏前的经历: "The original record could not be found.",
+  请选择待核对列表中的城市: "Choose a city from the review list.",
 };
 const cityId = cityKey;
 function dateLabel(value: string | undefined, precision: Experience["time_precision"], locale: Locale) {
-  if (!value || precision === "unknown") return locale === "en" ? "No records yet" : "暂无记录";
+  if (!value || precision === "unknown") return locale === "en" ? "Undated" : "时间不详";
   const [year, month, day] = value.split("-");
   if (precision === "year" || !month) return year;
   if (locale === "en")
@@ -249,7 +252,7 @@ function ExperienceDetails({
       )}
       {error && (
         <p role="alert" className={css.formError}>
-          {error}
+          {label(error)}
         </p>
       )}
       <button
@@ -345,7 +348,7 @@ export function MapPage({
       setError(err instanceof Error ? err.message : String(err));
     }
   };
-  const years = data ? experienceYears(data.experiences, data.asOf) : [];
+  const years = useMemo(() => (data ? experienceYears(data.experiences, data.asOf) : []), [data]);
   const invalidRange = year === "range" && !!from && !!to && from > to;
   const cities = useMemo(() => {
     if (!data) return [];
@@ -398,12 +401,17 @@ export function MapPage({
   );
 
   const homeId = home ? cityId(home) : null;
-  const timeline = cities
-    .flatMap((city) => city.experiences.map((item) => ({ city, item })))
-    .sort(
-      (a, b) =>
-        (a.item.start ?? "9999").localeCompare(b.item.start ?? "9999") || a.item.id.localeCompare(b.item.id),
-    );
+  const timeline = useMemo(
+    () =>
+      cities
+        .flatMap((city) => city.experiences.map((item) => ({ city, item })))
+        .sort(
+          (a, b) =>
+            (a.item.start ?? "9999").localeCompare(b.item.start ?? "9999") ||
+            a.item.id.localeCompare(b.item.id),
+        ),
+    [cities],
+  );
   const listedCities = showAllPlaces
     ? cities
     : cities.filter(
@@ -451,18 +459,20 @@ export function MapPage({
     return [...places.values()];
   }, [data, home]);
   const recordedCountries = new Set(recordedCities.map((place) => place.country).filter(Boolean)).size;
-  const travelCities = new Set(
-    (data?.experiences ?? [])
-      .filter(
-        (item) =>
-          !item.review &&
-          ["observed", "user_reported"].includes(item.fact_status) &&
-          ["travel", "visit"].includes(item.event_type) &&
-          data &&
-          experienceLayer(item, data.asOf) === "been",
+  const travelCities = useMemo(() => {
+    const places = new Set<string>();
+    for (const item of data?.experiences ?? []) {
+      if (
+        data &&
+        !item.review &&
+        ["observed", "user_reported"].includes(item.fact_status) &&
+        ["travel", "visit"].includes(item.event_type) &&
+        experienceLayer(item, data.asOf) === "been"
       )
-      .map((item) => cityId(item.place)),
-  ).size;
+        places.add(cityId(item.place));
+    }
+    return places.size;
+  }, [data]);
   useEffect(() => {
     setDetailLimit(30);
     if (!selectedId || !page.current) return;
@@ -484,7 +494,11 @@ export function MapPage({
   }, [selectedId, compact]);
   const dismiss = () => setSelected(null);
   const save = async (item: Experience, changes: ExperienceChanges) => {
-    await editExperience(item.id, changes, item.rev ?? 1);
+    try {
+      await editExperience(item.id, changes, item.rev ?? 1);
+    } catch (err) {
+      throw new Error(label(err instanceof Error ? err.message : String(err)));
+    }
     setNotice(label("修正已保存"));
     await refresh();
   };
@@ -552,10 +566,10 @@ export function MapPage({
             <h2 id="city-title">{city.place.name}</h2>
             <p className={css.secondary}>
               {city.home
-                ? label("家乡 · 人生地图的起点")
+                ? label("家乡")
                 : t(
                     `${city.place.country || "暂无记录"} · ${city.experiences.length} 段经历`,
-                    `${city.place.country || "Unknown country"} · ${city.experiences.length} ${city.experiences.length === 1 ? "place" : "places"}`,
+                    `${city.place.country || "Unknown country"} · ${city.experiences.length} ${city.experiences.length === 1 ? "record" : "records"}`,
                   )}
             </p>
           </div>
@@ -565,8 +579,6 @@ export function MapPage({
         </div>
         {city.home && (
           <section className={css.homeStory}>
-            <span className={css.homeBadge}>{label("⌂ 从这里出发")}</span>
-            <p>{home?.name}</p>
             <p className={css.source}>{t("来自个人档案", "From your profile")}</p>
             <button
               type="button"
@@ -595,7 +607,7 @@ export function MapPage({
           <button type="button" className={css.link} onClick={() => setDetailLimit((value) => value + 30)}>
             {t(
               `更多经历（${city.experiences.length - detailLimit}）`,
-              `More places (${city.experiences.length - detailLimit})`,
+              `More records (${city.experiences.length - detailLimit})`,
             )}
           </button>
         )}
@@ -635,7 +647,7 @@ export function MapPage({
         </button>
         {data && (
           <details className={css.review}>
-            <summary>{label("地图工具 · 图层与时间")}</summary>
+            <summary>{label("地图工具")}</summary>
             <div className={css.toolbar}>
               <label className={css.routeToggle}>
                 <input
@@ -769,7 +781,7 @@ export function MapPage({
       )}
       {error && (
         <p className={css.notice} role="alert">
-          {error}{" "}
+          {label(error)}{" "}
           <button type="button" className={css.link} onClick={() => void refresh()}>
             {label("重新读取")}
           </button>
@@ -816,9 +828,7 @@ export function MapPage({
         </details>
       )}
       {!data ? (
-        <output className={css.empty}>
-          {error ? label("经历读取失败，请重试。") : label("正在读取经历…")}
-        </output>
+        !error && <output className={css.empty}>{label("正在读取经历…")}</output>
       ) : (
         <>
           {(year !== "all" || enabled.length !== layers.length) && (
@@ -949,10 +959,8 @@ export function MapPage({
                             disabled={busy}
                             onClick={() => void resolve(item.id, candidate.geonameid)}
                           >
-                            <strong>{candidate.zh[0] || candidate.name}</strong>
-                            <span>
-                              {candidate.name} · {candidate.admin1 || label("暂无记录")} · {candidate.country}
-                            </span>
+                            <strong>{t(candidate.zh[0] || candidate.name, candidate.name)}</strong>
+                            <span>{[candidate.admin1, candidate.country].filter(Boolean).join(" · ")}</span>
                             <span>
                               {candidate.population > 0
                                 ? `${t("人口约", "Population about")} ${new Intl.NumberFormat(locale, {
@@ -965,9 +973,7 @@ export function MapPage({
                         ))
                       ) : (
                         <p className={css.secondary}>
-                          {item.review
-                            ? label("没有候选城市，可修正地名。")
-                            : label("这条记录是推测或日期仍在未来，核对后才计入已到访。")}
+                          {item.review ? label("未找到匹配城市") : label("尚未计入到访")}
                         </p>
                       )}
                     </div>
@@ -977,11 +983,11 @@ export function MapPage({
               {recordedCities.length > 0 && (
                 <dl className={css.journeyStats}>
                   <div>
-                    <dt>{t("座城市", "cities")}</dt>
+                    <dt>{t("座城市", recordedCities.length === 1 ? "city" : "cities")}</dt>
                     <dd>{recordedCities.length}</dd>
                   </div>
                   <div>
-                    <dt>{t("个国家", "countries")}</dt>
+                    <dt>{t("个国家", recordedCountries === 1 ? "country" : "countries")}</dt>
                     <dd>{recordedCountries || "—"}</dd>
                   </div>
                   <div>
@@ -992,7 +998,7 @@ export function MapPage({
               )}
               {(timeline.length > 0 || home) && (
                 <section className={css.timeline} aria-label={label("经历时间轴")}>
-                  <h2>{label("生活的章节")}</h2>
+                  <h2>{label("经历时间轴")}</h2>
                   <div className={css.timelineCards}>
                     {home && (
                       <button
@@ -1005,7 +1011,6 @@ export function MapPage({
                         <strong>
                           ⌂ {home.name} · {t("家乡", "Hometown")}
                         </strong>
-                        <small>{label("查看家乡依据")}</small>
                       </button>
                     )}
                     {timeline.slice(0, chapterLimit).map(({ city, item }) => (
@@ -1063,10 +1068,10 @@ export function MapPage({
                         </strong>
                         <span className={css.secondary}>
                           {item.home
-                            ? label("⌂ 家乡 · 起点")
+                            ? label("家乡")
                             : t(
                                 `${item.place.country || "暂无记录"} · ${item.experiences.length} 段经历`,
-                                `${item.place.country || "Unknown country"} · ${item.experiences.length} ${item.experiences.length === 1 ? "place" : "places"}`,
+                                `${item.place.country || "Unknown country"} · ${item.experiences.length} ${item.experiences.length === 1 ? "record" : "records"}`,
                               )}
                         </span>
                       </span>

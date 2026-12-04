@@ -1,17 +1,27 @@
-import { rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import fs, { rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import git from "isomorphic-git";
 import { expect, it } from "vitest";
 import * as packaged from "../dist/index.js";
 import {
+  DeferredSnapshot,
+  buildPhoneToday,
+  deferSnapshots,
   history,
+  historyDirectory,
   inboxNotes,
   listMemories,
   localDate,
+  observePhoneConsumer,
   parseFrontmatter,
+  phoneConsumerStatus,
   processInbox,
+  readOverviewPage,
   readRecords,
   readStatus,
+  selectPhoneConsumer,
   validateWorkspace,
 } from "../src/index.js";
 import { clonedWorkspace, tmp, workout } from "./helpers.js";
@@ -71,12 +81,16 @@ it("四种收件箱各一个带来源版本，混合记录保留合法行与错�
         .join("\n")}\n`,
     };
     for (const [name, text] of Object.entries(files)) ws.writeText(`inbox/agents/${name}`, text);
+    const outside = "me/separate-note.md";
+    ws.writeText(outside, "合成的其他改动");
     const before = await history(ws);
     const result = await processInbox(ws, { stableMs: 30 });
     expect(result.processed).toHaveLength(4);
     expect(result.notes).toHaveLength(1);
     const versions = await history(ws);
     expect(versions.length).toBe(before.length + 5);
+    expect(await history(ws, { path: outside })).toEqual([]);
+    expect(ws.readText(outside)).toBe("合成的其他改动");
     for (const source of ["digest-source", "records-source", "memory-source", "proposal-source"]) {
       expect(versions.slice(0, 5).filter((v) => v.message.includes(source))).toHaveLength(1);
     }
@@ -98,7 +112,11 @@ it("四种收件箱各一个带来源版本，混合记录保留合法行与错�
     expect(validateWorkspace(ws)).toEqual([]);
     const partial = "inbox/agents/partial.memory.json";
     ws.writeText(partial, '[{"type":"fact","name":"尚未完成"');
-    expect((await processInbox(ws, { stableMs: 20 })).notes).toHaveLength(1);
+    const partialResult = await processInbox(ws, { stableMs: 20 });
+    expect(partialResult.notes).toHaveLength(1);
+    const partialNote = partialResult.notes.map((path) => ws.readText(path)).join("");
+    expect(partialNote).toContain("JSON 格式错误");
+    expect(partialNote).toContain('[{"type":"fact","name":"尚未完成"');
     expect(listMemories(ws)).toHaveLength(1);
     expect(ws.exists(partial)).toBe(false);
     const afterPartial = await history(ws);
@@ -459,5 +477,175 @@ it("Agent 收件箱不能冒充用户或直接写目标，日程仍待确认并�
     expect(readRecords(ws, "task")).toHaveLength(1);
   } finally {
     rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("只在写队列外等待稳定，等待中新到或改写的原件留到下一轮", async () => {
+  const ws = await clonedWorkspace();
+  try {
+    const first = "inbox/agents/first.note.md";
+    const second = "inbox/agents/second.note.md";
+    ws.writeText(first, "first part");
+    let entered = false;
+    const scan = processInbox(ws, {
+      stableMs: 40,
+      write: (operation) => {
+        entered = true;
+        return operation();
+      },
+    });
+    expect(entered).toBe(false);
+    ws.writeText(first, "complete original");
+    ws.writeText(second, "arrived during observation");
+    expect((await scan).pending.sort()).toEqual([first, second]);
+    expect(entered).toBe(true);
+    expect((await processInbox(ws, { stableMs: 0 })).notes).toHaveLength(2);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("在两份文件之间让工作台写入，等待稳定时已报出数量", async () => {
+  const ws = await clonedWorkspace();
+  try {
+    const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
+    for (const file of files) ws.writeText(file, file);
+    const counts: number[] = [];
+    let interleaved = false;
+    const pending = processInbox(ws, {
+      stableMs: 0,
+      onProgress: (size) => {
+        counts.push(size);
+      },
+      write: async (operation) => {
+        const result = await operation();
+        if (files.filter((file) => ws.exists(file)).length === 1) {
+          ws.writeText("me/interleaved.md", "记一条");
+          interleaved = true;
+        }
+        return result;
+      },
+    });
+    expect(counts).toEqual([2]);
+    expect((await pending).notes).toHaveLength(2);
+    expect(counts).toEqual([2, 1, 0]);
+    expect(interleaved).toBe(true);
+    expect(ws.readText("me/interleaved.md")).toBe("记一条");
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("同名同原文的过期日程建议重送时复用回执，改过的内容仍可收进", async () => {
+  const ws = await clonedWorkspace();
+  const file = "inbox/agents/yesterday.proposal.json";
+  const submit = async (title: string) => {
+    ws.writeText(file, JSON.stringify({ date: "2000-01-01", title, start: "09:00", end: "09:30" }));
+    return processInbox(ws, { stableMs: 0 });
+  };
+  try {
+    const first = await submit("合成晨读");
+    expect(first.notes).toHaveLength(1);
+    expect(ws.readText(first.notes[0])).toContain("合成晨读");
+    const again = await submit("合成晨读");
+    expect(again.notes).toEqual([]);
+    expect(again.processed).toEqual([file]);
+    expect(inboxNotes(ws).filter((note) => note.content.includes("合成晨读"))).toHaveLength(1);
+    expect((await submit("合成午读")).notes).toHaveLength(1);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("轮前或两份之间暂停消费时将尚未收取的原件列入 pending", async () => {
+  const ws = await clonedWorkspace();
+  const files = ["one.note.md", "two.note.md"].map((name) => `inbox/agents/${name}`);
+  try {
+    const other = JSON.stringify({
+      ...buildPhoneToday(await readOverviewPage(ws), new Date().toISOString(), ws),
+      generator: { kind: "computer", device_id: randomUUID() },
+    });
+    for (const file of files) ws.writeText(file, file);
+    const result = await processInbox(ws, {
+      stableMs: 0,
+      write: async (operation) => {
+        const value = await operation();
+        if (files.filter((file) => ws.exists(file)).length === 1) observePhoneConsumer(ws, other);
+        return value;
+      },
+    });
+    expect(result.notes).toHaveLength(1);
+    expect(result.pending).toEqual(files.filter((file) => ws.exists(file)));
+    expect(result.pending).toHaveLength(1);
+    expect((await processInbox(ws, { stableMs: 0 })).pending).toEqual(result.pending);
+    const local = phoneConsumerStatus(ws).deviceId;
+    if (!local) throw new Error("缺少本机消费者标识");
+    selectPhoneConsumer(ws, local);
+    expect((await processInbox(ws, { stableMs: 0 })).notes).toHaveLength(1);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("原件归档后保留不同内容的冲突副本，不覆盖同一来源的简报", async () => {
+  const ws = await clonedWorkspace();
+  try {
+    const original = "inbox/agents/day.digest.md";
+    const copy = "inbox/agents/day (conflicted copy).digest.md";
+    const identical = "inbox/agents/day (2).digest.md";
+    const independent = "inbox/agents/independent 2.md";
+    const date = "2031-01-04";
+    const header = `---\ndate: ${date}\nagent: synthetic\n---\n`;
+    ws.writeText(original, `${header}original\n`);
+    ws.writeText(identical, `${header}original\n`);
+    ws.writeText(copy, `${header}different copy\n`);
+    expect((await processInbox(ws, { stableMs: 0 })).processed).toEqual([original]);
+    ws.writeText(independent, "independent numbered note");
+    const second = await processInbox(ws, { stableMs: 0 });
+    expect(second.processed).toEqual([]);
+    expect(second.notes).toHaveLength(1);
+    expect(second.notes.map((path) => ws.readText(path))).toEqual(["independent numbered note"]);
+    expect(ws.exists(independent)).toBe(false);
+    expect(ws.readText(identical)).toBe(`${header}original\n`);
+    expect(ws.readText(copy)).toBe(`${header}different copy\n`);
+    const digest = ws.readText(`feed/digests/${date}.md`);
+    expect(digest).toContain("original");
+    expect(digest).not.toContain("different copy");
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("后台收件版本保留提交时的共享文件内容，各自只归档本件", async () => {
+  const ws = await clonedWorkspace();
+  const queue: DeferredSnapshot[] = [];
+  const resume = deferSnapshots(ws, (_message, item) => {
+    if (item) queue.push(item);
+  });
+  const files = ["one.records.jsonl", "two.records.jsonl"];
+  try {
+    for (const file of files) {
+      ws.writeText(`inbox/agents/${file}`, JSON.stringify({ type: "workout", ...workout, agent: file }));
+    }
+    await processInbox(ws, { stableMs: 0 });
+  } finally {
+    resume();
+  }
+  expect(queue).toHaveLength(2);
+  ws.writeText("me/separate.md", "合成手工笔记");
+  const index = { fs, dir: ws.root, gitdir: historyDirectory(ws) };
+  await git.add({ ...index, filepath: "me/separate.md" });
+  const versions = await DeferredSnapshot.saveBatch(ws, queue);
+  expect(versions).toHaveLength(2);
+  expect(await git.listFiles(index)).toContain("me/separate.md");
+  expect(await git.resolveRef({ ...index, ref: "HEAD" })).toBe(versions[1]);
+  for (const [i, oid] of versions.entries()) {
+    expect(oid).toBeTruthy();
+    const repo = { fs, dir: ws.root, gitdir: historyDirectory(ws), oid: String(oid) };
+    const receipt = await git.readBlob({ ...repo, filepath: ".kaitu/inbox-records.json" });
+    const ledger = JSON.parse(Buffer.from(receipt.blob).toString());
+    expect(Object.keys(ledger).filter((name) => files.includes(name))).toEqual(files.slice(0, i + 1));
+    expect((await git.readCommit(repo)).commit.message).toContain(files[i]);
+    expect(await git.listFiles({ ...repo, ref: String(oid) })).not.toContain("me/separate.md");
   }
 });

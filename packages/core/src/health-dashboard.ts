@@ -1,13 +1,12 @@
 import { type ReadWarning, readIssue } from "./errors.js";
 import type { StoredRecord } from "./records.js";
 import { sleepStageMinutes, sleepStageTimeline, validSleepStages } from "./sleep-stages.js";
-import { localDate } from "./time.js";
+import { localDate, shiftDate } from "./time.js";
 
 const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+export const aiEstimated = (row: StoredRecord) => /nut.?ai|ai.?estim|ai.?估算/i.test(String(row.source));
 export const estimated = (row: StoredRecord) =>
-  Number(row.uncertainty) > 0 || /估算|estimate|caloriemate|nut.?ai/i.test(String(row.source));
-export const offset = (date: string, days: number) =>
-  new Date(Date.parse(`${date}T12:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+  Number(row.uncertainty) > 0 || aiEstimated(row) || /估算|estimate|caloriemate/i.test(String(row.source));
 
 /** Pure projection of already folded records. The caller owns reading, invalidation and publication. */
 export function buildHealthDashboard(
@@ -18,7 +17,7 @@ export function buildHealthDashboard(
   warnings: ReadWarning[],
 ) {
   const day = (ts: string) => localDate(new Date(ts), timeZone);
-  const dates = (count: number) => Array.from({ length: count }, (_, i) => offset(today, i + 1 - count));
+  const dates = (count: number) => Array.from({ length: count }, (_, i) => shiftDate(today, i + 1 - count));
   const rows = (type: string, field = "ts") =>
     (records[type] ?? [])
       .filter(
@@ -50,7 +49,7 @@ export function buildHealthDashboard(
   const metrics = [...groups.values()].map((group) => {
     const latest = group.at(-1) as StoredRecord;
     const kind = String(latest.kind);
-    const from = offset(today, ["weight", "body_fat"].includes(kind) ? -83 : -29);
+    const from = shiftDate(today, ["weight", "body_fat"].includes(kind) ? -83 : -29);
     const points = group.filter((r) => day(r.ts) >= from).map(point);
     const values = points
       .flatMap((p) => (typeof p.value === "number" ? [p.value] : []))
@@ -82,7 +81,7 @@ export function buildHealthDashboard(
   } | null = null;
   const heights = groups.get("height:cm") ?? [];
   for (const weight of [...(groups.get("weight:kg") ?? [])].reverse()) {
-    if (day(weight.ts) < offset(today, -83)) break;
+    if (day(weight.ts) < shiftDate(today, -83)) break;
     const height = heights.findLast((row) => {
       const value = number(row.value);
       return value !== null && value > 0 && Date.parse(row.ts) <= Date.parse(weight.ts);
@@ -125,7 +124,7 @@ export function buildHealthDashboard(
     };
   });
   const sleep = rows("sleep", "end")
-    .filter((row) => day(String(row.end)) >= offset(today, -364))
+    .filter((row) => day(String(row.end)) >= shiftDate(today, -364))
     .flatMap((row) => {
       const durationMin = number(row.duration_min);
       if (
@@ -164,7 +163,7 @@ export function buildHealthDashboard(
     valence: (moods.findLast((r) => day(r.ts) === date)?.valence as string | undefined) ?? null,
   }));
   const symptoms = rows("symptom")
-    .filter((r) => day(r.ts) >= offset(today, -13))
+    .filter((r) => day(r.ts) >= shiftDate(today, -13))
     .map((r) => ({
       id: r.id,
       ts: r.ts,
@@ -173,7 +172,7 @@ export function buildHealthDashboard(
       appetiteChange: typeof r.appetite_change === "string" ? r.appetite_change : null,
     }));
   const heartNotifications = rows("heart_notification")
-    .filter((r) => day(r.ts) >= offset(today, -29))
+    .filter((r) => day(r.ts) >= shiftDate(today, -29))
     .map((r) => ({ id: r.id, ts: r.ts, kind: String(r.kind) }));
   return { metrics, bmi, activity, sleep, mood, symptoms, heartNotifications };
 }

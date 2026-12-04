@@ -20,20 +20,20 @@ import { proposeBlock, writeDigest } from "./agent-tools.js";
 import { KaituError } from "./errors.js";
 import { hasFrontmatter, parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { parseHealthInWorker } from "./health-import.js";
-import { batchSnapshot, invalidateHistoryFile } from "./history.js";
+import { batchSnapshot, invalidateHistoryFile, withSnapshotWrites } from "./history.js";
 import { importBatch } from "./importers/batch.js";
 import { INBOX_FORMATS } from "./inbox-formats.js";
 import { availableInboxPath, findInboxNote, moveInboxFile, noteAgent, noteMetadata } from "./inbox-notes.js";
 import { type MemoryInput, importMemories, memoryInput, memoryType, normalizedMemory } from "./memory.js";
-import { observePhoneConsumer, phoneConsumerStatus } from "./organizer.js";
+import { ensurePhoneConsumer, observePhoneConsumer, phoneConsumerStatus } from "./organizer.js";
+import { batchOverview } from "./overview.js";
 import { applyPhoneActions, phoneInboxName } from "./phone-actions.js";
 import { writePhoneReceipts } from "./phone-receipts.js";
 import { type ExperienceInput, addExperiences } from "./places.js";
 import { recordReference, recordRejectionHelp } from "./record-reference.js";
 import { addRecords, deleteRecord } from "./records.js";
-import { placeholderOriginal } from "./sync-files.js";
 import { isoInZone, localDate, localTimeToInstant } from "./time.js";
-import type { Workspace } from "./workspace.js";
+import type { Workspace, WorkspaceWrite } from "./workspace.js";
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -74,10 +74,13 @@ function inboxContent(file: string, text: string): InboxContent {
   let value: unknown;
   try {
     value = JSON.parse(text);
-  } catch {
+  } catch (error) {
     // 也可能是没改后缀的 JSONL。
     const rows = parseLines();
-    return rows.length > 1 && rows.every(Boolean) ? { kind: "records", rows } : { kind: "note" };
+    if (rows.length > 1 && rows.every(Boolean)) return { kind: "records", rows };
+    if (file.endsWith(".memory.json") || file.endsWith(".proposal.json"))
+      throw new KaituError(`JSON 格式错误：${(error as Error).message}`, "BAD_INBOX");
+    return { kind: "note" };
   }
   const object =
     value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -108,14 +111,26 @@ function inboxContent(file: string, text: string): InboxContent {
 /** 记录文件的替换回执，以及 seen/ 命名空间下的原文重送回执。 */
 const RECEIPTS = ".kaitu/inbox-records.json";
 type Receipt = { agent: string; records: { type: string; id: string }[]; superseded?: true };
-const readReceipts = (ws: Workspace): Record<string, Receipt> =>
-  ws.exists(RECEIPTS) ? ws.readJson(RECEIPTS) : {};
+/** 收件箱锁内只有这一处写回执；落盘成功后才向下一份文件提供新状态。 */
+function inboxReceipts(ws: Workspace) {
+  let current: Record<string, Receipt> | undefined;
+  return {
+    read() {
+      current ??= ws.exists(RECEIPTS) ? ws.readJson<Record<string, Receipt>>(RECEIPTS) : {};
+      return current;
+    },
+    write(next: Record<string, Receipt>) {
+      ws.writeJson(RECEIPTS, next, { internal: true });
+      current = next;
+    },
+  };
+}
 const inboxHash = (file: string, text: string) =>
   createHash("sha256")
     .update(`${basename(file)}\0${text}`)
     .digest("hex");
 
-async function prepare(ws: Workspace, file: string, text: string) {
+async function prepare(ws: Workspace, file: string, text: string, ledger: ReturnType<typeof inboxReceipts>) {
   if (file.endsWith(".digest.md")) {
     if (text.startsWith("---") && !hasFrontmatter(text))
       throw new KaituError("简报 frontmatter 尚未写完", "INCOMPLETE_INBOX");
@@ -204,7 +219,7 @@ async function prepare(ws: Workspace, file: string, text: string) {
     const agents =
       [...new Set(rows.map((row) => sourceAgent(row?.agent ?? fileAgent)))].join("、") ||
       sourceAgent(header?.agent);
-    const receipts = readReceipts(ws);
+    const receipts = ledger.read();
     const previous = replaces ? receipts[basename(replaces)] : undefined;
     const refused = !replaces
       ? null
@@ -250,7 +265,7 @@ async function prepare(ws: Workspace, file: string, text: string) {
             next[replaced] = { agent: agents, records: [], superseded: true };
           else delete next[replaced];
         }
-        ws.writeJson(RECEIPTS, next, { internal: true });
+        ledger.write(next);
       },
     };
   }
@@ -342,8 +357,7 @@ async function prepare(ws: Workspace, file: string, text: string) {
   return undefined;
 }
 
-function stamp(ws: Workspace, file: string) {
-  const stat = statSync(ws.resolve(file));
+function stamp(ws: Workspace, file: string, stat = statSync(ws.resolve(file))) {
   return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 function saveNote(ws: Workspace, file: string, errors: string[] = [], agent?: string, attach = false) {
@@ -362,6 +376,7 @@ function saveNote(ws: Workspace, file: string, errors: string[] = [], agent?: st
       const existing = findInboxNote(ws, basename(file));
       if (existing) {
         rmSync(ws.resolve(file));
+        invalidateHistoryFile(ws, file);
         return existing;
       }
       const date = noteMetadata(bytes.toString("utf8")).date;
@@ -399,7 +414,10 @@ function saveNote(ws: Workspace, file: string, errors: string[] = [], agent?: st
       ].join("\n\n"),
     ),
   );
-  if (text !== null) rmSync(ws.resolve(file));
+  if (text !== null) {
+    rmSync(ws.resolve(file));
+    invalidateHistoryFile(ws, file);
+  }
   return target;
 }
 
@@ -439,22 +457,203 @@ function pullExternalHealthInbox(ws: Workspace) {
   }
 }
 
-export async function processInbox(ws: Workspace, options: { stableMs?: number } = {}) {
+type InboxResult = { processed: string[]; notes: string[]; pending: string[] };
+
+function* incomingFiles(ws: Workspace) {
+  for (const dir of ["inbox/agents", "inbox/health"]) {
+    if (!ws.exists(dir)) continue;
+    for (const entry of readdirSync(ws.resolve(dir), { withFileTypes: true })) {
+      // 隐藏文件（.DS_Store、占位用的 .gitkeep）不是交来的资料。
+      if (!entry.isFile() || entry.name.endsWith(".tmp") || entry.name.startsWith(".")) continue;
+      yield `${dir}/${entry.name}`;
+    }
+  }
+}
+
+const INBOX_STATE = ".kaitu/inbox-state.json";
+type InboxState = { lastProcessed?: string; conflicts?: string[] };
+
+function readInboxState(ws: Workspace): InboxState {
+  if (!ws.exists(INBOX_STATE)) return {};
+  try {
+    const state = ws.readJson<InboxState>(INBOX_STATE);
+    return state && typeof state === "object" && !Array.isArray(state) ? state : {};
+  } catch (error) {
+    if (error instanceof SyntaxError) return {};
+    throw error;
+  }
+}
+
+function stabilityDelay(newestChange: number, stableMs?: number) {
+  return stableMs ?? Math.min(1500, Math.max(0, newestChange + 1500 - Date.now()));
+}
+
+export async function processInbox(
+  ws: Workspace,
+  options: {
+    stableMs?: number;
+    write?: WorkspaceWrite;
+    onProgress?: (count: number) => void;
+  } = {},
+): Promise<InboxResult> {
+  if (!options.write) return processStableInbox(ws, options.stableMs);
+
+  // 工作台在队列外只记指纹；加锁、写入、存版本均由同一个工作区写队列执行。
+  const witness = new Map<string, string>();
+  let newestChange = 0;
+  for (const file of incomingFiles(ws)) {
+    const stat = statSync(ws.resolve(file), { throwIfNoEntry: false });
+    if (!stat) continue;
+    newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
+    witness.set(file, stamp(ws, file, stat));
+  }
+  if (witness.size) {
+    if (!phoneConsumerStatus(ws).paused) options.onProgress?.(witness.size);
+    await setTimeout(stabilityDelay(newestChange, options.stableMs));
+  }
+  const ready = new Map<string, string>();
+  const result = await options.write(() => processStableInbox(ws, options.stableMs, witness, ready));
+  let remaining = ready.size;
+  if (remaining !== witness.size) options.onProgress?.(remaining);
+  for (const entry of ready) {
+    // 让 HTTP 写请求有机会进入队列；每份重新取得收件箱锁并复核指纹。
+    await setTimeout(0);
+    // 健康导出只读不写，在队列外解析；写入前仍复核指纹。
+    const health =
+      entry[0].startsWith("inbox/health/") && !ws.isUnavailable(entry[0]) && !phoneConsumerStatus(ws).paused
+        ? new Map([[entry[0], await readHealthInbox(ws, entry[0])]])
+        : undefined;
+    await options.write(async () => {
+      if (phoneConsumerStatus(ws).paused) {
+        result.pending.push(entry[0]);
+        return;
+      }
+      const received = result.processed.length + result.notes.length;
+      const acquired = await withInboxLock(ws, async () => {
+        await applyObserved(ws, new Map([entry]), result, health);
+      });
+      if (!acquired) result.pending.push(entry[0]);
+      if (result.processed.length + result.notes.length > received) options.onProgress?.(--remaining);
+    });
+  }
+  if (result.processed.length || result.notes.length)
+    await options.write(async () => {
+      await withInboxLock(ws, async () => {
+        ws.writeJson(
+          INBOX_STATE,
+          { ...readInboxState(ws), lastProcessed: new Date().toISOString() },
+          { internal: true },
+        );
+        ensurePhoneConsumer(ws);
+      });
+    });
+  return result;
+}
+
+async function processStableInbox(
+  ws: Workspace,
+  stableMs?: number,
+  witness?: ReadonlyMap<string, string>,
+  ready?: Map<string, string>,
+) {
   const result = { processed: [] as string[], notes: [] as string[], pending: [] as string[] };
   observePhoneConsumer(ws, ws.exists("phone/today.json") ? ws.readText("phone/today.json") : undefined);
-  if (phoneConsumerStatus(ws).paused) return result;
+  if (phoneConsumerStatus(ws).paused) {
+    for (const file of incomingFiles(ws)) result.pending.push(file);
+    return result;
+  }
   pullExternalHealthInbox(ws);
   if (!["inbox/agents", "inbox/health", "inbox/rejected"].some((dir) => ws.exists(dir))) return result;
+  try {
+    await withInboxLock(ws, async () => {
+      if (ws.exists("inbox/rejected")) {
+        for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
+          if (!entry.isFile() || entry.name.endsWith(".error.txt")) continue;
+          const file = `inbox/rejected/${entry.name}`;
+          const receipt = `${file}.error.txt`;
+          await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
+            result.notes.push(saveNote(ws, file, ws.exists(receipt) ? [ws.readText(receipt)] : []));
+            if (ws.exists(receipt)) rmSync(ws.resolve(receipt));
+          });
+        }
+        for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
+            result.notes.push(saveNote(ws, `inbox/rejected/${entry.name}`));
+          });
+        }
+        if (!readdirSync(ws.resolve("inbox/rejected")).length)
+          rmSync(ws.resolve("inbox/rejected"), { recursive: true });
+      }
+      const unavailable = ws.unavailableFiles("inbox");
+      const observed = new Map<string, string>();
+      let newestChange = 0;
+      const state = readInboxState(ws);
+      const previousConflicts = new Set(
+        Array.isArray(state.conflicts) ? state.conflicts.filter((file) => typeof file === "string") : [],
+      );
+      const conflicts = new Set<string>();
+      for (const file of incomingFiles(ws)) {
+        if (previousConflicts.has(file)) {
+          conflicts.add(file);
+          continue;
+        }
+        if (ws.shouldSkipSyncFile(file)) {
+          if (ws.conflictCopy(file)) conflicts.add(file);
+          continue;
+        }
+        if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) {
+          result.pending.push(file);
+          continue;
+        }
+        if (file.startsWith("inbox/agents/") && ws.scanText(file) === undefined) continue;
+        const stat = statSync(ws.resolve(file));
+        newestChange = Math.max(newestChange, stat.mtimeMs, stat.ctimeMs);
+        const current = stamp(ws, file, stat);
+        if (witness && witness.get(file) !== current) {
+          result.pending.push(file);
+          continue;
+        }
+        observed.set(file, current);
+      }
+      // 先记住确实伴随原件出现的副本，再移走原件；普通编号文件只按本轮实际关联判定。
+      for (const file of previousConflicts) {
+        if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) conflicts.add(file);
+      }
+      if (
+        previousConflicts.size !== conflicts.size ||
+        [...conflicts].some((file) => !previousConflicts.has(file))
+      ) {
+        state.conflicts = conflicts.size ? [...conflicts] : undefined;
+        ws.writeJson(INBOX_STATE, state, { internal: true });
+      }
+      if (ready) {
+        for (const [file, fingerprint] of observed) ready.set(file, fingerprint);
+        return;
+      }
+      if (!observed.size) return;
+      // 已静置满观察窗口的文件直接复核指纹；新文件只等剩下的时间。
+      if (!witness) await setTimeout(stabilityDelay(newestChange, stableMs));
+      await applyObserved(ws, observed, result);
+      ws.writeJson(INBOX_STATE, { ...state, lastProcessed: new Date().toISOString() }, { internal: true });
+    });
+  } finally {
+    if (result.processed.length || result.notes.length) ensurePhoneConsumer(ws);
+  }
+  return result;
+}
+
+async function withInboxLock(ws: Workspace, operation: () => Promise<void>) {
   const lock = ws.resolve(".kaitu/cache/inbox.lock", { internal: true });
   mkdirSync(dirname(lock), { recursive: true });
   if (existsSync(lock)) {
     const pid = Number(readFileSync(lock, "utf8"));
-    if (!Number.isSafeInteger(pid) || pid <= 0) return result;
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
     try {
       process.kill(pid, 0);
-      return result;
+      return false;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return result;
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
       rmSync(lock, { force: true });
     }
   }
@@ -462,49 +661,62 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
   try {
     fd = openSync(lock, "wx", 0o600);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return result;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw error;
   }
   try {
     writeFileSync(fd, String(process.pid));
-    if (ws.exists("inbox/rejected")) {
-      for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
-        if (!entry.isFile() || entry.name.endsWith(".error.txt")) continue;
-        const file = `inbox/rejected/${entry.name}`;
-        const receipt = `${file}.error.txt`;
-        await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
-          result.notes.push(saveNote(ws, file, ws.exists(receipt) ? [ws.readText(receipt)] : []));
-          if (ws.exists(receipt)) rmSync(ws.resolve(receipt));
-        });
-      }
-      for (const entry of readdirSync(ws.resolve("inbox/rejected"), { withFileTypes: true })) {
-        if (!entry.isFile()) continue;
-        await batchSnapshot(ws, "Agent 迁入了旧收件箱待整理笔记", async () => {
-          result.notes.push(saveNote(ws, `inbox/rejected/${entry.name}`));
-        });
-      }
-      if (!readdirSync(ws.resolve("inbox/rejected")).length)
-        rmSync(ws.resolve("inbox/rejected"), { recursive: true });
-    }
-    const unavailable = ws.unavailableFiles("inbox");
-    const observed = new Map<string, string>();
-    for (const dir of ["inbox/agents", "inbox/health"]) {
-      if (!ws.exists(dir)) continue;
-      for (const entry of readdirSync(ws.resolve(dir), { withFileTypes: true })) {
-        // 隐藏文件（.DS_Store、占位用的 .gitkeep）不是交来的资料。
-        if (!entry.isFile() || entry.name.endsWith(".tmp") || entry.name.startsWith(".")) continue;
-        const file = `${dir}/${entry.name}`;
-        if (ws.conflictCopy(file) || placeholderOriginal(file)) continue;
-        if (unavailable.some((path) => file === path || file.startsWith(`${path}/`))) {
-          result.pending.push(file);
-          continue;
-        }
-        if (file.startsWith("inbox/agents/") && ws.scanText(file) === undefined) continue;
-        observed.set(file, stamp(ws, file));
-      }
-    }
-    if (!observed.size) return result;
-    await setTimeout(options.stableMs ?? 1500);
+    await operation();
+    return true;
+  } finally {
+    closeSync(fd);
+    rmSync(lock, { force: true });
+  }
+}
+
+function snapshotInboxFile(
+  ws: Workspace,
+  file: string,
+  message: string | (() => string),
+  operation: () => Promise<void>,
+) {
+  return withSnapshotWrites(ws, () =>
+    batchSnapshot(
+      ws,
+      () => `${typeof message === "function" ? message() : message}：${basename(file)}`,
+      operation,
+    ),
+  );
+}
+
+type HealthRead = {
+  parsed?: Awaited<ReturnType<typeof parseHealthInWorker>>;
+  errors: string[];
+  shortcut: boolean;
+};
+
+async function readHealthInbox(ws: Workspace, file: string): Promise<HealthRead> {
+  // 快捷指令导出的任何 .json，以及任何名字的 Apple 健康 .zip / .xml。
+  const shortcut = /\.json$/i.test(file);
+  try {
+    if (!shortcut && !/\.(zip|xml)$/i.test(file))
+      throw new KaituError("健康收件箱接受 Apple 健康导出的 .zip / .xml，或快捷指令的 .json", "BAD_INBOX");
+    const parsed = await parseHealthInWorker(ws.resolve(file), ws.timeZone(), shortcut);
+    return { parsed, errors: [], shortcut };
+  } catch (error) {
+    return { errors: [(error as Error).message], shortcut };
+  }
+}
+
+async function applyObserved(
+  ws: Workspace,
+  observed: ReadonlyMap<string, string>,
+  result: InboxResult,
+  health?: ReadonlyMap<string, HealthRead>,
+) {
+  const ledger = inboxReceipts(ws);
+  // 每份文件的 CLI 快照都会重建现状，批内不再为同一份文件额外重建一次。
+  await batchOverview(ws, async () => {
     for (const [file, before] of observed) {
       if (!ws.exists(file)) continue;
       if (stamp(ws, file) !== before) {
@@ -516,30 +728,15 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
           result.pending.push(file);
           continue;
         }
-        let parsed: Awaited<ReturnType<typeof parseHealthInWorker>> | undefined;
-        // 快捷指令导出的任何 .json，以及任何名字的 Apple 健康 .zip / .xml。
-        const shortcut = /\.json$/i.test(file);
-        const errors: string[] = [];
-        try {
-          parsed =
-            shortcut || /\.(zip|xml)$/i.test(file)
-              ? await parseHealthInWorker(ws.resolve(file), ws.timeZone(), shortcut)
-              : undefined;
-          if (!parsed)
-            throw new KaituError(
-              "健康收件箱接受 Apple 健康导出的 .zip / .xml，或快捷指令的 .json",
-              "BAD_INBOX",
-            );
-        } catch (error) {
-          errors.push((error as Error).message);
-        }
+        const { parsed, errors, shortcut } = health?.get(file) ?? (await readHealthInbox(ws, file));
         if (!ws.exists(file) || stamp(ws, file) !== before) {
           result.pending.push(file);
           continue;
         }
         let count = 0;
-        await batchSnapshot(
+        await snapshotInboxFile(
           ws,
+          file,
           () =>
             errors.length
               ? "Apple 健康文件转为待整理笔记"
@@ -568,7 +765,7 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
       const text = ws.readText(file);
       const phone = phoneInboxName.test(basename(file));
       if (phone && file.endsWith(".actions.jsonl")) {
-        await batchSnapshot(ws, "你在 iPhone 上处理了待办", async () => {
+        await snapshotInboxFile(ws, file, "你在 iPhone 上处理了待办", async () => {
           await applyPhoneActions(ws, file, text);
           moveInboxFile(ws, file, `inbox/processed/${localDate(new Date(), ws.timeZone())}`);
           result.processed.push(file);
@@ -579,8 +776,8 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
       // 用持久账本而非十四天的展示回执，重启及回执过期后仍不能重复入账。
       const seen = phone ? undefined : `seen/${inboxHash(file, text)}`;
       if (
-        (phone && file.endsWith(".records.jsonl") && readReceipts(ws)[basename(file)]) ||
-        (seen && readReceipts(ws)[seen])
+        (phone && file.endsWith(".records.jsonl") && ledger.read()[basename(file)]) ||
+        (seen && ledger.read()[seen])
       ) {
         moveInboxFile(ws, file, `inbox/processed/${localDate(new Date(), ws.timeZone())}`);
         result.processed.push(file);
@@ -593,7 +790,7 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
       let errors: string[] = [];
       if (!file.endsWith(".md") || file.endsWith(".digest.md")) {
         try {
-          prepared = await prepare(ws, file, text);
+          prepared = await prepare(ws, file, text, ledger);
           errors = prepared?.errors ?? [];
         } catch (error) {
           errors = [`${(error as Error).message}\n\n${INBOX_FORMATS}`];
@@ -613,8 +810,9 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
         metadata = Array.isArray(raw) ? (raw.find((row) => row?.agent) ?? metadata) : (raw ?? metadata);
       } catch {}
       const agent = prepared && "agent" in prepared ? prepared.agent : metadata.agent;
-      await batchSnapshot(
+      await snapshotInboxFile(
         ws,
+        file,
         () =>
           errors.length || !prepared
             ? `Agent（Drive 收件箱：${sourceAgent(agent)}）留了一条待整理笔记`
@@ -631,10 +829,8 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
           }
           const note = errors.length || !prepared;
           if (note) result.notes.push(saveNote(ws, file, errors, sourceAgent(agent)));
-          if (seen && applied) {
-            const receipts = readReceipts(ws);
-            receipts[seen] = { agent: sourceAgent(agent), records: [] };
-            ws.writeJson(RECEIPTS, receipts, { internal: true });
+          if (seen && (applied || (note && file.endsWith(".proposal.json")))) {
+            ledger.write({ ...ledger.read(), [seen]: { agent: sourceAgent(agent), records: [] } });
           }
           if (!note) {
             moveInboxFile(ws, file, `inbox/processed/${localDate(new Date(), ws.timeZone())}`);
@@ -653,10 +849,5 @@ export async function processInbox(ws: Workspace, options: { stableMs?: number }
           },
         ]);
     }
-    ws.writeJson(".kaitu/inbox-state.json", { lastProcessed: new Date().toISOString() }, { internal: true });
-    return result;
-  } finally {
-    closeSync(fd);
-    rmSync(lock, { force: true });
-  }
+  });
 }

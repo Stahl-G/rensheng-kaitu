@@ -23,6 +23,24 @@ import {
 import { userNavigation } from "../src/navigation.js";
 import { freshWorkspace, tmp } from "./helpers.js";
 
+it("ordered records remain fresh and independently mutable at the array boundary", async () => {
+  const ws = await freshWorkspace();
+  const input = { kind: "weight", value: 70, unit: "kg", source: "user" };
+  const initial = addRecord(ws, "metric", input, { now: new Date("2025-01-14T12:00:00Z") });
+  const file = ws.resolve(initial.file);
+  const old = new Date("2020-01-01T00:00:00Z");
+  utimesSync(file, old, old);
+  const read = () => readRecords(ws, "metric");
+  const first = read();
+  expect(first.pop()?.id).toBe(initial.record.id);
+  expect(read().at(-1)?.id).toBe(initial.record.id);
+  addRecord(ws, "metric", input, { now: new Date("2025-02-14T12:00:00Z") });
+  expect(read()).toHaveLength(2);
+  rmSync(file);
+  expect(read()).toHaveLength(1);
+  expect(read().some((row) => row.id === initial.record.id)).toBe(false);
+});
+
 it("每轮工作台读取更新类型定义，重复类型不读入，坏行仍区分只读与严格读取", async () => {
   const ws = await freshWorkspace();
   try {

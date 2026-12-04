@@ -2,7 +2,7 @@ import fs, { cpSync, existsSync, readFileSync, renameSync, writeFileSync } from 
 import { join, relative, resolve } from "node:path";
 import git from "isomorphic-git";
 import { describe, expect, it, vi } from "vitest";
-import { pendingWorkspaceFiles } from "../src/history.js";
+import { pendingWorkspaceFiles, withSnapshotWrites } from "../src/history.js";
 import {
   Workspace,
   addRecord,
@@ -235,6 +235,37 @@ describe("版本历史", () => {
     expect(readRecords(ws, "workout")).toHaveLength(1);
   });
 
+  it("路径恢复期间同目录之外发生的外部改写也进入恢复版本", async () => {
+    const ws = await clonedWorkspace();
+    const target = "me/restore-target.md";
+    const other = "handoffs/external-change.md";
+    ws.writeText(target, "old bytes");
+    ws.writeText(other, "original bytes");
+    const before = await snapshot(ws, "initial");
+    ws.writeText(target, "new bytes");
+    await snapshot(ws, "changed");
+    const write = ws.writeText.bind(ws);
+    const external = vi.spyOn(ws, "writeText").mockImplementation((path, data, options) => {
+      write(path, data, options);
+      if (path === target) writeFileSync(ws.resolve(other), "changed outside the app");
+    });
+    try {
+      const result = await restore(ws, before as string, { path: target });
+      expect(result.changed).toBe(1);
+      expect(ws.readText(target)).toBe("old bytes");
+      const { blob } = await git.readBlob({
+        fs,
+        dir: ws.root,
+        gitdir: historyDirectory(ws),
+        oid: result.oid as string,
+        filepath: other,
+      });
+      expect(Buffer.from(blob).toString()).toBe("changed outside the app");
+    } finally {
+      external.mockRestore();
+    }
+  });
+
   it("恢复二进制文件不损坏", async () => {
     const ws = await clonedWorkspace();
     const bytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0xff, 0x00, 0xfe, 0x80]);
@@ -284,4 +315,49 @@ it("旧版本库打开即迁移，历史不丢且可恢复，版本库不跟踪�
   await restore(opened, initial?.oid as string);
   expect(opened.readText("me/profile.md")).toMatch(/^# 档案/);
   expect(await isTracked(opened, ".kaitu/history.git/HEAD")).toBe(false);
+});
+
+it("新进程只提交这次写入的文件，别处的工作树和暂存区改动可另存", async () => {
+  const original = await clonedWorkspace();
+  const ws = new Workspace(original.root);
+  const external = "me/external-synthetic.md";
+  const staged = "me/staged-synthetic.md";
+  const owned = "me/owned-synthetic.md";
+  const initial = (await history(ws))[0]?.oid as string;
+  writeFileSync(ws.resolve(external), "别处编辑\n");
+  writeFileSync(ws.resolve(staged), "别处暂存\n");
+  const repo = { fs, dir: ws.root, gitdir: historyDirectory(ws) };
+  await git.add({ ...repo, filepath: staged });
+  const oid = await withSnapshotWrites(ws, async () => {
+    ws.writeText(owned, "本次写入\n");
+    return snapshot(ws, "本次写入");
+  });
+  const files = await git.listFiles({ ...repo, ref: oid as string });
+  expect(files).toContain(owned);
+  expect(files).not.toContain(staged);
+  expect(files).not.toContain(external);
+  expect(ws.readText(external)).toBe("别处编辑\n");
+  expect(await git.listFiles(repo)).toContain(staged);
+  const next = await snapshot(new Workspace(ws.root), "另存外部编辑");
+  expect(await git.listFiles({ ...repo, ref: next as string })).toEqual(
+    expect.arrayContaining([staged, external]),
+  );
+  await restore(ws, initial, { path: owned });
+  expect(ws.exists(owned)).toBe(false);
+  expect(ws.readText(external)).toBe("别处编辑\n");
+});
+
+it("从上一页末尾继续读取历史，新版本不会挤入旧页", async () => {
+  const ws = await clonedWorkspace();
+  for (const value of ["a", "b", "c"]) {
+    ws.writeText("me/cursor.md", value);
+    await snapshot(ws, value);
+  }
+  const page = await history(ws, { path: "me/cursor.md", limit: 2 });
+  expect(page.map((item) => item.message)).toEqual(["c", "b"]);
+  ws.writeText("me/cursor.md", "d");
+  await snapshot(ws, "d");
+  const older = await history(ws, { path: "me/cursor.md", before: page[1]?.oid, limit: 2 });
+  expect(older.map((item) => item.message)).toEqual(["a"]);
+  expect(await history(ws, { path: "me/cursor.md", before: older[0]?.oid, limit: 2 })).toEqual([]);
 });

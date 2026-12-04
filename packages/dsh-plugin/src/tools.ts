@@ -53,14 +53,23 @@ function parameters(properties: Record<string, unknown>, required: string[] = []
 }
 
 /** SDK 注册时不打开资料；主程序已经负责工作区准备，实际工具调用时仅打开它。 */
-export function applyDeferred(ctx: Context, config: Config = {}): MutationQueue {
-  return apply(ctx, config, () => new Workspace(config.workspace ?? defaultRoot(), { maintain: false }));
+export function applyDeferred(
+  ctx: Context,
+  config: Config & { hostSavesRecordVersions?: boolean } = {},
+): MutationQueue {
+  return apply(
+    ctx,
+    config,
+    () => new Workspace(config.workspace ?? defaultRoot(), { maintain: false }),
+    config.hostSavesRecordVersions === true,
+  );
 }
 
 export function apply(
   ctx: Context,
   config: Config = {},
   workspace?: Workspace | (() => Workspace),
+  hostSavesRecordVersions = false,
 ): MutationQueue {
   if (config.workspace !== undefined && !isAbsolute(config.workspace)) {
     throw new Error("workspace 必须是绝对路径");
@@ -180,6 +189,9 @@ export function apply(
         };
       const result = addRecord(ws, args.type, object(args.fields), { by: "agent" });
       const saved = { ok: true, id: result.record.id, file: result.file };
+      // The UI watches these originals and flushes them before switching roots or closing.
+      // Its SDK subprocess must not open a second writer on the same Git index.
+      if (hostSavesRecordVersions) return { ...saved, version: null, versionPending: true };
       try {
         const version = await snapshot(ws, `DeepSeek 对话写入：${args.type}`);
         return { ...saved, version };

@@ -31,8 +31,15 @@ import {
   noteMetadata,
 } from "./inbox-notes.js";
 import { type Locale, type Preferences, normalizeLocale, pick, readPreferences } from "./locale.js";
-import { type Memory, type MemoryInput, type MemoryType, importMemories, listMemories } from "./memory.js";
-import { listRecordTypes } from "./modules.js";
+import {
+  type Memory,
+  type MemoryInput,
+  type MemoryType,
+  importMemories,
+  listMemories,
+  normalizedMemory,
+} from "./memory.js";
+import { listModules, listRecordTypes } from "./modules.js";
 import { ONBOARDING_EN } from "./onboarding-en.js";
 import { type GoalOrigin, noteLine, upsertGoal } from "./plans.js";
 import {
@@ -56,7 +63,7 @@ import {
   stageUpload,
 } from "./ui-imports.js";
 import { ulid } from "./ulid.js";
-import { type Goal, type ModuleStatus, readWorkbench } from "./workbench.js";
+import { type Goal, type ModuleStatus, type TodayPlan, readWorkbenchInputs } from "./workbench.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
@@ -132,12 +139,12 @@ ChatGPT：那可以先选另外两个，排班项目等补到数据再加。`,
     {
       id: "chatgpt",
       name: "ChatGPT",
-      hint: "再到「设置 → 个性化 → 记忆 → 管理」，把列表也复制过来，ChatGPT 有时会漏掉几条。",
+      hint: "再到「设置 → 个性化 → 记忆 → 管理」，把列表也复制过来。",
     },
     { id: "claude", name: "Claude", hint: "开了记忆的话，把「设置」里的记忆内容也一起复制过来。" },
     { id: "gemini", name: "Gemini", hint: "把「保存的信息」页面里的内容也一起复制过来。" },
     { id: "doubao", name: "豆包", hint: "开了记忆的话，把设置里的记忆列表也一起复制过来。" },
-    { id: "other", name: "其他", hint: "粘贴常用 AI 的回答；未识别的行会保留原文。" },
+    { id: "other", name: "其他", hint: "" },
   ],
   prompt: `请把你记住的关于我的所有信息完整列出来，尽量保持原文，不要总结或省略。包括：
 1. 你保存的记忆条目
@@ -288,7 +295,7 @@ export type OnboardingSource = (typeof ONBOARDING.sources)[number]["id"];
 export type OnboardingAi = (typeof ONBOARDING.ais)[number]["id"];
 export interface OnboardingChoices {
   seen?: boolean;
-  /** 引导第一步选过资料放哪。 */
+  /** true：已确认或关闭位置选择；false：主动选择先写，稍后从今天处理。未参与的工作区不提示。 */
   storage?: boolean;
   starts?: OnboardingStart[];
   skipped?: (OnboardingSource | "memory" | "ai" | "plan")[];
@@ -371,6 +378,8 @@ export interface OnboardingMemoryPreview {
   candidates: MemoryCandidate[];
 }
 export interface OnboardingMemoryResult {
+  /** IDs from the preview that created records, in their original order. */
+  savedIds: string[];
   entries: Memory[];
   version: string | null;
   before: string | null;
@@ -752,9 +761,15 @@ export async function confirmOnboardingMemory(
       ),
       "BAD_ARGS",
     );
-  const goalsBefore = ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json").length : 0;
   const before = (await history(ws, { limit: 1 }))[0]?.oid ?? null;
-  let written = { entries: [] as Memory[], skipped: 0, projects: 0, directions: 0 };
+  let written = {
+    entries: [] as Memory[],
+    savedIds: [] as string[],
+    skipped: 0,
+    goals: 0,
+    projects: 0,
+    directions: 0,
+  };
   await batchSnapshot(
     ws,
     () => pick(locale, `从 ${aiInfo(preview.ai).name} 搬来资料`, `Imported from ${aiInfo(preview.ai).name}`),
@@ -762,34 +777,31 @@ export async function confirmOnboardingMemory(
       written = await writeImported(ws, routed, preview.ai, locale);
     },
   );
-  const goals = (ws.exists("me/goals.json") ? ws.readJson<Goal[]>("me/goals.json").length : 0) - goalsBefore;
   const latest = (await history(ws, { limit: 1 }))[0]?.oid ?? null;
   cancelOnboardingPreview(ws, token, options);
   return {
-    entries: written.entries,
+    ...written,
     version: latest !== before ? latest : null,
     before,
-    skipped: written.skipped,
-    goals,
-    projects: written.projects,
-    directions: written.directions,
   };
 }
 /** 把搬来的条目按去向写进记忆、目标、项目和方向；调用方负责快照。 */
 async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: OnboardingAi, locale: Locale) {
   const name = aiInfo(ai).name;
   const existing = new Set(listMemories(ws).map((entry) => withoutPrefix(entry.text.trim())));
-  const inputs = chosen
-    .filter((entry) => entry.target === "memory" && !existing.has(withoutPrefix(entry.text)))
-    .map(({ type, name: title, text }) => ({
-      type,
-      name: title,
-      text,
-      source: pick(locale, `从 ${name} 搬来`, `Imported from ${name}`),
-    }));
+  const memoryRows = chosen.filter(
+    (entry) => entry.target === "memory" && !existing.has(withoutPrefix(entry.text)),
+  );
+  const inputs = memoryRows.map(({ type, name: title, text }) => ({
+    type,
+    name: title,
+    text,
+    source: pick(locale, `从 ${name} 搬来`, `Imported from ${name}`),
+  }));
   const date = localDate(new Date(), ws.timeZone());
   const routed = chosen.filter((entry) => entry.target !== "memory");
   const result = await importMemories(ws, inputs, { by: `import:${ai}`, actor: `从 ${name} 搬来：` });
+  const saved = new Set(memoryRows.map((entry) => entry.id));
   // 搬进目标、项目、方向的原文整段留档：括号里的条件和记下的时间都能查回。
   if (routed.length)
     ws.writeText(
@@ -804,8 +816,13 @@ async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: Onboa
         routed.map((entry) => entry.original).join("\n"),
       ),
     );
-  for (const entry of chosen.filter((item) => item.target === "goal"))
-    upsertGoal(ws, entry.content, ai as GoalOrigin, date);
+  let goals = 0;
+  for (const entry of chosen.filter((item) => item.target === "goal")) {
+    if (upsertGoal(ws, entry.content, ai as GoalOrigin, date).created) {
+      goals++;
+      saved.add(entry.id);
+    }
+  }
   // 项目按完整内容判断是否重复；标题可以截短，但截短后撞名就加序号，不吞掉另一项。
   const known = listProjects(ws);
   const titles = new Set(known.map((project) => project.title));
@@ -841,6 +858,7 @@ async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: Onboa
       `${ws.readText(notes).trimEnd()}\n\n${pick(locale, `来源：从 ${name} 搬来（${date}）`, `Source: imported from ${name} (${date})`)}\n\n${entry.text}\n`,
     );
     projects++;
+    saved.add(entry.id);
   }
   const hasDirections = listRecordTypes(ws).some((ref) => ref.type === "direction");
   const directionTitles = new Set(
@@ -864,9 +882,12 @@ async function writeImported(ws: Workspace, chosen: MemoryCandidate[], ai: Onboa
       "user",
     );
     directions++;
+    saved.add(entry.id);
   }
   return {
     entries: result.entries,
+    savedIds: chosen.filter((entry) => saved.has(entry.id)).map((entry) => entry.id),
+    goals,
     skipped: chosen.filter((item) => item.target === "memory").length - inputs.length,
     projects,
     directions,
@@ -1019,39 +1040,99 @@ function hasCollectedMessages(ws: Workspace, dir = "inbox"): boolean {
       : entry.isFile() && /^channel-[a-f0-9]{64}\.note\.md$/.test(entry.name);
   });
 }
+function hasVisibleMemory(ws: Workspace): boolean {
+  if (!ws.exists("memory")) return false;
+  const files = readdirSync(ws.resolve("memory"), { withFileTypes: true });
+  for (const entry of files) {
+    const file = entry.name;
+    if (!entry.isFile() || !file.endsWith(".md") || file === "MEMORY.md" || file.startsWith(".")) continue;
+    if (ws.shouldSkipSyncFile(`memory/${file}`)) continue;
+    const memory = normalizedMemory(ws, file);
+    // A finite chain ending at a live memory without a predecessor has a visible head.
+    // Cycles, archived entries and linked files go through the complete reader.
+    if (memory && !memory.ended && !memory.replaces) return true;
+  }
+  return listMemories(ws).length > 0;
+}
+
 export function onboardingStatus(ws: Workspace, options: OnboardingOptions = {}): OnboardingStatus {
   const locale = normalizeLocale(options.locale);
   const content = onboardingContent(locale);
   const choices = localRead<LocalOnboardingChoices | null>(ws, "choices.json", null, options);
-  const data = readWorkbench(ws);
-  const count = (module: string) =>
-    data.modules
-      .filter((m) => m.def.id === module)
-      .flatMap((m) => Object.keys(m.def.records ?? {}))
-      .reduce((n, type) => n + (data.records[type]?.length ?? 0), 0);
+  const { read, readDocument } = readWorkbenchInputs(ws, new Set());
+  const recordTypes = listRecordTypes(ws);
+  const recordRows = new Map<string, ReturnType<typeof readRecords>>();
+  function records(type: string) {
+    const cached = recordRows.get(type);
+    if (cached) return cached;
+    const rows = recordTypes.some((ref) => ref.type === type)
+      ? read(type, () => readRecords(ws, type, { onError: () => {} }, recordTypes), [])
+      : [];
+    recordRows.set(type, rows);
+    return rows;
+  }
   const calendarFile = ws.resolve(".kaitu/calendar-subscriptions.json", { internal: true });
   const calendars: CalendarSubscription[] = existsSync(calendarFile)
     ? JSON.parse(readFileSync(calendarFile, "utf8"))
     : [];
   const collected = hasCollectedMessages(ws);
-  const sourceData: Record<OnboardingSource, boolean> = {
-    calendar: !!data.records.event?.length || calendars.some((subscription) => !!subscription.syncedAt),
-    health: count("health") + data.labs.length > 0,
-    finance: count("finance") > 0,
-    projects: data.projects.some((p) => p.links.length > 0 || !!p.github?.latest),
-    mail: collected || listChatFiles(ws).some((file) => readChat(ws, file).messages.length > 0),
-    news: data.feeds.feeds.length + data.feeds.keywords.length > 0 || count("feed") > 0,
-  };
+  const projects = read(
+    "项目",
+    () => listProjects(ws, { partial: true, onError: () => {} }).filter((project) => !project.error),
+    [],
+  );
   const required = new Set(
     (choices?.starts ?? []).flatMap((id) => [
       ...(ONBOARDING.starts.find((item) => item.id === id)?.sources ?? []),
     ]),
   );
+  function hasRecords(module: string) {
+    return listModules(ws).some(
+      (entry) =>
+        entry.def.id === module &&
+        Object.keys(entry.def.records ?? {}).some((type) => records(type).length > 0),
+    );
+  }
+  const sourceData: Record<OnboardingSource, () => boolean> = {
+    calendar: () => records("event").length > 0 || calendars.some((subscription) => !!subscription.syncedAt),
+    health: () =>
+      hasRecords("health") ||
+      (ws.exists("health/data/labs") &&
+        readdirSync(ws.resolve("health/data/labs"), { withFileTypes: true }).some((entry) => {
+          if (!entry.isFile() || !entry.name.endsWith(".json")) return false;
+          const file = `health/data/labs/${entry.name}`;
+          return (
+            ws.scanText(file) !== undefined &&
+            read(
+              file,
+              () => {
+                ws.readJson(file);
+                return true;
+              },
+              false,
+            )
+          );
+        })),
+    finance: () => hasRecords("finance"),
+    projects: () => projects.some((p) => p.links.length > 0 || !!p.github?.latest),
+    mail: () => collected || listChatFiles(ws).some((file) => readChat(ws, file).messages.length > 0),
+    news: () => {
+      const feeds = read(
+        "订阅源",
+        () => ws.readJson<{ feeds: unknown[]; keywords: string[] }>("feed/feeds.json"),
+        {
+          feeds: [],
+          keywords: [],
+        },
+      );
+      return feeds.feeds.length + feeds.keywords.length > 0 || hasRecords("feed");
+    },
+  };
   const sources = content.sources
     .filter((source) => required.has(source.id as OnboardingSource))
     .map((source) => ({
       ...source,
-      done: sourceData[source.id as OnboardingSource],
+      done: sourceData[source.id as OnboardingSource](),
       skipped: choices?.skipped?.includes(source.id as OnboardingSource) ?? false,
     }));
   const planText = ws.exists("NOW.md") ? ws.scanText("NOW.md") : undefined;
@@ -1060,9 +1141,7 @@ export function onboardingStatus(ws: Workspace, options: OnboardingOptions = {})
   // 剪贴板贴回的方向也记为 agent 写入，但那不算连接 AI；真正接入的 Agent 会写 ai.json。
   const ai =
     !!connected ||
-    Object.entries(data.records).some(
-      ([type, rows]) => type !== "direction" && rows.some((row) => row.by === "agent"),
-    );
+    recordTypes.some(({ type }) => type !== "direction" && records(type).some((row) => row.by === "agent"));
   const adopted = listTasks(ws, { status: "all" }).filter(isOnboardingTask);
   const live = adopted
     .filter((task) => task.status !== "cancelled")
@@ -1092,7 +1171,7 @@ export function onboardingStatus(ws: Workspace, options: OnboardingOptions = {})
     {
       id: "memory",
       title: content.checklist.memory,
-      done: data.memories.length > 0,
+      done: read("记忆", () => hasVisibleMemory(ws), false),
       action: { kind: "memory", target: "memory" },
     },
     {
@@ -1126,7 +1205,9 @@ export function onboardingStatus(ws: Workspace, options: OnboardingOptions = {})
       title: content.checklist.plan,
       done:
         !!plan.generated_at ||
-        data.now.data.blocks.some((block) => block.status === "confirmed" || block.status === "done"),
+        readDocument<TodayPlan>("NOW.md", { date: null, blocks: [] }).data.blocks.some(
+          (block) => block.status === "confirmed" || block.status === "done",
+        ),
       action: { kind: "plan", target: "plan" },
     },
   ].map((item) => ({
@@ -1139,8 +1220,8 @@ export function onboardingStatus(ws: Workspace, options: OnboardingOptions = {})
     calendars.length > 0 ||
     collected ||
     ws.unavailableFiles().length > 0 ||
-    data.projects.length > 0 ||
-    Object.values(data.records).some((rows) => rows.length > 0) ||
+    projects.length > 0 ||
+    recordTypes.some(({ type }) => records(type).length > 0) ||
     hasUserFiles(ws);
   return {
     locale,

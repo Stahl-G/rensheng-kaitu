@@ -10,6 +10,7 @@ import {
   readExperienceSource,
   readMe,
   readRecordRevisions,
+  readResume,
   uploadResume,
   validateWorkspace,
 } from "../src/index.js";
@@ -80,6 +81,7 @@ it("简历写进同一经历正本，保留页码；并行职位不合并，跨�
   try {
     const upload = await uploadResume(ws, "fictional-resume.pdf", pdf(text));
     expect(upload.pages[0]).toContain("Example Studio");
+    expect(readResume(ws, upload.file).data).toBe(pdf(text));
     const result = await importResume(ws, upload.file, JSON.stringify({ entries: rows }));
     expect(result).toMatchObject({ added: 3, duplicates: 0, pending: 0 });
     const career = readMe(ws).career;

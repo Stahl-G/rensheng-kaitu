@@ -4,7 +4,7 @@ import { localDate, parseTs } from "../time.js";
 import type { Workspace } from "../workspace.js";
 import { financeEffects, reconcileFinance } from "./accounting.js";
 import { bankNotificationCandidates } from "./bank-notifications.js";
-import { add, decimal, div, mul, neg, sub } from "./decimal.js";
+import { abs, add, decimal, div, mul, neg, sub } from "./decimal.js";
 import type {
   FinanceAccount,
   FinanceFxRate,
@@ -173,7 +173,15 @@ function accountBalance(a: FinanceAccount, transactions: FinanceTransaction[], a
     .filter((r) => r.reconciliation === "candidate_duplicate" || r.direction_unknown)
     .map((r) => `unreconciled:${r.id}`);
   return number(
-    missing.length ? null : rows.reduce((sum, r) => add(sum, r.amount), a.balance),
+    missing.length
+      ? null
+      : rows.reduce((balance, row) => {
+          // 信用卡的正余额表示欠款。消费为负现金流，还款本金另有独立类别。
+          if (a.kind !== "credit") return add(balance, row.amount);
+          if (row.category === "loan_repay") return sub(balance, abs(row.amount));
+          if (row.category === "loan_in") return add(balance, abs(row.amount));
+          return sub(balance, row.amount);
+        }, a.balance),
     [a.id, ...rows.map((r) => r.id)],
     missing,
   );

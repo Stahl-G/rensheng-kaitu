@@ -18,7 +18,7 @@
 
 它会在你的 GitHub 下建私有仓库 `kaitu-ai-memory`，本机对应的文件夹就是你的开图文件夹（已有开图资料就用原来那份，没有就新建 `~/kaitu-ai-memory`）。接着它会问你最近在推进什么，自己读项目写出进度和下一步，上传前给你看一次。做完给你一段话，贴给另一台电脑或另一个 Agent 就能接上。详见 [开图私人共享记忆](docs/guides/agent-memory/README.md)。
 
-不用 GitHub 也行：装下面的 App，第一次打开时选好存放位置（默认 `~/kaitu`）；以后想同步，在「设置 → GitHub 同步」连接或新建。命令行用户：`kaitu init ~/kaitu`。
+不用 GitHub 也行：装下面的 App，先写下一件事，资料默认存在本机。之后可在「今天」换存放位置或从 GitHub 恢复；以后想同步，在「设置 → 同步与备份 → GitHub 同步」连接或新建。命令行用户：`kaitu init ~/kaitu`。
 
 ## 下载
 
@@ -27,7 +27,7 @@
 | [macOS（Apple 芯片）](https://kaitu.si/download/) | 候选版，可日常使用 |
 | [Windows 10 / 11 x64](https://kaitu.si/download/#windows) | 先用 DSH 插件；0.1.1 独立 EXE 尚未完成验收，见 [docs/windows.md](docs/windows.md) |
 | iPhone | 内部 TestFlight 测试中，尚未公开 |
-| [DeepSeek Harness 插件](docs/dsh.md) | `kaitu dsh --install`，在 DSH 里用今天、开图、资料三页 |
+| [DeepSeek Harness 插件](docs/dsh.md) | 先打开一次 DSH 桌面应用，再运行 `kaitu dsh --install`；插件提供今天、开图、资料、问问四个入口 |
 
 全部版本见 [GitHub Releases](https://github.com/Stahl-G/rensheng-kaitu/releases)。
 
@@ -40,7 +40,7 @@
 | **资料** | 项目、健康、财务、知识与决策、记忆和原文记录，各自的详情、导入和历史 |
 | **问问** | 内置 AI 对话，读写你的开图资料；可以用自己的 API Key，也可以复用本机已登录的 Agent |
 
-第一次打开约三分钟：说出想改变的一件事，或者把 ChatGPT 等 AI 的记忆搬进来，核对一个目标和一个下一步就能开始。看资料、记原文不需要 AI 和 Key。
+第一次打开，在「今天」点「开始」，写下手头的一件事。不配 AI 也能自己填写目标和下一步，核对后点「采纳这个下一步」。回到「今天」就能看见刚才的下一步。也可以在个人档案搬入已有 AI 记忆，确认后留在个人档案查看结果。
 
 ## 怎么和你的 AI 接上
 
@@ -50,7 +50,7 @@
 - **MCP**：`kaitu mcp`，Claude Code 读工作区里的 `.mcp.json`，Codex 用 `codex mcp add kaitu -- kaitu mcp`。
 - **问问复用本机 Agent**：已登录的 Claude Code、Codex、OpenCode、Kimi Code、CodeBuddy 通过 ACP 接进问问，不用另填 Key。
 - **问问用 API Key**：DeepSeek（默认）、OpenAI、Claude、Gemini、Kimi、智谱等，模型列表从服务商实时获取。
-- **在原来的 AI 里继续**：「AI 与连接」生成一份资料包（目标、最近结果、下一步、项目），复制给任何 chatbot，回答贴回来再核对。
+- **在原来的 AI 里继续**：在「今天」点「带去别的 AI 聊」，先选带不带财务，再预览、删改资料包（目标、最近结果、下一步、项目）。点「复制资料包」后，自己粘贴给常用的 AI；它的回答可贴回来核对。
 - **电脑不在时**：云端 Agent 通过 GitHub 仓库或 Google Drive 往收件箱交东西，电脑回来后整理（见 [docs/cloud-relay.md](docs/cloud-relay.md)）。
 - **手机消息**：Telegram、微信、飞书、QQ 私聊记一句，电脑上实时出现（见 [docs/phone-channels.md](docs/phone-channels.md)）。
 
@@ -79,7 +79,7 @@
 
 ## 现在的状态
 
-开图还在首批试用前的打磨期，版本号是 `0.1.0-rc`。
+开图还在首批试用前的打磨期，源码对应的 CLI 版本见 [packages/cli/package.json](packages/cli/package.json)。
 
 - 本地文件夹、App 四个页面、问问、GitHub 同步、云端接力、手机消息通道已经可用，并在合成数据上验收过。
 - iPhone App 在内部测试；坚果云、飞书和 QQ 通道还缺真机实测。
@@ -87,7 +87,7 @@
 
 ## 开发
 
-需要 Node 22.19+ 与 pnpm。
+需要 Node.js 24.9.0 或更高版本，以及 pnpm 11。
 
 ```bash
 pnpm install

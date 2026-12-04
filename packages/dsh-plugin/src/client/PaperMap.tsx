@@ -58,7 +58,7 @@ export function PaperMap({
   const t = useT();
   const [mode, setMode] = useState<FootprintState>(options?.offline ? "history" : "now");
   const [ready, setReady] = useState(false);
-  const [detailStatus, setDetailStatus] = useState<"loading" | "offline" | "unavailable" | null>(null);
+  const [detailStatus, setDetailStatus] = useState<"offline" | "unavailable" | null>(null);
   const [cityZoom, setCityZoom] = useState(false);
   const [failure, setFailure] = useState(false);
   const container = useRef<HTMLDivElement>(null);
@@ -160,18 +160,10 @@ export function PaperMap({
       m: LibreMap,
       snapshot: Pick<
         typeof latest.current,
-        | "mode"
-        | "data"
-        | "cities"
-        | "cityNames"
-        | "previous"
-        | "t"
-        | "showRoutes"
-        | "selected"
-        | "showAllPlaces"
+        "mode" | "data" | "cities" | "cityNames" | "previous" | "t" | "showRoutes" | "showAllPlaces"
       > = latest.current,
     ) => {
-      const { mode, data, cities, cityNames, previous, t, showRoutes, selected, showAllPlaces } = snapshot;
+      const { mode, data, cities, cityNames, previous, t, showRoutes, showAllPlaces } = snapshot;
       const nameOf = (place: Place) => t(cityNames[String(place.geonameid)] ?? place.name, place.name);
       if (!m.getSource("footprint-cities")) return;
       const places = showAllPlaces
@@ -190,6 +182,7 @@ export function PaperMap({
           for (const date of [e.start, e.end]) if (date && /^\d{4}/.test(date)) years.add(date.slice(0, 4));
           yearsByCity.set(key, years);
         }
+      const lived = new Set(data.lived.map(cityKey));
       (m.getSource("footprint-cities") as GeoJSONSource).setData({
         type: "FeatureCollection",
         features: places.filter(coordinate).map((p) => ({
@@ -198,7 +191,7 @@ export function PaperMap({
             id: cityKey(p),
             name: nameOf(p),
             years: [...(yearsByCity.get(cityKey(p)) ?? [])].sort().join(" · "),
-            lived: data.lived.some((l) => cityKey(l) === cityKey(p)),
+            lived: lived.has(cityKey(p)),
           },
           geometry: { type: "Point", coordinates: [p.lng, p.lat] },
         })),
@@ -215,7 +208,6 @@ export function PaperMap({
             )
           : [],
       });
-      m.setFilter("footprint-selected", ["==", ["get", "id"], selected ?? ""]);
       if (coordinate(data.me)) meMarker.current?.setLngLat([data.me.lng, data.me.lat]).addTo(m);
       else meMarker.current?.remove();
       const meLabel = meMarker.current?.getElement().querySelector("span");
@@ -262,7 +254,7 @@ export function PaperMap({
     let styleGeneration = 0;
     let remoteAttempted = false;
     let remoteLoaded = false;
-    let detailSource: string | undefined;
+    const detailSource = "paper-water-detail";
     let attributionInitialized = false;
     let m: LibreMap | undefined;
     let remoteStyle: StyleSpecification | undefined;
@@ -274,29 +266,29 @@ export function PaperMap({
       controller?.abort();
       controller = undefined;
     };
-    const failDetails = () => {
-      if (disposed) return;
+    const removeDetails = () => {
       stopDetails();
       remoteLoaded = false;
       // Removing the optional sources also cancels pending tile requests.
       for (const id of ["paper-hillshade", "detail-river", "detail-water"])
         if (m?.getLayer(id)) m.removeLayer(id);
-      for (const id of ["paper-terrain", detailSource]) if (id && m?.getSource(id)) m.removeSource(id);
-      detailSource = undefined;
-      if (m?.getLayer("paper-relief")) m.setPaintProperty("paper-relief", "raster-opacity", 1);
+      for (const id of ["paper-terrain", detailSource]) if (m?.getSource(id)) m.removeSource(id);
+    };
+    const failDetails = () => {
+      if (disposed) return;
+      removeDetails();
       setDetailStatus(navigator.onLine ? "unavailable" : "offline");
     };
     const waitForDetails = () => {
-      if (detailTimer) return;
-      m?.setPaintProperty("paper-relief", "raster-opacity", 1);
-      setDetailStatus("loading");
+      if (disposed || detailTimer) return;
+      setDetailStatus(null);
       detailTimer = setTimeout(failDetails, 8000);
     };
     const details = async () => {
-      if (options?.offline) return;
+      if (disposed || options?.offline) return;
       if (!m || m.getZoom() < 5 || remoteAttempted || !m.isStyleLoaded()) return;
       if (!navigator.onLine) {
-        setDetailStatus(navigator.onLine ? "unavailable" : "offline");
+        setDetailStatus("offline");
         return;
       }
       remoteAttempted = true;
@@ -319,18 +311,16 @@ export function PaperMap({
           setDetailStatus(null);
           return;
         }
-        const vector = Object.entries(remoteStyle.sources).find(([, source]) => source.type === "vector");
-        if (!vector || vector[1].type !== "vector") throw new Error("Vector map unavailable");
-        const [id, source] = vector;
-        detailSource = id;
-        if (!m.getSource(id)) m.addSource(id, { ...source, minzoom: 5 });
+        const source = Object.values(remoteStyle.sources).find((source) => source.type === "vector");
+        if (!source) throw new Error("Vector map unavailable");
+        if (!m.getSource(detailSource)) m.addSource(detailSource, { ...source, minzoom: 5 });
         const water = color("--map-sea");
         if (!m.getLayer("detail-water"))
           m.addLayer(
             {
               id: "detail-water",
               type: "fill",
-              source: id,
+              source: detailSource,
               "source-layer": "water",
               minzoom: 5,
               filter: ["!=", ["get", "brunnel"], "tunnel"],
@@ -346,7 +336,7 @@ export function PaperMap({
             {
               id: "detail-river",
               type: "line",
-              source: id,
+              source: detailSource,
               "source-layer": "waterway",
               minzoom: 6,
               filter: ["all", ["==", ["get", "class"], "river"], ["!=", ["get", "brunnel"], "tunnel"]],
@@ -389,12 +379,16 @@ export function PaperMap({
         if (!request.signal.aborted && generation === styleGeneration) failDetails();
       }
     };
-    retryDetails.current = () => {
-      if (disposed || detailTimer) return;
+    const retry = () => {
+      if (disposed) return;
+      // A source can retain missing tiles without raising an error (404).
+      // Recreate optional sources on reconnect rather than reusing that cache.
+      removeDetails();
       remoteAttempted = false;
       remoteStyle = undefined;
       void details();
     };
+    retryDetails.current = retry;
     const loadStyle = () => {
       cityPopup.current?.remove();
       ++styleGeneration;
@@ -425,10 +419,12 @@ export function PaperMap({
             ],
           }
         : (structuredClone(isDark() ? dark : light) as StyleSpecification);
+      // Local z0–3 paper tiles stay visible when overzoomed at city level.
+      // Optional layers never replace the base: MapLibre may report a source
+      // as loaded even when the viewport has no tiles (for example, tile 404s).
       const relief = style.layers.find((layer) => layer.id === "paper-relief");
       if (relief?.type === "raster") relief.paint = { ...relief.paint, "raster-opacity": 1 };
       remoteLoaded = false;
-      detailSource = undefined;
       m?.setStyle(style, { diff: false });
     };
     try {
@@ -522,20 +518,10 @@ export function PaperMap({
         if (
           detailTimer &&
           remoteLoaded &&
-          detailSource &&
           instance.isSourceLoaded(detailSource) &&
           instance.isSourceLoaded("paper-terrain")
         ) {
           stopDetails();
-          instance.setPaintProperty("paper-relief", "raster-opacity", [
-            "interpolate",
-            ["linear"],
-            ["zoom"],
-            5,
-            1,
-            7,
-            0,
-          ]);
           setDetailStatus(null);
         }
       };
@@ -561,8 +547,9 @@ export function PaperMap({
         void details();
       });
       m.on("error", (e) => {
-        if ("sourceId" in e && e.sourceId === "paper-earth") setFailure(true);
-        else failDetails();
+        if (!("sourceId" in e)) return;
+        if (e.sourceId === "paper-earth") setFailure(true);
+        else if (e.sourceId === detailSource || e.sourceId === "paper-terrain") failDetails();
       });
       const popup = new Popup({ closeButton: false, closeOnClick: false, offset: 12 });
       cityPopup.current = popup;
@@ -602,12 +589,8 @@ export function PaperMap({
     const resize = new ResizeObserver(() => m?.resize());
     resize.observe(el);
     const offline = () => failDetails();
-    const online = () => {
-      remoteAttempted = false;
-      void details();
-    };
     window.addEventListener("offline", offline);
-    window.addEventListener("online", online);
+    window.addEventListener("online", retry);
     return () => {
       disposed = true;
       retryDetails.current = null;
@@ -615,15 +598,34 @@ export function PaperMap({
       observer.disconnect();
       resize.disconnect();
       window.removeEventListener("offline", offline);
-      window.removeEventListener("online", online);
+      window.removeEventListener("online", retry);
       meMarker.current?.remove();
       originLabel.current?.remove();
       cityPopup.current?.remove();
       cityPopup.current = null;
       meMarker.current = null;
       map.current = null;
-      m?.remove();
-      if (!options?.workerUrl) URL.revokeObjectURL(worker);
+      const release = () => {
+        try {
+          m?.remove();
+        } finally {
+          if (!options?.workerUrl) URL.revokeObjectURL(worker);
+        }
+      };
+      // 同一容器重新初始化时先完整释放旧地图。切页移除了容器，先让新页面画出一帧。
+      if (!m || el.isConnected || document.hidden) {
+        release();
+      } else {
+        const frame = requestAnimationFrame(() => {
+          document.removeEventListener("visibilitychange", onHide);
+          setTimeout(release, 0);
+        });
+        function onHide() {
+          cancelAnimationFrame(frame);
+          release();
+        }
+        document.addEventListener("visibilitychange", onHide, { once: true });
+      }
     };
   }, [update, options]);
   const cameraKey = JSON.stringify(
@@ -645,7 +647,7 @@ export function PaperMap({
     if (map.current && ready && cameraKey) camera();
   }, [cameraKey, ready, camera]);
   useEffect(() => {
-    if (map.current && ready)
+    if (map.current)
       update(map.current, {
         mode,
         data,
@@ -653,45 +655,61 @@ export function PaperMap({
         cityNames,
         previous,
         t,
-        selected,
         showRoutes,
         showAllPlaces,
       });
-  }, [mode, data, cities, cityNames, previous, t, selected, showRoutes, showAllPlaces, ready, update]);
+  }, [mode, data, cities, cityNames, previous, t, showRoutes, showAllPlaces, update]);
+  useEffect(() => {
+    const m = map.current;
+    if (m?.getLayer("footprint-selected"))
+      m.setFilter("footprint-selected", ["==", ["get", "id"], selected ?? ""]);
+  }, [selected]);
   const empty =
     mode === "now" ? !data.me : mode === "history" ? !data.history.length : !data.possible.length || !data.me;
   return (
     <section className={css.mapPane} aria-label={t("足迹地图", "Footprint map")}>
       <div ref={container} className={css.map} />
-      {!empty && (
+      {!empty && !failure && (
         <div className={css.stateCaption}>
-          <h1>
-            {mode === "now"
-              ? t("我在这里。", "I am here.")
-              : mode === "history"
-                ? t("这些经历组成了我。", "These places shaped me.")
-                : t("还有许多生活等待探索。", "There is more life to explore.")}
-          </h1>
-          <p>
-            {t(
-              `住过 ${data.lived.length} 个城市 · 去过 ${data.travelled.length} 个`,
-              `Lived in ${data.lived.length} cities · Visited ${data.travelled.length}`,
-            )}
-          </p>
-          {showAllPlaces && <p>{t("已叠加全部城市", "All city records overlaid")}</p>}
           {mode === "now" && data.me && (
             <p>
-              {t(cityNames[String(data.me.geonameid)] ?? data.me.name, data.me.name)} ·{" "}
-              {t("最近的居住记录", "Latest residence record")}
+              {t("最近居住记录（城市）", "Latest recorded city")} ·{" "}
+              {t(cityNames[String(data.me.geonameid)] ?? data.me.name, data.me.name)}
+            </p>
+          )}
+          {mode !== "possible" && (
+            <p>
+              {t(
+                `住过 ${data.lived.length} 个城市 · 去过 ${data.travelled.length} 个`,
+                `Lived in ${data.lived.length} ${data.lived.length === 1 ? "city" : "cities"} · Visited ${data.travelled.length}`,
+              )}
+            </p>
+          )}
+          {mode === "possible" && (
+            <p>
+              {t(
+                `${data.possible.length} 个目的地`,
+                `${data.possible.length} ${data.possible.length === 1 ? "destination" : "destinations"}`,
+              )}
             </p>
           )}
           {mode === "history" && data.undated > 0 && (
             <p>
               {t(
                 `另有 ${data.undated} 段居住记录未注明时间`,
-                `${data.undated} residences with unspecified dates`,
+                `${data.undated} undated residence ${data.undated === 1 ? "record" : "records"}`,
               )}
             </p>
+          )}
+          {mode === "possible" && showRoutes && (
+            <ul className={css.routeLegend} aria-label={t("经历连线", "Routes")}>
+              {data.routes.features.some((route) => route.properties.kind === "planned") && (
+                <li>{t("计划", "Planned")}</li>
+              )}
+              {data.routes.features.some((route) => route.properties.kind === "suggested") && (
+                <li className={css.suggestedRoute}>{t("AI 建议", "AI suggestion")}</li>
+              )}
+            </ul>
           )}
         </div>
       )}
@@ -699,17 +717,14 @@ export function PaperMap({
         <div className={css.stateEmpty}>
           <p>
             {failure
-              ? t(
-                  "底图暂时无法显示，城市记录仍可查看。",
-                  "The map is unavailable. Your city records are still accessible.",
-                )
+              ? t("底图加载失败", "Map failed to load")
               : mode === "now"
-                ? t("还没有确定此刻的城市。", "Your current city is not yet known.")
+                ? t("现居城市待确认", "Current city unconfirmed")
                 : mode === "history"
-                  ? t("还没有有时间依据的居住记录。", "No dated residence records yet.")
+                  ? t("暂无有日期的居住记录", "No dated residences")
                   : !data.me
-                    ? t("先确定从哪里出发。", "Choose a starting city first.")
-                    : t("还没有想去的地方。", "No places to explore yet.")}
+                    ? t("出发城市待确认", "Starting city unconfirmed")
+                    : t("暂无目的地", "No destinations yet")}
           </p>
           <button
             type="button"
@@ -720,30 +735,17 @@ export function PaperMap({
               ? t("显示城市列表", "Show city list")
               : mode === "history"
                 ? t("从照片或记忆里找", "Find in photos or memories")
-                : t("加一个", "Add one")}
+                : mode === "now" || !data.me
+                  ? t("设置现居城市", "Set current city")
+                  : t("添加目的地", "Add destination")}
           </button>
         </div>
       )}
-      {cityZoom && detailStatus && (
+      {cityZoom && (detailStatus === "offline" || detailStatus === "unavailable") && (
         <output className={css.mapNotice}>
-          {detailStatus === "loading"
-            ? t("正在加载城市细节…", "Loading city details…")
-            : detailStatus === "offline"
-              ? t(
-                  "需要联网才能看城市细节 · 全球底图仍可浏览",
-                  "Connect to view city details · The global map remains available",
-                )
-              : t(
-                  "城市细节暂不可用 · 全球底图仍可浏览",
-                  "City details are temporarily unavailable · The global map remains available",
-                )}
-          {detailStatus !== "offline" && (
-            <button
-              type="button"
-              className={css.control}
-              disabled={detailStatus === "loading"}
-              onClick={() => retryDetails.current?.()}
-            >
+          {t("离线底图", "Offline basemap")}
+          {detailStatus === "unavailable" && (
+            <button type="button" className={css.control} onClick={() => retryDetails.current?.()}>
               {t("重试城市细节", "Retry city details")}
             </button>
           )}
@@ -790,18 +792,9 @@ export function PaperMap({
           −
         </button>
         <button type="button" className={css.listToggle} onClick={onShowList}>
-          {t("城市与工具", "Cities and tools")}
+          {t("城市列表", "City list")}
         </button>
       </fieldset>
-      {!empty && (
-        <span className={css.routeKey}>
-          {mode === "now"
-            ? t("城市级位置 · 现居记录", "City-level record · Current residence")
-            : mode === "possible"
-              ? t("虚线 计划 · 点线 AI 建议", "Dashed: planned · Dotted: AI suggestions")
-              : t("居住来路 · 连线表示居住经历顺序", "Residence history · Lines follow residence records")}
-        </span>
-      )}
     </section>
   );
 }

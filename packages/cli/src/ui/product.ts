@@ -106,6 +106,7 @@ export async function productRequest(
   calendarPush = new CalendarPush(calendarPushStore(ws)),
   write: WorkspaceWrite = (operation) => operation(),
   services?: ProductServices,
+  pendingVersionMessage?: string,
 ): Promise<unknown> {
   const text = (i: number) => {
     if (typeof args[i] !== "string") throw new KaituError("缺少有效参数", "BAD_ARGS");
@@ -202,7 +203,13 @@ export async function productRequest(
       return restore(ws, text(0));
     case "moveStorage": {
       if (typeof args[1] !== "boolean") throw new KaituError("缺少存放方式", "BAD_ARGS");
-      return moveWorkspace(ws, text(0), args[1], (args[2] ?? undefined) as SyncProvider | undefined);
+      return moveWorkspace(
+        ws,
+        text(0),
+        args[1],
+        (args[2] ?? undefined) as SyncProvider | undefined,
+        pendingVersionMessage,
+      );
     }
     case "onboardingMatterOrganize":
       return organizeOnboardingMatter(ws, text(0), ask, locale(1), write);

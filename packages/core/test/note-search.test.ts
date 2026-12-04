@@ -1,8 +1,42 @@
 import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import { expect, it, vi } from "vitest";
 import { deferSnapshots, readLearning, restore, saveLearningCheckin, startLearning } from "../src/index.js";
 import { disposeNoteIndex, searchLibraryNotes } from "../src/note-search.js";
-import { freshWorkspace } from "./helpers.js";
+import { Workspace } from "../src/workspace.js";
+import { tmp } from "./helpers.js";
+
+// Observe the real index listener after its own callback. The event deadline covers
+// delivery, not a synchronous SQLite rebuild on a busy disk.
+const events = vi.hoisted(() => ({ observed: undefined as ((path: string | null) => void) | undefined }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    watch: (...args: Parameters<typeof fs.watch>) => {
+      const watcher = fs.watch(...args);
+      const dir = basename(String(args[0]));
+      watcher.on("change", (_event, file) => {
+        const name = file ? String(file).replaceAll("\\", "/") : null;
+        events.observed?.(name && ["learning", "decisions"].includes(dir) ? `${dir}/${name}` : name);
+      });
+      return watcher;
+    },
+  };
+});
+
+async function externalChange(paths: string[], change: () => void) {
+  let delivered = false;
+  events.observed = (path) => {
+    if (path === null || paths.some((file) => path === file || file.startsWith(`${path}/`))) delivered = true;
+  };
+  try {
+    change();
+    await vi.waitFor(() => expect(delivered, `No filesystem event for ${paths.join(" / ")}`).toBe(true));
+  } finally {
+    events.observed = undefined;
+  }
+}
 
 function lifecycle(context: { onTestFailed: (callback: () => void) => void }) {
   const started = performance.now();
@@ -18,7 +52,7 @@ function lifecycle(context: { onTestFailed: (callback: () => void) => void }) {
 it("正常保存的学习正文可搜索并打开所属主题，后续保存和仅正文更新会刷新索引", async (context) => {
   const mark = lifecycle(context);
   mark("setup.begin");
-  const ws = await freshWorkspace();
+  const ws = new Workspace(tmp());
   mark("workspace.ready");
   const failures: unknown[] = [];
   deferSnapshots(ws, () => {});
@@ -83,7 +117,7 @@ it("正常保存的学习正文可搜索并打开所属主题，后续保存和�
 it("学习正文外部修改、删除和版本恢复保持一致，索引与摘要去掉密钥和本机路径", async (context) => {
   const mark = lifecycle(context);
   mark("setup.begin");
-  const ws = await freshWorkspace();
+  const ws = new Workspace(tmp());
   mark("workspace.ready");
   const failures: unknown[] = [];
   try {
@@ -109,23 +143,20 @@ it("学习正文外部修改、删除和版本恢复保持一致，索引与摘�
     expect(await searchLibraryNotes(ws, "syntheticSearchFixture")).toEqual([]);
     mark("index.search");
     expect(await searchLibraryNotes(ws, "private-body.txt")).toEqual([]);
-    writeFileSync(ws.resolve(notes), "外部改为合成雨林正文。");
     mark("index.observe-change");
-    await vi.waitFor(async () => {
-      mark("index.search");
-      expect(await searchLibraryNotes(ws, "合成雨林正文")).toHaveLength(1);
-      mark("index.search");
-      expect(await searchLibraryNotes(ws, "合成恢复正文")).toEqual([]);
-    });
-    rmSync(ws.resolve(notes));
+    await externalChange([notes], () => writeFileSync(ws.resolve(notes), "外部改为合成雨林正文。"));
+    expect(await searchLibraryNotes(ws, "合成雨林正文")).toHaveLength(1);
+    expect(await searchLibraryNotes(ws, "合成恢复正文")).toEqual([]);
     mark("index.observe-change");
-    await vi.waitFor(async () => expect(await searchLibraryNotes(ws, "合成雨林正文")).toEqual([]));
+    await externalChange([notes], () => rmSync(ws.resolve(notes)));
+    expect(await searchLibraryNotes(ws, "合成雨林正文")).toEqual([]);
     mark("history.restore");
     await restore(ws, saved.version as string, { path: notes });
     expect((await searchLibraryNotes(ws, "合成恢复正文"))[0]?.file).toBe(file);
-    rmSync(ws.resolve(`learning/${topic.topic}`), { recursive: true });
     mark("index.observe-change");
-    await vi.waitFor(async () => expect(await searchLibraryNotes(ws, "合成恢复正文")).toEqual([]));
+    const dir = `learning/${topic.topic}`;
+    await externalChange([dir, file, notes], () => rmSync(ws.resolve(dir), { recursive: true }));
+    expect(await searchLibraryNotes(ws, "合成恢复正文")).toEqual([]);
     mark("history.restore");
     await restore(ws, saved.version as string, { path: `learning/${topic.topic}` });
     expect((await searchLibraryNotes(ws, "合成恢复正文"))[0]?.file).toBe(file);
@@ -149,7 +180,7 @@ it("学习正文外部修改、删除和版本恢复保持一致，索引与摘�
 it("正文索引支持中英文、转义、修改、重命名和删除，热搜索不读资料文件", async (context) => {
   const mark = lifecycle(context);
   mark("setup.begin");
-  const ws = await freshWorkspace();
+  const ws = new Workspace(tmp());
   mark("workspace.ready");
   const failures: unknown[] = [];
   const file = "decisions/synthetic/STATUS.md";
@@ -170,14 +201,16 @@ it("正文索引支持中英文、转义、修改、重命名和删除，热搜�
     expect(await searchLibraryNotes(ws, "海边")).toEqual([]);
     mark("index.search");
     expect(await searchLibraryNotes(ws, "山间")).toHaveLength(1);
-    renameSync(ws.resolve("decisions/synthetic"), ws.resolve("decisions/renamed"));
+    const oldDir = "decisions/synthetic";
+    const newDir = "decisions/renamed";
     mark("index.observe-change");
-    await vi.waitFor(async () =>
-      expect((await searchLibraryNotes(ws, "山间"))[0]?.file).toBe("decisions/renamed/STATUS.md"),
+    await externalChange([oldDir, newDir], () => renameSync(ws.resolve(oldDir), ws.resolve(newDir)));
+    expect((await searchLibraryNotes(ws, "山间"))[0]?.file).toBe(`${newDir}/STATUS.md`);
+    mark("index.observe-change");
+    await externalChange([newDir, `${newDir}/STATUS.md`], () =>
+      rmSync(ws.resolve(newDir), { recursive: true }),
     );
-    rmSync(ws.resolve("decisions/renamed"), { recursive: true });
-    mark("index.observe-change");
-    await vi.waitFor(async () => expect(await searchLibraryNotes(ws, "山间")).toEqual([]));
+    expect(await searchLibraryNotes(ws, "山间")).toEqual([]);
   } catch (error) {
     failures.push(error);
   } finally {
@@ -193,4 +226,24 @@ it("正文索引支持中英文、转义、修改、重命名和删除，热搜�
   }
   if (failures.length > 1) throw new AggregateError(failures, "Note search body and cleanup failed");
   if (failures.length) throw failures[0];
+});
+
+it("短中文词在截断前按相关度排序，同一主题的分词命中只出现一次", async () => {
+  const ws = new Workspace(tmp());
+  const file = "learning/z/STATUS.md";
+  try {
+    for (let i = 0; i < 50; i++) {
+      ws.writeText(`learning/a-${i}/STATUS.md`, "# 夜间观察\n\n星图。");
+    }
+    ws.writeText(file, "# 星图\n\n天文观测心得。");
+    ws.writeText("learning/z/notes.md", "月面记录与星图。");
+    const matches = await searchLibraryNotes(ws, "星图");
+    expect(matches).toHaveLength(50);
+    expect(matches[0]?.file).toBe(file);
+    for (const query of ["天文 月面", "天文观测 月面记录", "观测天文"]) {
+      expect((await searchLibraryNotes(ws, query)).map((result) => result.file)).toEqual([file]);
+    }
+  } finally {
+    await disposeNoteIndex(ws);
+  }
 });

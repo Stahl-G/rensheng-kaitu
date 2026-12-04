@@ -55,6 +55,40 @@ async function setup(prepareHome = false) {
   cleanup.push(ui.close);
   return { ws, ui };
 }
+it("日历附件预览后确认导入，回执带导入前版本", async () => {
+  const { ws, ui } = await setup();
+  const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+  const calendar = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN:VEVENT",
+    "UID:synthetic-attachment",
+    `DTSTART:${day}T090000Z`,
+    `DTEND:${day}T100000Z`,
+    "SUMMARY:合成日程",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const headers = { "X-Kaitu": "1", Origin: ui.url };
+  const preview = await fetch(`${ui.url}/api/import/preview?source=ics&name=Example.ics`, {
+    method: "POST",
+    headers,
+    body: calendar,
+  });
+  expect(preview.status).toBe(200);
+  const body = await preview.json();
+  expect(body.preview).toMatchObject({ added: 1 });
+  const response = await fetch(`${ui.url}/api/import/confirm`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ token: body.token }),
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ before: expect.any(String), result: { added: 1 } });
+  expect(readRecords(ws, "event")).toContainEqual(
+    expect.objectContaining({ title: "合成日程", calendar: "Example" }),
+  );
+});
 it("拒绝错误 Host、缺少 X-Kaitu 或非本机 Origin 的写操作", async () => {
   const { ws, ui } = await setup(true);
   const home = await fetch(`${ui.url}/api/product/home`, {

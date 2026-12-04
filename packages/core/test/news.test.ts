@@ -182,3 +182,94 @@ it("Agent 新闻只交标题和链接也收下：发布方按网址补，via 记
     rmSync(ws.root, { recursive: true, force: true });
   }
 });
+
+it("查询参数和片段尾部的斜线属于链接，带备用来源的原样重投不追加修订", async () => {
+  const ws = await freshWorkspace();
+  try {
+    const original = {
+      title: "两种路线索引",
+      url: "https://example.com/routes?view=city/",
+      sources: [{ name: "社区镜像", url: "https://mirror.example.com/routes" }],
+    };
+    const first = addRecord(ws, "news_item", original);
+    expect(first.record.url).toBe(original.url);
+    expect(addRecord(ws, "news_item", original).record).toEqual(first.record);
+    const other = addRecord(ws, "news_item", {
+      title: "另一种索引",
+      url: original.url.slice(0, -1),
+    });
+    expect(other.record.id).not.toBe(first.record.id);
+    const fragment = "https://example.com/routes#section/";
+    expect(addRecord(ws, "news_item", { title: "片段", url: fragment }).record.url).toBe(fragment);
+    const extra = {
+      name: "项目镜像",
+      url: "https://project.example.com/routes",
+    };
+    const updated = addRecord(ws, "news_item", {
+      ...original,
+      sources: [...original.sources, extra],
+    });
+    expect(updated.record).toMatchObject({
+      id: first.record.id,
+      rev: 2,
+      sources: expect.arrayContaining([extra]),
+    });
+    expect(addRecord(ws, "news_item", original).record).toEqual(updated.record);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("资讯页以工作区日期展示 跨日的原文时间，保留存档时区和精度", async () => {
+  const ws = await freshWorkspace();
+  try {
+    const timestamp = "2026-12-01T16:02:00.123Z";
+    const { record } = addRecord(ws, "news_item", {
+      title: "午夜步行记录",
+      url: "https://example.com/midnight",
+      published_at: timestamp,
+    });
+    addRecord(ws, "news_item", {
+      title: "未标出版时间",
+      url: "https://example.com/late",
+      ts: timestamp,
+    });
+    const news = readNews(ws, new Date("2026-12-02T01:00:00+08:00"));
+    expect(news.others.map((row) => row.published_at ?? row.ts)).toEqual([
+      "2026-12-02T00:02:00.123+08:00",
+      "2026-12-02T00:02:00.123+08:00",
+    ]);
+    expect(readRecords(ws, "news_item").find((row) => row.id === record.id)?.published_at).toBe(timestamp);
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});
+
+it("资讯窗口按发布时间和工作区日期筛选，跨月投递的记录保留原有顺序", async () => {
+  const ws = await freshWorkspace("America/Los_Angeles");
+  try {
+    const rows = [
+      ["early", "2026-12-01T01:00:00Z", "2026-11-28T07:59:59Z"],
+      ["boundary", "2026-12-01T02:00:00Z", "2026-11-28T08:00:00Z"],
+      ["future", "2026-11-01T12:00:00Z", "2026-12-01T07:31:00Z"],
+      ["scheduled", "2026-10-01T12:00:00Z", "2026-12-01T07:00:00Z"],
+    ] as const;
+    for (const [title, ts, published_at] of rows) {
+      addRecord(ws, "news_item", {
+        title,
+        url: `https://example.com/${title}`,
+        ts,
+        published_at,
+        via: "rss",
+      });
+    }
+    const now = new Date("2026-12-01T07:30:00Z");
+    for (const partial of [true, false]) {
+      const news = readNews(ws, now, { partial });
+      expect(news.others.map((row) => row.title)).toEqual(["scheduled", "boundary"]);
+      expect(news.sources).toEqual({ rss: 2 });
+    }
+  } finally {
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});

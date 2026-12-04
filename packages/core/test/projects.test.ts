@@ -9,12 +9,43 @@ import {
   addRecord,
   createProject,
   listProjects,
+  projectStatusFiles,
   readProject,
   readRecords,
   setProject,
   syncProject,
 } from "../src/index.js";
 import { freshWorkspace, tmp } from "./helpers.js";
+
+it("项目列表和状态索引共用同一份状态，外部改写后重新读取", async () => {
+  const ws = await freshWorkspace();
+  const slug = "synthetic";
+  const file = `projects/${slug}/STATUS.md`;
+  const log = `projects/${slug}/log.md`;
+  try {
+    ws.writeText(file, "---\ngithub:\n  repo: example/synthetic\n---\n");
+    ws.writeText(log, "## 2026-10-01\n记录\n");
+    const stable = new Date(Date.now() - 60_000);
+    for (const path of [file, log]) fs.utimesSync(join(ws.root, path), stable, stable);
+    const reads = vi.spyOn(ws, "readText");
+    expect(listProjects(ws, { slug })[0]).toMatchObject({
+      title: slug,
+      github: { repo: "example/synthetic" },
+      lastLogDate: "2026-10-01",
+    });
+    expect(projectStatusFiles(ws)).toContainEqual({ file, module: "项目" });
+    for (const path of [file, log]) {
+      expect(reads.mock.calls.filter(([name]) => name === path)).toHaveLength(1);
+    }
+
+    fs.writeFileSync(join(ws.root, file), "---\ntitle: 已改名\n---\n");
+    expect(projectStatusFiles(ws)).toContainEqual({ file, module: "已改名" });
+    expect(listProjects(ws, { slug })[0]).toMatchObject({ title: "已改名", github: null });
+  } finally {
+    vi.restoreAllMocks();
+    fs.rmSync(ws.root, { recursive: true, force: true });
+  }
+});
 
 it("项目七日指标在后续读取换时区和跨午夜时重新按当地日期汇总", async () => {
   const ws = await freshWorkspace("UTC");
@@ -92,8 +123,20 @@ it("正文 glob、Markdown 和 docx 混合计数，重复同步修订当天记�
     const first = await syncProject(ws, slug, { now: new Date("2026-10-14T04:00:00Z") });
     expect(first.issues).toEqual([]);
     expect(first.metrics[0]?.value).toBe(14);
-    fs.appendFileSync(join(manuscript, "chapter.md"), "\n星海 one more\n");
-    await syncProject(ws, slug, { now: new Date("2026-10-15T04:00:00Z") });
+    const reads = vi.spyOn(fs, "readFileSync");
+    const chapterReads = () => {
+      const paths = reads.mock.calls.map(([file]) => file);
+      return paths.filter((file) => String(file).startsWith(manuscript));
+    };
+    try {
+      await syncProject(ws, slug, { now: new Date("2026-10-14T05:00:00Z") });
+      expect(chapterReads()).toEqual([]);
+      fs.appendFileSync(join(manuscript, "chapter.md"), "\n星海 one more\n");
+      await syncProject(ws, slug, { now: new Date("2026-10-15T04:00:00Z") });
+      expect(chapterReads()).toEqual([join(manuscript, "chapter.md")]);
+    } finally {
+      reads.mockRestore();
+    }
     fs.appendFileSync(join(manuscript, "chapter.md"), "继续\n");
     const last = await syncProject(ws, slug, { now: new Date("2026-10-15T05:00:00Z") });
     expect(last.issues).toEqual([]);

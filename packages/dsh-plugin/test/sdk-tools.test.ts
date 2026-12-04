@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
 import * as core from "@kaitu/core";
 import { afterEach, expect, test, vi } from "vitest";
+import type { AskService } from "../../cli/src/ui/ask.js";
+import { startUi } from "../../cli/src/ui/server.js";
+import { observeSnapshots } from "../../cli/test/snapshot-completion.js";
 import { clonedWorkspace } from "../../core/test/helpers.js";
 import type { ToolDefinition } from "../src/dsh.js";
 // @ts-expect-error Desktop entry points are native ESM.
@@ -84,5 +87,72 @@ test("first data tool opens the selected workspace once and preserves file and c
     expect(open).toHaveBeenCalledTimes(1);
   } finally {
     await ctx.fiber.dispose();
+  }
+});
+
+test("hosted records survive a stopped SDK and are versioned in the source workspace on activation", async ({
+  signal,
+}) => {
+  const source = await clonedWorkspace();
+  const next = await clonedWorkspace();
+  const record = async (date: string) => {
+    const { ctx, tools } = context();
+    try {
+      apply(ctx, { workspace: source.root, hostSavesRecordVersions: true });
+      return (await tools.get("kaitu_add_record")?.execute(
+        {
+          type: "workout",
+          fields: {
+            ts: date,
+            exercise: "synthetic",
+            sets: 1,
+            reps: 1,
+            weight_kg: 5,
+            session_id: "synthetic",
+          },
+        },
+        { signal: new AbortController().signal },
+      )) as { ok: boolean; id: string; file: string; version: string | null; versionPending?: boolean };
+    } finally {
+      await ctx.fiber.dispose();
+    }
+  };
+  // The original survives even if the previous host exited before its scheduled snapshot.
+  const first = await record("2031-03-03T10:00:00+08:00");
+  expect(first).toMatchObject({ ok: true, version: null, versionPending: true });
+  expect(source.readText(first.file)).toContain(first.id);
+  expect(await core.isTracked(source, first.file)).toBe(false);
+  const active = new core.Workspace(source.root);
+  let finalRecord: Promise<Awaited<ReturnType<typeof record>>> | undefined;
+  const ask = {
+    // Simulate the last accepted tool finishing while its SDK is being stopped.
+    prepareRelocation: async () => {
+      finalRecord = record("2031-04-04T10:00:00+08:00");
+      await finalRecord;
+    },
+    relocate: () => {},
+    close: async () => {},
+  } as AskService;
+  const commits = observeSnapshots(active, signal);
+  const ui = await startUi(active, { port: 0, open: false, ask, snapshotDelayMs: 20 });
+  try {
+    await commits.next();
+    expect(await core.isTracked(source, first.file)).toBe(true);
+    const activate = await fetch(`${ui.url}/api/product/workspaceBackup`, {
+      method: "POST",
+      headers: { "X-Kaitu": "1", Origin: ui.url },
+      body: JSON.stringify(["activate", { root: next.root }]),
+    });
+    expect(activate.status).toBe(200);
+    expect(active.root).toBe(next.root);
+    if (!finalRecord) throw new Error("SDK shutdown did not finish the accepted tool");
+    const second = await finalRecord;
+    expect(second).toMatchObject({ ok: true, version: null, versionPending: true });
+    expect(await core.isTracked(source, second.file)).toBe(true);
+    expect(source.readText(second.file)).toContain(second.id);
+    expect(next.exists(second.file)).toBe(false);
+  } finally {
+    await commits.close();
+    await ui.close();
   }
 });

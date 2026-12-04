@@ -10,6 +10,7 @@ import {
   addTask,
   createProject,
   defaultRoot,
+  deferSnapshots,
   disableSync,
   doctor,
   enableDrive,
@@ -17,6 +18,8 @@ import {
   history,
   historyDirectory,
   initWorkspace,
+  invalidateHistoryFile,
+  linkProject,
   mcpToken,
   moveWorkspace,
   pendingWorkspaceFiles,
@@ -32,6 +35,7 @@ import {
   validateWorkspace,
 } from "../src/index.js";
 import { requestICloudDownload, syncInventory } from "../src/sync-files.js";
+import * as validation from "../src/validate.js";
 import { tmp, workout } from "./helpers.js";
 
 it("iCloud 往返保持数据、历史、密钥与项目，自定义目录仍可识别且拒绝跨云迁移", async () => {
@@ -103,6 +107,234 @@ it("iCloud 往返保持数据、历史、密钥与项目，自定义目录仍可
   } finally {
     download.mockRestore();
     Object.defineProperty(process, "platform", platform);
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("relocation commits both roots before its receipt even when ordinary UI saves are deferred", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const task = await createProject(ws, { title: "Synthetic project", kind: "personal" });
+    const queued: string[] = [];
+    const stop = deferSnapshots(ws, (message) => queued.push(message));
+    try {
+      await linkProject(ws, task.slug, { role: "folder", path: join(old, "learning") });
+      expect(queued.length).toBeGreaterThan(0);
+      const file = `${readProject(ws, task.slug).dir}/STATUS.md`;
+      await moveWorkspace(ws, dest, false, "local", queued.join("；"));
+      // Read actual immutable objects at HEAD and its parent without draining the UI timer.
+      const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+      const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+      const after = await git.readCommit({ ...io, oid });
+      const parent = after.commit.parent[0];
+      expect(parent).toBeTruthy();
+      const before = await git.readCommit({ ...io, oid: parent });
+      expect(before.commit.message).toContain("迁移资料前保存");
+      expect(after.commit.message).toContain("你更换了资料存放位置");
+      expect(
+        Buffer.from((await git.readBlob({ ...io, oid: parent, filepath: file })).blob).toString(),
+      ).toContain(join(old, "learning"));
+      expect(Buffer.from((await git.readBlob({ ...io, oid, filepath: file })).blob).toString()).toContain(
+        join(dest, "learning"),
+      );
+      expect(readdirSync(old)).toEqual(["WORKSPACE-MOVED.md"]);
+    } finally {
+      stop();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a clean local rename still commits both checkpoints, reusing the original Git tree", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const [initial] = await history(ws);
+    if (!initial) throw new Error("missing initial checkpoint");
+    const prior = initial.oid;
+    const result = await moveWorkspace(ws, dest, false, "local");
+    const io = { fs, dir: result.path, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { commit: after } = await git.readCommit({ ...io, oid });
+    const { commit: before } = await git.readCommit({ ...io, oid: after.parent[0] });
+    expect(after.message).toContain("你更换了资料存放位置");
+    expect(before.message).toContain("迁移资料前保存");
+    expect(before.parent).toEqual([prior]);
+    expect(after.tree).toBe(before.tree);
+    expect(await snapshot(ws, "ordinary autosave")).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a same-size outside edit during rename reaches the destination tree while watchers are stopped", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    ws.writeText("learning/probe.md", "source");
+    // The preceding UI save may end with a watcher event without a filename.
+    invalidateHistoryFile(ws, "工作区");
+    const status = vi.spyOn(git, "statusMatrix");
+    // Another process holding the open file can edit it during the hand-off.
+    const real = git.commit;
+    const writing = vi.spyOn(git, "commit").mockImplementation(async (options) => {
+      const result = await real(options);
+      if (options.dir === old && options.message.includes("迁移资料前保存"))
+        writeFileSync(join(old, "learning/probe.md"), "target");
+      return result;
+    });
+    try {
+      await moveWorkspace(ws, dest, false, "local");
+      const destination = status.mock.calls.find(([args]) => args.dir === dest)?.[0];
+      expect(destination?.filepaths).toContain("learning/probe.md");
+      expect(destination?.filepaths).not.toContain("NOW.md");
+    } finally {
+      status.mockRestore();
+      writing.mockRestore();
+    }
+    expect(readFileSync(join(dest, "learning/probe.md"), "utf8")).toBe("target");
+    const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { commit } = await git.readCommit({ ...io, oid });
+    for (const [rev, expected] of [
+      [oid, "target"],
+      [commit.parent[0], "source"],
+    ] as const) {
+      const { blob } = await git.readBlob({ ...io, oid: rev, filepath: "learning/probe.md" });
+      expect(Buffer.from(blob).toString()).toBe(expected);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a file created during rename falls back to a full destination walk and reaches the new HEAD", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const real = git.commit;
+    const writing = vi.spyOn(git, "commit").mockImplementation(async (options) => {
+      const result = await real(options);
+      if (options.dir === old && options.message.includes("迁移资料前保存"))
+        writeFileSync(join(old, "learning/added.md"), "added");
+      return result;
+    });
+    try {
+      await moveWorkspace(ws, dest, false, "local");
+    } finally {
+      writing.mockRestore();
+    }
+    const io = { fs, dir: dest, gitdir: historyDirectory(ws) };
+    const oid = await git.resolveRef({ ...io, ref: "HEAD" });
+    const { blob } = await git.readBlob({ ...io, oid, filepath: "learning/added.md" });
+    expect(Buffer.from(blob).toString()).toBe("added");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a failed source checkpoint does not rename the folder or report success", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const fail = vi
+      .spyOn(git, "statusMatrix")
+      .mockRejectedValueOnce(Object.assign(new Error("synthetic write failure"), { code: "EROFS" }));
+    try {
+      await expect(moveWorkspace(ws, dest, false)).rejects.toMatchObject({ code: "MIGRATION_CHECK" });
+      expect(ws.root).toBe(old);
+      expect(existsSync(join(old, "NOW.md"))).toBe(true);
+      expect(existsSync(dest)).toBe(false);
+    } finally {
+      fail.mockRestore();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("a destination checkpoint failure retains the moved folder and pointer, but never reports success", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const old = join(home, "old");
+    const dest = join(home, "new");
+    const ws = await initWorkspace(old);
+    const matrix = git.statusMatrix;
+    const fail = vi.spyOn(git, "statusMatrix").mockImplementation((options) => {
+      if (options.dir === dest)
+        return Promise.reject(Object.assign(new Error("synthetic write failure"), { code: "EROFS" }));
+      return matrix(options);
+    });
+    try {
+      await expect(moveWorkspace(ws, dest, false)).rejects.toMatchObject({
+        code: "MIGRATION_CHECK",
+        message: "资料已搬移，新位置的版本未保存。请检查目标文件夹的权限后保存版本",
+      });
+      expect(ws.root).toBe(dest);
+      expect(existsSync(join(dest, "NOW.md"))).toBe(true);
+      expect(readFileSync(join(old, "WORKSPACE-MOVED.md"), "utf8")).toContain(dest);
+    } finally {
+      fail.mockRestore();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("destination final checkpoint catches a concurrent edit after doctor validated the originals", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  try {
+    const ws = await initWorkspace(join(home, "source"));
+    const dest = join(home, "new");
+    const validate = validation.validateWorkspace;
+    let injected = false;
+    const probe = vi.spyOn(validation, "validateWorkspace").mockImplementation((current, path) => {
+      const issues = validate(current, path);
+      if (current.root === dest && !injected) {
+        injected = true;
+        // A second writer changes the destination after this check and before the migration can report success.
+        queueMicrotask(() => writeFileSync(join(dest, "me/ongoing.json"), '{"wrong":"shape"}\n'));
+      }
+      return issues;
+    });
+    try {
+      await expect(moveWorkspace(ws, dest, false, "local")).rejects.toMatchObject({
+        code: "MIGRATION_CHECK",
+      });
+      expect(injected).toBe(true);
+      expect(ws.root).toBe(dest);
+      expect(validate(ws).some((item) => item.file === "me/ongoing.json")).toBe(true);
+      expect(readFileSync(join(home, "source", "WORKSPACE-MOVED.md"), "utf8")).toContain(dest);
+    } finally {
+      probe.mockRestore();
+    }
+  } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
@@ -282,6 +514,66 @@ it("坚果云往返：资料进同步文件夹、状态留本机；冲突副本�
     expect(readRecords(ws, "workout")[0]).toEqual(added.record);
     expect(mcpToken(ws)).toBe(token);
     expect(validateWorkspace(ws)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("returns to the original custom path after changing cloud providers without replacing an edited notice", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("KAITU_LOCAL_STATE_DIR", join(home, "state"));
+  try {
+    const local = join(home, "custom-home");
+    const ws = await initWorkspace(local);
+    const folder = join(home, "first");
+    mkdirSync(folder);
+    const first = await enableSync(ws, "drive", { dir: folder, provider: "folder" });
+    const second = join(home, "second", "life");
+    const validationCalls = vi.spyOn(validation, "validateWorkspace");
+    try {
+      await moveWorkspace(ws, second, true, "google-drive");
+      const checks = validationCalls.mock.calls.filter(([checked]) => checked.root === second);
+      expect(checks).toHaveLength(1);
+    } finally {
+      validationCalls.mockRestore();
+    }
+    const marker = join(local, "WORKSPACE-MOVED.md");
+    const original = readFileSync(marker, "utf8");
+    expect(original).toContain(first.root);
+    writeFileSync(marker, `${original}保留这条自写的备注`);
+    await expect(disableSync(ws)).rejects.toMatchObject({ code: "TARGET_EXISTS" });
+    expect(readFileSync(marker, "utf8")).toContain("保留这条自写的备注");
+    writeFileSync(marker, original);
+    await disableSync(ws);
+    expect(ws.root).toBe(local);
+    expect(defaultRoot()).toBe(local);
+    expect(existsSync(join(local, ".kaitu/history.git/HEAD"))).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("follows the old two-hop notices when the old cloud-provider record lost the original home", async () => {
+  const home = tmp();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("KAITU_LOCAL_STATE_DIR", join(home, "state"));
+  try {
+    const local = join(home, "legacy-custom-home");
+    const ws = await initWorkspace(local);
+    const folder = join(home, "folder");
+    mkdirSync(folder);
+    await enableSync(ws, "drive", { dir: folder, provider: "folder" });
+    await moveWorkspace(ws, join(home, "drive", "life"), true, "google-drive");
+    writeFileSync(
+      join(stateDirectory(ws.root), "sync-location.json"),
+      '{"mode":"drive","provider":"google-drive"}\n',
+    );
+    await disableSync(ws, { to: local });
+    expect(ws.root).toBe(local);
+    expect(existsSync(join(local, ".kaitu/history.git/HEAD"))).toBe(true);
   } finally {
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });

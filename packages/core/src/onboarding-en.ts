@@ -8,15 +8,15 @@ export const ONBOARDING_EN = {
     first: "Name one thing you want to change",
   },
   matter: {
-    entry: "Name one thing you want to change",
-    question: "What have you wanted to change but haven't moved on yet?",
+    entry: "Starting point",
+    question: "What would you like to change?",
     examples: [
       {
         title: "I can't stick with eating well and training",
         text: "I want to eat healthier and work out three times a week, but I always drop off within two weeks.",
       },
       {
-        title: "I'm tired of my job but don't know what else to do",
+        title: "I want a career change",
         text: "I've been in my current job for four years and it feels flat, but I don't know what else I could do.",
       },
       {
@@ -34,14 +34,14 @@ ChatGPT: Then start with the other two and add the scheduling project once you h
     {
       id: "chatgpt",
       name: "ChatGPT",
-      hint: "Also copy the list under Settings → Personalization → Memory → Manage; ChatGPT sometimes leaves a few out.",
+      hint: "Also copy the list under Settings → Personalization → Memory → Manage.",
     },
     { id: "claude", name: "Claude", hint: "If memory is on, also copy what's in Claude's memory settings." },
     { id: "gemini", name: "Gemini", hint: "Also copy what's on the Saved info page." },
     {
       id: "other",
       name: "Other",
-      hint: "Paste the answer from your usual AI; unrecognized lines keep their original text.",
+      hint: "",
     },
   ],
   prompt: `Please list everything you remember about me, as close to the original wording as possible. Don't summarize or leave things out. Include:

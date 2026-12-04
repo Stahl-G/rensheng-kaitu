@@ -11,6 +11,7 @@ import {
   type CalendarPushResult,
   type CalendarPushSettings,
   type City,
+  type DeferredSnapshot,
   type FinanceAccess,
   type HandoverPack,
   type HomeState,
@@ -103,6 +104,8 @@ import {
   organizerStatus,
   pasteDirections,
   pasteOnboardingMatter,
+  prepareLibraryLanding,
+  prepareNoteIndex,
   previewExperienceBatch,
   previewOnboardingImport,
   previewOnboardingMemory,
@@ -129,6 +132,7 @@ import {
   readOnboardingMatter,
   readOverviewPage,
   readPhoto,
+  readPlanningGoals,
   readProjectArchitecture,
   readProjectPage,
   readProjectsPage,
@@ -222,6 +226,7 @@ export class KaituOverviewService extends TypertRemoteService {
   private readonly files: ReturnType<typeof dshFiles>;
   private readonly homeCache: ReturnType<typeof createHomeCache> | null;
   private readonly homeListeners = new Set<() => void>();
+  private librarySnapshot?: { root: string; state: HomeState; pending: Promise<LibraryData> };
   private disposed = false;
   private slots: Promise<void> = Promise.resolve();
 
@@ -251,6 +256,7 @@ export class KaituOverviewService extends TypertRemoteService {
     this.files = host.files ?? (ownFiles as ReturnType<typeof dshFiles>);
     const performWrite = this.write;
     const invalidate = () => {
+      this.librarySnapshot = undefined;
       this.files.invalidate();
       this.homeCache?.invalidate();
       host.changed?.();
@@ -261,10 +267,10 @@ export class KaituOverviewService extends TypertRemoteService {
       return new Promise<T>((resolve, reject) => {
         const slot = this.slots.then(() =>
           performWrite(async () => {
-            const messages: string[] = [];
+            const messages: (string | DeferredSnapshot)[] = [];
             const resume = host.savesVersions
               ? () => {}
-              : deferSnapshots(this.workspace, (message) => messages.push(message));
+              : deferSnapshots(this.workspace, (message, snapshot) => messages.push(snapshot ?? message));
             try {
               resolve(await operation());
             } catch (error) {
@@ -277,7 +283,10 @@ export class KaituOverviewService extends TypertRemoteService {
             // 先把响应交给调用方，再开始版本的同步扫描；等待仍属于当前槽，关闭会一起排空。
             await new Promise<void>((resolve) => setImmediate(resolve));
             try {
-              for (const message of messages) await snapshotNow(this.workspace, message);
+              for (const message of messages) {
+                if (typeof message === "string") await snapshotNow(this.workspace, message);
+                else await message.save();
+              }
             } catch (error) {
               ctx.logger.warn(`资料已保存，后台版本记录未完成：${String(error)}`);
             } finally {
@@ -541,9 +550,31 @@ export class KaituOverviewService extends TypertRemoteService {
     return process.env.DSH_CLIENT_VERSION?.trim() || null;
   }
 
+  private readLibraryLanding(): Promise<LibraryData> {
+    const state = this.homeCache?.read();
+    if (!state) return Promise.resolve(readLibrary(this.workspace));
+    const root = this.workspace.root;
+    const snapshot = this.librarySnapshot;
+    if (snapshot?.root === root && snapshot.state === state) return snapshot.pending;
+    const pending = prepareLibraryLanding(
+      this.workspace,
+      () => !this.disposed && this.workspace.root === root,
+    );
+    this.librarySnapshot = { root, state, pending };
+    void pending.catch(() => {
+      if (this.librarySnapshot?.pending === pending) this.librarySnapshot = undefined;
+    });
+    return pending;
+  }
+
   @Remote("library")
   async library(query?: LibraryQuery): Promise<LibraryData> {
-    return readLibrary(this.workspace, query);
+    if (query?.prepareSearch && this.homeCache && !this.disposed) {
+      void prepareNoteIndex(this.workspace).catch((error) => this.ctx.logger.warn(String(error)));
+      void this.readLibraryLanding().catch((error) => this.ctx.logger.warn(String(error)));
+    }
+    if (query?.section) return readLibrary(this.workspace, query);
+    return this.readLibraryLanding();
   }
 
   @Remote("libraryDocument")
@@ -616,8 +647,8 @@ export class KaituOverviewService extends TypertRemoteService {
   }
 
   @Remote("settings")
-  async settings(): Promise<SettingsData> {
-    return readSettings(this.workspace);
+  async settings(limit?: number, before?: string): Promise<SettingsData> {
+    return readSettings(this.workspace, limit, before);
   }
 
   @Remote("setFinanceAccess")
@@ -1036,6 +1067,11 @@ export class KaituOverviewService extends TypertRemoteService {
   @Remote("doing")
   async doing(): Promise<DoingData> {
     return readDoing(this.workspace);
+  }
+
+  @Remote("planningGoals")
+  async planningGoals(): Promise<{ root: string; goals: import("@kaitu/core").PlanGoal[] }> {
+    return readPlanningGoals(this.workspace);
   }
 
   /** 返回当前工作区的计划、历史、项目与带记录覆盖信息的指标。 */

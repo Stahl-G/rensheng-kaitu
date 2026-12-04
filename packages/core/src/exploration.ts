@@ -1,10 +1,10 @@
 import { isAbsolute } from "node:path";
-import { readDoing } from "./doing-page.js";
+import { readDecisionTopics } from "./doing-page.js";
 import { KaituError, type ReadWarning, readIssue, readWarning } from "./errors.js";
 import { type ExperienceSource, readSourceContent } from "./experience-source.js";
 import { explorationCommandSchema } from "./exploration-contract.js";
 import { snapshot } from "./history.js";
-import { listRecordTypes } from "./modules.js";
+import { type RecordTypeRef, listRecordTypes } from "./modules.js";
 import { listProjects, projectDirectory, readProject } from "./projects.js";
 import { type StoredRecord, addRecord, readRecordRevisions, readRecords, updateRecord } from "./records.js";
 import { isoInZone } from "./time.js";
@@ -94,18 +94,54 @@ const types = ["direction", "exploration_experiment", "direction_note", "explora
 export function isExplorationType(type: string): boolean {
   return types.includes(type);
 }
-function rows<T>(ws: Workspace, type: string, onError?: (error: KaituError) => void): T[] {
-  if (!listRecordTypes(ws).some((r) => r.type === type)) return [];
-  const records = readRecords(ws, type, { onError });
+function rows<T>(
+  ws: Workspace,
+  type: string,
+  onError?: (error: KaituError) => void,
+  definitions = listRecordTypes(ws),
+): T[] {
+  if (!definitions.some((r) => r.type === type)) return [];
+  const records = readRecords(ws, type, { onError }, definitions);
   return records as unknown as T[];
 }
-function current<T extends ExplorationRecord>(ws: Workspace, type: string, id: string, revision?: number): T {
+function revisionConflict(by: "user" | "agent") {
+  return new KaituError(
+    by === "agent"
+      ? "记录已更改。请用 exploration_read 读取最新记录，核对后携带当前 expected_revision 再提交。"
+      : "记录已更改。请读取最新版，核对后再修改。",
+    "CONFLICT",
+  );
+}
+
+function current<T extends ExplorationRecord>(
+  ws: Workspace,
+  type: string,
+  id: string,
+  revision?: number,
+  by: "user" | "agent" = "user",
+): T {
   const record = rows<T>(ws, type).find((r) => r.id === id);
   if (!record) throw new KaituError("找不到方向或尝试记录", "NOT_FOUND");
   if (revision !== undefined && (!Number.isInteger(revision) || revision !== (record.rev ?? 1)))
-    throw new KaituError("记录已经更新，请重新读取后修改", "CONFLICT");
+    throw revisionConflict(by);
   return record;
 }
+function updateExplorationRecord(
+  ws: Workspace,
+  type: string,
+  id: string,
+  revision: number,
+  patch: Record<string, unknown>,
+  by: "user" | "agent",
+) {
+  try {
+    return updateRecord(ws, type, id, patch, { by, expected_revision: revision });
+  } catch (error) {
+    if (error instanceof KaituError && error.code === "CONFLICT") throw revisionConflict(by);
+    throw error;
+  }
+}
+
 function references(ws: Workspace, items: ExplorationReference[] | undefined) {
   if (items === undefined) return;
   if (!Array.isArray(items)) throw new KaituError("关联资料必须是列表", "BAD_ARGS");
@@ -152,11 +188,16 @@ export async function writeExploration(
       message = by === "agent" ? "AI 提出了一个探索方向" : "你记下了一个探索方向";
       break;
     case "update_direction": {
-      const old = current<Direction>(ws, "direction", command.id, command.expected_revision);
-
       if (by !== "user") throw new KaituError("方向调整由用户决定，AI 可追加依据或建议", "USER_DECISION");
       references(ws, command.data.references);
-      result = updateRecord(ws, "direction", old.id, { ...data, updated_at: now }, { by });
+      result = updateExplorationRecord(
+        ws,
+        "direction",
+        command.id,
+        command.expected_revision,
+        { ...data, updated_at: now },
+        by,
+      );
       message = "你更新了探索方向";
       break;
     }
@@ -181,6 +222,7 @@ export async function writeExploration(
         "exploration_experiment",
         command.id,
         command.expected_revision,
+        by,
       );
 
       const next = { ...old, ...data };
@@ -189,7 +231,14 @@ export async function writeExploration(
         (typeof next.result !== "string" || !next.result.trim())
       )
         throw new KaituError("先记录实际观察结果，再判断尝试或假设", "RESULT_REQUIRED");
-      result = updateRecord(ws, "exploration_experiment", old.id, { ...data, updated_at: now }, { by });
+      result = updateExplorationRecord(
+        ws,
+        "exploration_experiment",
+        old.id,
+        command.expected_revision,
+        { ...data, updated_at: now },
+        by,
+      );
       message = next.status === "completed" ? "记录了尝试结果" : "更新了方向尝试";
       break;
     }
@@ -218,10 +267,15 @@ export async function writeExploration(
       break;
     }
     case "update_note": {
-      const old = current<DirectionNote>(ws, "direction_note", command.id, command.expected_revision);
-
       references(ws, command.data.references);
-      result = updateRecord(ws, "direction_note", old.id, { ...data, updated_at: now }, { by });
+      result = updateExplorationRecord(
+        ws,
+        "direction_note",
+        command.id,
+        command.expected_revision,
+        { ...data, updated_at: now },
+        by,
+      );
       message = "修正了方向资料";
       break;
     }
@@ -274,6 +328,32 @@ function readableExploration(row: StoredRecord): boolean {
   return valid;
 }
 
+function directionRows(
+  ws: Workspace,
+  readable: (r: ExplorationRecord) => boolean,
+  onError?: (error: KaituError) => void,
+  definitions?: RecordTypeRef[],
+) {
+  return rows<Direction>(ws, "direction", onError, definitions)
+    .filter(readable)
+    .sort(
+      (a, b) =>
+        Number(b.favorite) - Number(a.favorite) || (b.updated_at ?? b.ts).localeCompare(a.updated_at ?? a.ts),
+    );
+}
+
+// The map consumes current directions. Notes, attempts and their history belong to the detail page.
+export function readMapDirections(ws: Workspace, partial: boolean, warnings: ReadWarning[]) {
+  const onError = partial ? (error: KaituError) => warnings.push(readWarning(error)) : undefined;
+  return directionRows(ws, (row) => readableRow(row, partial, warnings), onError);
+}
+
+function readableRow(row: ExplorationRecord, partial: boolean, warnings: ReadWarning[]) {
+  if (!partial || readableExploration(row as StoredRecord)) return true;
+  warnings.push(readIssue("invalid_record", row.id, `${row.id} 记录格式不合法`));
+  return false;
+}
+
 export function readExploration(ws: Workspace, options: { partial?: boolean } = {}) {
   const projects = listProjects(ws, options);
   const warnings: ReadWarning[] = [
@@ -282,22 +362,16 @@ export function readExploration(ws: Workspace, options: { partial?: boolean } = 
     ),
   ];
   const onError = options.partial ? (error: KaituError) => warnings.push(readWarning(error)) : undefined;
-  const readable = (row: ExplorationRecord) => {
-    if (!options.partial || readableExploration(row as StoredRecord)) return true;
-    warnings.push(readIssue("invalid_record", row.id, `${row.id} 记录格式不合法`));
-    return false;
-  };
-  const directions = rows<Direction>(ws, "direction", onError)
-    .filter(readable)
-    .sort(
-      (a, b) =>
-        Number(b.favorite) - Number(a.favorite) || (b.updated_at ?? b.ts).localeCompare(a.updated_at ?? a.ts),
-    );
-  const experiments = rows<ExplorationExperiment>(ws, "exploration_experiment", onError).filter(readable);
+  const readable = (row: ExplorationRecord) => readableRow(row, !!options.partial, warnings);
+  const definitions = listRecordTypes(ws);
+  const directions = directionRows(ws, readable, onError, definitions);
+  const experiments = rows<ExplorationExperiment>(ws, "exploration_experiment", onError, definitions).filter(
+    readable,
+  );
   const checkins = rows<
     ExplorationRecord & { experiment_id: string; date: string; done: boolean; note?: string }
-  >(ws, "exploration_checkin", onError).filter(readable);
-  const notes = rows<DirectionNote>(ws, "direction_note", onError).filter(readable);
+  >(ws, "exploration_checkin", onError, definitions).filter(readable);
+  const notes = rows<DirectionNote>(ws, "direction_note", onError, definitions).filter(readable);
   const timeline: {
     id: string;
     record_id: string;
@@ -310,7 +384,7 @@ export function readExploration(ws: Workspace, options: { partial?: boolean } = 
     after?: string;
   }[] = [];
   for (const type of types) {
-    if (!listRecordTypes(ws).some((r) => r.type === type)) continue;
+    if (!definitions.some((r) => r.type === type)) continue;
     const previous = new Map<string, StoredRecord>();
     for (const record of readRecordRevisions(ws, type, { onError })
       .filter(readable)
@@ -361,8 +435,8 @@ export function readExploration(ws: Workspace, options: { partial?: boolean } = 
   return {
     references: {
       projects: projects.filter((project) => !project.error).map((p) => ({ id: p.slug, title: p.title })),
-      decisions: readDoing(ws)
-        .decisions.map((d) => ({ path: d.file.replace(/STATUS\.md$/, "decision.md"), title: d.title }))
+      decisions: readDecisionTopics(ws)
+        .map((d) => ({ path: d.file.replace(/STATUS\.md$/, "decision.md"), title: d.title }))
         .filter((d) => ws.exists(d.path)),
     },
     ...(uniqueWarnings.length ? { warnings: uniqueWarnings } : {}),

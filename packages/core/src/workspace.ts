@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -67,6 +68,32 @@ export function migrateHistory(root: string, icloud?: boolean): void {
   }
 }
 
+const pause = new Int32Array(new SharedArrayBuffer(4));
+const heldByAnotherProgram = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/** Windows 上杀毒、索引或同步程序会短暂占住刚写好的文件，改名被拒：退避重试。
+ * 写入是同步的，重试会挡住同一线程，所以最多只等 150 毫秒，守住日常操作 0.3 秒的上限；
+ * 其他系统或其他错误立即抛出；放弃时删掉临时文件，不留 `.tmp`。 */
+function replaceFile(tmp: string, target: string) {
+  for (let waited = 0, delay = 10; ; waited += delay, delay *= 2) {
+    try {
+      renameSync(tmp, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || !heldByAnotherProgram.has(code) || waited >= 150) {
+        try {
+          rmSync(tmp, { force: true });
+        } catch {
+          /* 临时文件同样被占住时保留，原错误更有用。 */
+        }
+        throw error;
+      }
+      Atomics.wait(pause, 0, 0, delay);
+    }
+  }
+}
+
 function isInside(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
@@ -104,7 +131,10 @@ export class Workspace {
     this.zone = null;
   }
 
-  constructor(root: string, options: { maintain?: boolean; deferOverview?: boolean } = {}) {
+  constructor(
+    root: string,
+    options: { maintain?: boolean; deferOverview?: boolean; skipInitialOverview?: boolean } = {},
+  ) {
     this.root = resolve(root);
     if (options.deferOverview) holdOverview(this);
     if (options.maintain === false) return;
@@ -121,11 +151,14 @@ export class Workspace {
       return;
     }
     if (this.exists(".kaitu/config.json")) {
+      const needsOverview =
+        !options.deferOverview &&
+        (!options.skipInitialOverview || !this.exists("ORGANIZER.md") || !this.exists("OVERVIEW.md"));
       for (const maintain of [
         ensureTaskModule,
         quarantineBankNotes,
         maintainHistoryIgnore,
-        ...(options.deferOverview ? [] : [refreshOverview]),
+        ...(needsOverview ? [refreshOverview] : []),
       ]) {
         try {
           maintain(this);
@@ -184,8 +217,13 @@ export class Workspace {
     return false;
   }
 
+  /** 目录扫描查占位名；已筛出原件的枚举检查实际下载状态。两者都要排除冲突副本。 */
+  shouldSkipSyncFile(rel: string, check: "name" | "download" = "name"): boolean {
+    return this.conflictCopy(rel) || (check === "name" ? !!placeholderName(rel) : this.isUnavailable(rel));
+  }
+
   scanText(rel: string): string | undefined {
-    if (this.conflictCopy(rel) || placeholderName(rel)) return;
+    if (this.shouldSkipSyncFile(rel)) return;
     try {
       return this.readText(rel);
     } catch (error) {
@@ -219,7 +257,7 @@ export class Workspace {
       | ((text: string) => T)
       | { read: (text: string, read: <V>(kind: string, parse: (text: string) => V) => V) => T },
   ): T | undefined {
-    if (this.conflictCopy(rel) || placeholderName(rel)) return;
+    if (this.shouldSkipSyncFile(rel)) return;
     const stamp = this.stableStamp(rel);
     const previous = this.parsed.get(rel);
     const hit = stamp && previous?.stamp === stamp ? previous : undefined;
@@ -298,7 +336,7 @@ export class Workspace {
     mkdirSync(dirname(abs), { recursive: true });
     const tmp = `${abs}.${randomBytes(4).toString("hex")}.tmp`;
     writeFileSync(tmp, content, { mode: opts.mode ?? 0o644 });
-    renameSync(tmp, abs);
+    replaceFile(tmp, abs);
     invalidateNoteIndex(this, rel);
     invalidateHistoryFile(this, relative(this.root, abs).split(sep).join("/"));
   }

@@ -58,20 +58,6 @@ export function ProgressMap(props: ProgressMapProps) {
           {t(`还有 ${rows.length - shown.length} 项`, `${rows.length - shown.length} more`)}
         </p>
       )}
-      <ul className={css.legend} aria-hidden="true">
-        <li>
-          <i />
-          {t("已经走过", "Done")}
-        </li>
-        <li>
-          <i className={css.dashed} />
-          {t("计划或在试", "Planned or trying")}
-        </li>
-        <li>
-          <i className={css.dotted} />
-          {t("还没探索", "Unexplored")}
-        </li>
-      </ul>
     </section>
   );
 }
@@ -96,13 +82,16 @@ function Row({ row, open }: { row: ProgressRow; open: ProgressMapProps["open"] }
       type="button"
       className={`${css.row} ${css[row.kind]}`}
       onClick={() => open({ kind: row.kind, id: row.id })}
-      title={status}
     >
       <span className={css.label}>
         <span className={css.type}>{type}</span>
         <span className={css.title}>{row.title}</span>
+        <span className={css.status}>
+          {row.done && t("已有记录 · ", "Recorded · ")}
+          {status}
+        </span>
       </span>
-      <span className={css.track} aria-label={status}>
+      <span className={css.track} aria-hidden="true">
         <span className={row.done ? css.pastDone : css.pastEmpty} />
         <span className={row.ahead === "planned" ? css.ahead : css.aheadFog} />
       </span>

@@ -26,7 +26,7 @@ import { ExhibitionEntry, type MePageProps } from "./MePage.js";
 import { NavigationIcon, SettingsIcon } from "./NavigationIcon.js";
 import { NewsPage, type NewsPageProps } from "./NewsPage.js";
 import { OnboardingMatter, OnboardingNextCard } from "./OnboardingMatter.js";
-import { OnboardingPage } from "./OnboardingPage.js";
+import { type MemoryImportReceipt, OnboardingPage } from "./OnboardingPage.js";
 import { PersonalPages, type PersonalServices } from "./PersonalPages.js";
 import { PlansCard } from "./Plans.js";
 import { Plugins } from "./Plugins.js";
@@ -34,7 +34,7 @@ import { ProgressMap } from "./ProgressMap.js";
 import css from "./Prototype.module.css";
 import { WarningText } from "./ReadWarnings.js";
 import type { ResumeServices } from "./ResumeImport.js";
-import { createTodayBoardSession } from "./TodayBoard.js";
+import { TodayLoadError, createTodayBoardSession } from "./TodayBoard.js";
 import { LifeHome, TodayTasks } from "./TodayPage.js";
 import todayCss from "./TodayPage.module.css";
 import { TodayWeather } from "./Weather.js";
@@ -47,8 +47,9 @@ import {
   exploreModules,
   undoLifeMapFirst,
 } from "./explore-modules.js";
-import { type Locale, LocaleContext, browserLocale, useT } from "./i18n.js";
+import { type Locale, LocaleContext, browserLocale, useLocale, useT } from "./i18n.js";
 import { cityKey } from "./life-map-visuals.js";
+import { englishUnit } from "./next-presentation.js";
 import type { OnboardingServices } from "./onboarding-services.js";
 import { createOverviewRefresh } from "./overview-refresh.js";
 import { type PanelNavigation, type View, usePanelNavigation } from "./panel-navigation.js";
@@ -69,6 +70,7 @@ export interface OverviewPageProps
     CalendarPageProps,
     LibraryProps,
     Partial<LifeAtlasPageProps> {
+  loadPlanningGoals?: () => Promise<{ root: string; goals: import("@kaitu/core").PlanGoal[] }>;
   /** 方向页「我在推进什么」：开图 App 提供；宿主没有时仍显示原来的进度图。 */
   loadDirectionMap?: (locale: Locale) => Promise<import("@kaitu/core").DirectionMapState>;
   generateDirectionMap?: (locale: Locale) => Promise<import("@kaitu/core").DirectionMapState>;
@@ -127,6 +129,10 @@ const modules = [
   ["notes", "笔记与决策", "Notes and decisions"],
   ["inbox", "收件箱", "Inbox"],
 ];
+function systemLocale(): Locale {
+  return browserLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+}
+
 /** 先读本机语言偏好（第一次打开时由服务端决定一次），再用它渲染整个应用。 */
 export function OverviewPage(props: OverviewPageProps) {
   const [locale, setLocale] = useState<Locale | null>(null);
@@ -150,12 +156,18 @@ export function OverviewPage(props: OverviewPageProps) {
         : [];
       if (!active) return null;
       setPluginModules(modules);
-      const value = await props.loadPreferences(browserLocale());
+      const value = await props.loadPreferences(browserLocale()).catch(() => null);
+      if (!active) return null;
+      setLocale(value?.locale ?? systemLocale());
+      setFollowSystem(value ? (value.followSystem ?? false) : true);
+      if (!value) {
+        setPreferencesFailed(true);
+        return null;
+      }
       const fresh = modules.filter(({ id }) => !value.explorePlugins?.includes(id)).map(({ id }) => id);
       const migration = undoLifeMapFirst(value);
-      if (!active) return value;
       if (!fresh.length && !migration) return value;
-      const saved = await props.savePreferences({
+      return props.savePreferences({
         locale: value.followSystem ? null : value.locale,
         exploreEntries: [
           ...(migration?.exploreEntries ?? value.exploreEntries ?? defaultExploreEntries),
@@ -164,19 +176,16 @@ export function OverviewPage(props: OverviewPageProps) {
         ...(migration ? { lifeMapFirstMigrated: false } : {}),
         explorePlugins: [...(value.explorePlugins ?? []), ...fresh],
       });
-      return { ...saved, followSystem: value.followSystem };
     };
     void load()
       .then((value) => {
         if (!active || !value) return;
-        setLocale(value.locale === "en" ? "en" : "zh-CN");
-        setFollowSystem(value.followSystem ?? false);
         setExploreEntries(value.exploreEntries ?? [...defaultExploreEntries]);
         setPreferencesFailed(false);
       })
       .catch(() => {
         if (!active) return;
-        setLocale("zh-CN");
+        setLocale((current) => current ?? systemLocale());
         setPreferencesFailed(true);
       });
     function retry() {
@@ -189,9 +198,7 @@ export function OverviewPage(props: OverviewPageProps) {
     };
   }, [props.loadPreferences, props.plugins, preferencesAttempt]);
   return (
-    <LocaleContext.Provider
-      value={locale ?? (browserLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en")}
-    >
+    <LocaleContext.Provider value={locale ?? systemLocale()}>
       <Overview
         {...props}
         pluginModules={pluginModules}
@@ -214,6 +221,8 @@ export function OverviewPage(props: OverviewPageProps) {
   );
 }
 
+const focusMemoryReceipt = (heading: HTMLHeadingElement | null) => heading?.focus();
+
 function Overview({
   pluginModules,
   locale,
@@ -235,12 +244,21 @@ function Overview({
   retryPreferences?: () => void;
 }) {
   const t = useT();
+  const uiLocale = useLocale();
   const builtinAi = !!props.renderAsk && !props.hosted;
   const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null);
   const [guide, setGuide] = useState<number | null>();
   const [guideKey, setGuideKey] = useState(0);
   const [guideSource, setGuideSource] = useState<string>();
   const [guideText, setGuideText] = useState("");
+  const [openMoveForm, setOpenMoveForm] = useState(false);
+  const storagePending =
+    onboarding?.choices?.storage === false &&
+    !onboarding.checklist.items.find((i) => i.id === "storage")?.done;
+  const finishStorageTask = async () => {
+    const result = await props.chooseOnboarding({ storage: true });
+    setOnboarding(result.status);
+  };
   const [adoptedTasks, setAdoptedTasks] = useState<{ day: string; ids: string[] }>({ day: "", ids: [] });
   const [calendarAdding, setCalendarAdding] = useState(false);
   const [financeImporting, setFinanceImporting] = useState(false);
@@ -268,6 +286,9 @@ function Overview({
     connectionSection,
     setConnectionSection,
   } = usePanelNavigation(props.navigation, !!props.initialChatDraft);
+  useEffect(() => {
+    if (view !== "settings") setOpenMoveForm(false);
+  }, [view]);
   const [openedPlugins, setOpenedPlugins] = useState<string[]>([]);
   const pluginRemoved = useCallback(
     (id: string) => {
@@ -304,7 +325,36 @@ function Overview({
       );
   }, [exploreEntries, firstExplore, pluginModules, setExplore]);
   const [data, setData] = useState<OverviewData | null>(null);
+  const [homeState, setHomeState] = useState<
+    (import("@kaitu/core").HomeState & { inboxCount?: number }) | null
+  >(null);
   const workspaceRoot = data?.root;
+  const inboxActive = !!homeState?.inboxCount;
+  const [liveInboxCount, setLiveInboxCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (!inboxActive) {
+      setLiveInboxCount(null);
+      return;
+    }
+    // 接收逐份计数时不触发首页、资料页等通用刷新。
+    const stream = new EventSource("/api/events");
+    stream.addEventListener("inbox", (event) => setLiveInboxCount(Number(event.data)));
+    return () => stream.close();
+  }, [inboxActive]);
+  const inboxCount = inboxActive ? (liveInboxCount ?? homeState?.inboxCount) : 0;
+  const homeRoot = homeState?.data?.portrait?.root;
+  // Today can identify the workspace before the full overview. During a move,
+  // wait for the two projections to agree before opening the next conversation.
+  const askRoot =
+    workspaceRoot && homeRoot && workspaceRoot !== homeRoot ? undefined : (workspaceRoot ?? homeRoot);
+  const [memoryReceipt, setMemoryReceipt] = useState<
+    ({ root?: string; view: View } & MemoryImportReceipt) | null
+  >(null);
+  useEffect(() => {
+    setMemoryReceipt((receipt) =>
+      receipt && receipt.root === workspaceRoot && receipt.view === view ? receipt : null,
+    );
+  }, [workspaceRoot, view]);
   const resultOwners = useRef(new Map<string, ReturnType<typeof createTodayBoardSession>>());
   const ownerRoot = workspaceRoot ?? "";
   const resultOwner =
@@ -321,14 +371,14 @@ function Overview({
     newsTopics?: number;
     directions?: number;
   } | null>(null);
-  const [exploreError, setExploreError] = useState("");
+  const [failedExploreSummaries, setFailedExploreSummaries] = useState<string[]>([]);
   const [exploreAttempt, setExploreAttempt] = useState(0);
   // Read only on entering Explore or an explicit retry, never on unrelated workspace notifications.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Explicit retry refreshes failed projections.
   useEffect(() => {
     let active = true;
     setExploreFacts(null);
-    setExploreError("");
+    setFailedExploreSummaries([]);
     if (!workspaceRoot || view !== "explore") return;
     void Promise.allSettled([props.loadLifeMap(), props.loadNews(), props.loadExploration()]).then(
       ([map, news, directions]) => {
@@ -344,12 +394,11 @@ function Overview({
           ...(news.status === "fulfilled" ? { newsTopics: news.value.keywords?.length ?? 0 } : {}),
           ...(directions.status === "fulfilled" ? { directions: directions.value.directions.length } : {}),
         });
-        setExploreError(
-          [map, news, directions]
-            .filter((result) => result.status === "rejected")
-            .map((result) => String(result.reason))
-            .join(" · "),
-        );
+        setFailedExploreSummaries([
+          ...(map.status === "rejected" ? ["footprints"] : []),
+          ...(news.status === "rejected" ? ["news"] : []),
+          ...(directions.status === "rejected" ? ["directions"] : []),
+        ]);
       },
     );
     return () => {
@@ -376,7 +425,16 @@ function Overview({
   const [slot, setSlot] = useState<{ file: string; id: string } | null>(null);
   const [calendar, setCalendar] = useState<CalendarData | null>(null);
   // Navigation owns unsaved input; no files, query results or whole pages are retained.
-  const [libraryQueries, setLibraryQueries] = useState<Record<string, string>>({});
+  const libraryRoot = askRoot;
+  const [librarySearch, setLibrarySearch] = useState<{ root?: string; query: string }>({ query: "" });
+  useLayoutEffect(() => {
+    if (!libraryRoot) return;
+    setLibrarySearch((current) =>
+      current.root === libraryRoot
+        ? current
+        : { root: libraryRoot, query: current.root ? "" : current.query },
+    );
+  }, [libraryRoot]);
   const [learningTopics, setLearningTopics] = useState<Record<string, string>>({});
   const [learningDrafts, setLearningDrafts] = useState<Record<string, LearningDraft>>({});
   const learningSaves = useRef(new Map<string, ReturnType<LibraryProps["saveLearning"]>>());
@@ -494,27 +552,26 @@ function Overview({
           goals: personal.goals.length,
         }
       : null;
-  const exploreEmpty =
-    !!exploreContent &&
-    !exploreContent.hometown &&
-    exploreContent.experiences +
-      exploreContent.healthRecords +
-      exploreContent.newsTopics +
-      exploreContent.goals +
-      exploreContent.directions ===
-      0;
-  const exploreStart =
-    firstExplore === "life-map"
-      ? firstExplore
-      : exploreContent && exploreEntries
-        ? exploreDestination(
-            exploreEntries,
-            exploreContent,
-            availableModules.map(({ id }) => id),
-          )
-        : exploreError
-          ? firstExplore
-          : null;
+  // Today already has the current workspace's goal cards before the full overview is ready.
+  // Do not interpret absent, stale or failed projections as proof of an empty workspace.
+  const home = homeState?.data;
+  const knownGoal =
+    !homeState?.loading &&
+    !homeState?.error &&
+    home?.portrait?.root &&
+    (!workspaceRoot || home.portrait.root === workspaceRoot) &&
+    home.threads.some((thread) => thread.kind === "goal");
+  const exploreStart = exploreEntries
+    ? (exploreDestination(
+        exploreEntries,
+        exploreContent ?? {
+          ...(exploreFacts?.root === workspaceRoot ? exploreFacts : {}),
+          healthRecords: data?.sections.find((section) => section.id === "health")?.count,
+          goals: knownGoal ? 1 : undefined,
+        },
+        availableModules.map(({ id }) => id),
+      ) ?? (failedExploreSummaries.length ? firstExplore : null))
+    : null;
   useEffect(() => {
     if (exploreStart) setExplore((current) => (current === "loading" ? exploreStart : current));
   }, [exploreStart, setExplore]);
@@ -535,7 +592,6 @@ function Overview({
   useEffect(() => {
     if (captureOpen && view === "overview") document.getElementById("capture-text")?.focus();
   }, [captureOpen, view]);
-  const [homeState, setHomeState] = useState<import("@kaitu/core").HomeState | null>(null);
   useEffect(() => {
     const loadHome = props.loadHome;
     if (!loadHome) return;
@@ -659,14 +715,19 @@ function Overview({
     setInlineAsk(false);
     setPortraitDraft(undefined);
   }, [view]);
-  const askWorkspace = useRef(workspaceRoot);
-  useEffect(() => {
-    if (askWorkspace.current && askWorkspace.current !== workspaceRoot) {
+  const askWorkspace = useRef(askRoot);
+  const switchingAskRoot = !!askWorkspace.current && askWorkspace.current !== askRoot;
+  useLayoutEffect(() => {
+    if (switchingAskRoot) {
+      setPromptDraft("");
+      setPromptRequest(0);
+      setPromptNewConversation(false);
+      setAskPluginOrigin(undefined);
       setInlineAsk(false);
       setPortraitDraft(undefined);
     }
-    askWorkspace.current = workspaceRoot;
-  }, [workspaceRoot]);
+    askWorkspace.current = askRoot;
+  }, [askRoot, switchingAskRoot]);
   const [configureRequest, setConfigureRequest] = useState(0);
   const [configureBuiltin, setConfigureBuiltin] = useState(false);
   const [theme, setTheme] = useState(() =>
@@ -682,8 +743,17 @@ function Overview({
     overviewReads.current?.invalidate();
     return refresh();
   }, [refresh]);
+  // The standalone direction board only shows planning and profile data. On leaving it,
+  // or when the workspace changes, refresh the full overview before reusing its other sections.
+  const planningRoot =
+    view === "explore" && explore === "directions" && !guideVisible && props.loadPlanningGoals
+      ? workspaceRoot
+      : undefined;
   useLayoutEffect(() => {
     if (!locale) return;
+    // Today already has its own live projection. Don't put all secondary reads
+    // ahead of a click on another tab in the standalone server's single JS thread.
+    let first = !!props.loadHome;
     const reads = createOverviewRefresh(async (current) => {
       setError("");
       const update = async <T,>(load: () => Promise<T>, apply: (value: T) => void) => {
@@ -694,8 +764,32 @@ function Overview({
           if (current()) setError(err instanceof Error ? err.message : String(err));
         }
       };
+      if (planningRoot && props.loadPlanningGoals) {
+        try {
+          const board = await props.loadPlanningGoals();
+          if (!current()) return;
+          if (board.root === planningRoot) {
+            setData((previous) =>
+              previous?.root === board.root
+                ? { ...previous, plans: { ...previous.plans, goals: board.goals } }
+                : previous,
+            );
+            await update(props.loadMe, setPersonal);
+            return;
+          }
+        } catch {
+          // The full projection reports malformed rows or documents with its normal warnings.
+        }
+        if (!current()) return;
+      }
+      const overview = update(props.load, setData);
+      if (first) {
+        first = false;
+        await overview;
+        if (!current()) return;
+      }
       await Promise.all([
-        update(props.load, setData),
+        overview,
         update(props.loadCalendar, setCalendar),
         update(props.loadMe, setPersonal),
         update(
@@ -715,7 +809,17 @@ function Overview({
       reads.invalidate();
       overviewReads.current = null;
     };
-  }, [locale, homeReady, props.load, props.loadCalendar, props.loadMe, props.loadOnboarding]);
+  }, [
+    locale,
+    homeReady,
+    planningRoot,
+    props.loadPlanningGoals,
+    props.loadHome,
+    props.load,
+    props.loadCalendar,
+    props.loadMe,
+    props.loadOnboarding,
+  ]);
   useEffect(
     () =>
       homeReady
@@ -923,6 +1027,7 @@ function Overview({
     }
   };
   const startGuide = (step = 0, source?: string) => {
+    setMemoryReceipt(null);
     setGuideKey((current) => current + 1);
     setGuideSource(source);
     setGuide(step);
@@ -932,14 +1037,18 @@ function Overview({
   /** 「在原来的 AI 里继续」贴回的回答：先存原文，再读成待核对草稿，打开核对页。 */
   const handoverAnswer = async (answer: string) => {
     const matter = await props.saveOnboardingMatter(answer);
-    await props.pasteOnboardingMatter(matter.source, answer, locale ?? "zh-CN");
+    await props.pasteOnboardingMatter(matter.source, answer, uiLocale);
     await refresh();
     startGuide(1);
   };
   const changeLocale = async (next: Locale | null) => {
-    await props.savePreferences({ locale: next });
-    const resolved = await props.loadPreferences(browserLocale());
-    setLocale(resolved.locale === "en" ? "en" : "zh-CN");
+    const saved = await props.savePreferences({ locale: next });
+    const resolved = await props.loadPreferences(browserLocale()).catch(() => ({
+      ...saved,
+      locale: next ?? systemLocale(),
+      followSystem: next === null,
+    }));
+    setLocale(resolved.locale ?? systemLocale());
     setFollowSystem(resolved.followSystem ?? false);
     setExploreEntries(resolved.exploreEntries ?? [...defaultExploreEntries]);
   };
@@ -980,8 +1089,8 @@ function Overview({
             setDraft("");
             setReceipt(
               data?.sync.organizer
-                ? t("已收到，会在每日整理时处理", "Received; the daily organizer will process it")
-                : t("已保存原文，可在资料里回看", "Original saved. You can find it in Library"),
+                ? t("原文已保存，待每日整理", "Note saved. Daily review pending.")
+                : t("原文已保存", "Note saved"),
             );
           });
         }}
@@ -1001,7 +1110,6 @@ function Overview({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           maxLength={100000}
-          placeholder={t("想到什么，先记下", "Write a thought")}
           disabled={busy}
         />
         <button
@@ -1021,10 +1129,10 @@ function Overview({
           className={css.link}
           onClick={() => {
             document.getElementById("capture-text")?.focus();
-            setReceipt(t("可用系统听写输入，再点记下", "Use your system dictation, then save the note"));
+            setReceipt(t("请开启系统听写。", "Start system dictation."));
           }}
         >
-          {t("说一段", "Dictate")}
+          {t("系统听写", "System dictation")}
         </button>
       </form>
       {receipt && (
@@ -1080,6 +1188,7 @@ function Overview({
     resultAction,
     addGoalNext: props.addGoalNext,
     changeNext: props.changeOnboardingNext,
+    readOriginal: props.readOnboardingMatter,
     refresh,
   };
   const plansCard = data?.plans && (
@@ -1212,6 +1321,43 @@ function Overview({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
+  const readCommandSources = useCallback(
+    (prepareSearch = false) =>
+      Promise.allSettled([
+        Promise.resolve().then(() => props.loadLifeMap?.()),
+        Promise.resolve().then(() => props.loadExploration?.()),
+        Promise.resolve().then(() =>
+          props.loadLibrary({ section: "notes", ...(prepareSearch ? { prepareSearch } : {}) }),
+        ),
+      ] as const),
+    [props.loadLifeMap, props.loadExploration, props.loadLibrary],
+  );
+  const commandSources = useRef<{ root: string; pending: ReturnType<typeof readCommandSources> } | undefined>(
+    undefined,
+  );
+  const firstScreenVisible =
+    view !== "overview" ||
+    guideVisible ||
+    (!!homePresentation && (guide !== undefined || !!homeState?.data || !!homeState?.error));
+  const searchRoot = firstScreenVisible ? workspaceRoot : undefined;
+  useEffect(() => {
+    if (!searchRoot || typeof requestAnimationFrame !== "function") return;
+    // Two animation frames leave a paint between committing the screen and starting background reads.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        commandSources.current = { root: searchRoot, pending: readCommandSources(true) };
+      });
+    });
+    const clear = () => {
+      commandSources.current = undefined;
+    };
+    const unsubscribe = props.subscribe?.(clear);
+    return () => {
+      cancelAnimationFrame(frame);
+      clear();
+      unsubscribe?.();
+    };
+  }, [searchRoot, readCommandSources, props.subscribe]);
   const loadCommands = async (): Promise<CommandLoadResult> => {
     const values: KaituCommand[] = (homeState?.data?.threads ?? []).map((thread) => ({
       id: thread.key,
@@ -1227,11 +1373,11 @@ function Overview({
           ? openCommandNote(thread.file)
           : openTarget({ kind: thread.kind, id: thread.id }, "overview"),
     }));
-    const [map, exploration, notes] = await Promise.allSettled([
-      Promise.resolve().then(() => props.loadLifeMap?.()),
-      Promise.resolve().then(() => props.loadExploration?.()),
-      Promise.resolve().then(() => props.loadLibrary({ section: "notes" })),
-    ]);
+    const prefetched = commandSources.current;
+    commandSources.current = undefined;
+    const [map, exploration, notes] = await (prefetched && prefetched.root === workspaceRoot
+      ? prefetched.pending
+      : readCommandSources());
     if (map.status === "fulfilled" && map.value) {
       const places = new Map(
         map.value.features.map((feature) => [cityKey(feature.properties.place), feature.properties.place]),
@@ -1326,7 +1472,7 @@ function Overview({
           setLearningSource({
             title: item.title,
             ...(item.url ? { url: item.url } : {}),
-            ...(item.summary ? { text: `已有资讯摘要（非原文）：\n${item.summary}` } : {}),
+            ...(item.summary ? { summary: item.summary } : {}),
           });
           openRecord("notes");
         }}
@@ -1387,6 +1533,32 @@ function Overview({
     ),
   };
 
+  const importReceipt = memoryReceipt &&
+    memoryReceipt.root === workspaceRoot &&
+    memoryReceipt.view === view &&
+    !guideVisible && (
+      <section className={`${css.card} ${css.memoryReceipt}`} aria-labelledby="memory-import-receipt">
+        <h2 id="memory-import-receipt" tabIndex={-1} ref={focusMemoryReceipt}>
+          {t(
+            `已记下 ${memoryReceipt.rows.length} 条`,
+            `Saved ${memoryReceipt.rows.length} ${memoryReceipt.rows.length === 1 ? "item" : "items"}`,
+          )}
+        </h2>
+        {memoryReceipt.rows.length > 0 && (
+          <ul>
+            {memoryReceipt.rows.map((row) => (
+              <li key={row.id}>{row.text}</li>
+            ))}
+          </ul>
+        )}
+        {memoryReceipt.choicesError && (
+          <p role="alert" className={css.error}>
+            {t("未能保存引导选项", "Could not save setup preferences")}: {memoryReceipt.choicesError}
+          </p>
+        )}
+      </section>
+    );
+
   return (
     <div
       className={`${css.app} ${props.loadHome ? css.referenceApp : ""}`}
@@ -1442,7 +1614,7 @@ function Overview({
           >
             <span aria-hidden="true">⌕</span>
             <span>{t("搜索", "Search")}</span>
-            <kbd>⌘K</kbd>
+            <kbd>{/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? "⌘K" : "Ctrl+K"}</kbd>
           </button>
           <button
             type="button"
@@ -1482,6 +1654,7 @@ function Overview({
       <main
         className={`${css.content} ${view === "ask" ? css.askContent : ""} ${view === "explore" ? css.exploreContent : ""} ${view === "overview" ? `${todayCss.page} ${props.loadHome ? css.todayContent : ""}` : ""}`}
       >
+        {view !== "profile" && importReceipt}
         {props.desktopUpdate && view !== "settings" && (
           <FeatureUpdates request={props.desktopUpdate} compact />
         )}
@@ -1507,8 +1680,17 @@ function Overview({
             ))}
           </details>
         ) : null}
-        {guide === undefined && !homeState?.data && !error && (
-          <output className={css.small}>{t("正在读取开图…", "Loading Kaitu…")}</output>
+        {inboxCount ? (
+          <output className={css.small}>
+            {t(`正在收进 ${inboxCount} 份`, `Receiving ${inboxCount} files`)}
+          </output>
+        ) : (
+          guide === undefined &&
+          !homeState?.data &&
+          !error &&
+          (view !== "overview" || !homeState?.error) && (
+            <output className={css.small}>{t("正在读取开图…", "Loading Kaitu…")}</output>
+          )
         )}
         {guideVisible && view !== "overview" && (
           <div className={css["sec-head"]}>
@@ -1541,10 +1723,13 @@ function Overview({
               refresh={refresh}
               openSource={openSource}
               onPrompt={prompt}
-              onComplete={(destination) => {
+              onComplete={(destination, receipt) => {
+                if (currentWorkspace.current !== workspaceRoot) return;
+                const target = destination === "today" ? "overview" : destination;
+                if (receipt) setMemoryReceipt({ root: workspaceRoot, view: target, ...receipt });
                 setGuide(null);
                 if (destination === "ask") manageAi(true);
-                else setView(destination === "connections" ? "connections" : "overview");
+                else setView(target);
                 void refresh();
               }}
             />
@@ -1560,18 +1745,59 @@ function Overview({
             }}
           />
         )}
+        {view === "overview" && !guideVisible && !homePresentation && homeState?.error && (
+          <TodayLoadError error={homeState.error} library={() => openRecord("")} />
+        )}
         {view === "overview" &&
           !guideVisible &&
-          (guide !== undefined || homeState?.data) &&
+          (guide !== undefined || homeState?.data || homeState?.error) &&
           homePresentation && (
             <>
               <LifeHome
-                home={
-                  homeState?.error === "首页读取失败"
-                    ? { ...homeState, error: t("首页读取失败", "Couldn’t load Today") }
-                    : homeState
-                }
+                home={homeState}
                 session={todaySession.current.board}
+                readOriginal={props.readOnboardingMatter}
+                storageTask={
+                  storagePending && (
+                    <section className={todayCss.storageTask} aria-label={t("存放位置", "Storage location")}>
+                      <button
+                        type="button"
+                        className={css.link}
+                        onClick={() => {
+                          setOpenMoveForm(true);
+                          setConnectionSection("storage");
+                          setView("settings");
+                        }}
+                      >
+                        {t("换存放位置", "Change storage location")}
+                      </button>
+                      {props.workspaceBackup && (
+                        <>
+                          <span aria-hidden="true">/</span>
+                          <button
+                            type="button"
+                            className={css.link}
+                            onClick={() => {
+                              setConnectionSection("backup");
+                              setView("settings");
+                            }}
+                          >
+                            {t("从 GitHub 恢复", "Restore from GitHub")}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className={css.link}
+                        aria-label={t("关闭存放位置提醒", "Dismiss storage reminder")}
+                        disabled={busy}
+                        onClick={() => void run(finishStorageTask)}
+                      >
+                        {t("关闭", "Dismiss")}
+                      </button>
+                    </section>
+                  )
+                }
                 resultAction={workspaceRoot && props.resultAction ? resultAction : undefined}
                 schedule={
                   data?.blocks.length ? (
@@ -1603,7 +1829,11 @@ function Overview({
                     <section className={todayCss.scheduleCard}>
                       {data.inboxNotes > 0 && (
                         <button type="button" className={css.link} onClick={() => openRecord("inbox")}>
-                          {t(`${data.inboxNotes} 条原文`, `${data.inboxNotes} originals`)} →
+                          {t(
+                            `${data.inboxNotes} 条原文`,
+                            `${data.inboxNotes} ${englishUnit(data.inboxNotes, "original")}`,
+                          )}{" "}
+                          →
                         </button>
                       )}
                       {data.sync.mapNeedsReview > 0 && (
@@ -1617,7 +1847,7 @@ function Overview({
                         >
                           {t(
                             `足迹待确认 ${data.sync.mapNeedsReview}`,
-                            `${data.sync.mapNeedsReview} places to review`,
+                            `${data.sync.mapNeedsReview} ${englishUnit(data.sync.mapNeedsReview, "place")} to review`,
                           )}{" "}
                           →
                         </button>
@@ -1630,7 +1860,7 @@ function Overview({
                 writing={captureOpen}
                 capture={capture}
                 start={() => setCaptureOpen(true)}
-                library={() => openRecord(data?.notes.length ? "inbox" : "")}
+                library={() => openRecord(!homeState?.error && data?.notes.length ? "inbox" : "")}
                 busy={busy}
                 loadProjects={props.loadProjects}
                 openProject={(slug) => {
@@ -1766,11 +1996,12 @@ function Overview({
             )}
             {!record ? (
               <LibraryPage
-                key={workspaceRoot}
-                query={libraryQueries[workspaceRoot ?? ""] ?? ""}
-                onQuery={(query) => {
-                  if (workspaceRoot) setLibraryQueries((current) => ({ ...current, [workspaceRoot]: query }));
-                }}
+                key={libraryRoot}
+                canSearch={!!libraryRoot}
+                query={!librarySearch.root || librarySearch.root === libraryRoot ? librarySearch.query : ""}
+                onQuery={(query) =>
+                  setLibrarySearch((current) => ({ root: libraryRoot ?? current.root, query }))
+                }
                 searchLibraryNotes={props.searchLibraryNotes}
                 data={library}
                 readError={libraryReadError}
@@ -1969,7 +2200,6 @@ function Overview({
                   entries={exploreEntries}
                   current={explore}
                   open={setExplore}
-                  empty={exploreEmpty}
                   summaries={
                     // 有资料时才显示数量。
                     exploreContent
@@ -2032,9 +2262,13 @@ function Overview({
               {explore === "modules" && props.plugins && (
                 <Plugins request={props.plugins} openLabel={props.pluginOpenLabel} />
               )}
-              {exploreError && (
+              {failedExploreSummaries.length > 0 && (
                 <p role="alert">
-                  {exploreError}{" "}
+                  {t("未能读取模块摘要：", "Could not load module summaries: ")}
+                  {exploreModules
+                    .filter((entry) => failedExploreSummaries.includes(entry.id))
+                    .map((entry) => t(entry.title[0], entry.title[1]))
+                    .join(t("、", ", "))}{" "}
                   <button type="button" className={css.link} onClick={() => setExploreAttempt((n) => n + 1)}>
                     {t("重试读取", "Retry loading")}
                   </button>
@@ -2068,7 +2302,10 @@ function Overview({
             {t("问问", "Ask")}
           </button>
         )}
-        {(view === "ask" || askVisited) && props.renderAsk && (
+        {(view === "ask" || inlineAsk) && props.renderAsk && !askRoot && (
+          <output>{t("正在读取工作区…", "Loading workspace…")}</output>
+        )}
+        {(view === "ask" || askVisited) && props.renderAsk && askRoot && (
           <div
             ref={askPanel}
             tabIndex={-1}
@@ -2129,7 +2366,7 @@ function Overview({
               </nav>
             )}
             {props.renderAsk(
-              promptDraft,
+              switchingAskRoot ? "" : promptDraft,
               configureRequest,
               configureBuiltin,
               () => setView("connections"),
@@ -2165,8 +2402,8 @@ function Overview({
                 setReviewMatter(matter);
               },
               {
-                workspace: workspaceRoot ?? "",
-                portrait: inlineAsk && portraitDraft?.root === workspaceRoot ? portraitDraft : undefined,
+                workspace: askRoot,
+                portrait: inlineAsk && portraitDraft?.root === askRoot ? portraitDraft : undefined,
               },
             )}
           </div>
@@ -2178,7 +2415,8 @@ function Overview({
             view={view as "profile" | "connections" | "settings"}
             navigate={setView}
             restartGuide={() => startGuide()}
-            onImportMemory={() => startGuide(5)}
+            importReceipt={importReceipt}
+            onImportMemory={() => startGuide(5, "profile")}
             exhibition={
               openLifePortrait &&
               props.renderAsk &&
@@ -2196,6 +2434,8 @@ function Overview({
               ) : undefined
             }
             refreshWorkspace={refreshWorkspace}
+            openMoveForm={openMoveForm}
+            onStorageConfirmed={storagePending ? finishStorageTask : undefined}
             onWorkspaceCreated={async () => {
               await props.chooseOnboarding({ storage: true });
               await refreshWorkspace();
@@ -2212,7 +2452,7 @@ function Overview({
             manageAi={props.renderAsk ? manageAi : props.onAgent}
             aiKeyRequest={aiKeyRequest}
             onHandoverAnswer={handoverAnswer}
-            locale={locale ?? "zh-CN"}
+            locale={uiLocale}
             followSystem={followSystem}
             onLocale={changeLocale}
           />

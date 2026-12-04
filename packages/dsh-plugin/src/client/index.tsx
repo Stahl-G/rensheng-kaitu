@@ -54,6 +54,7 @@ export async function apply(ctx: Context) {
   ctx.plugin({
     inject: [
       "slots",
+      "locale",
       "remote.kaitu",
       "remote.kaituFinance",
       "remote.pluginManager",
@@ -431,8 +432,8 @@ export async function apply(ctx: Context) {
                 if (!r.ok) throw new Error(r.error.message);
                 return JSON.parse(r.value);
               },
-              loadSettings: async () => {
-                const r = await ctx.remote.kaitu.settings();
+              loadSettings: async (...args: [limit?: number, before?: string]) => {
+                const r = await ctx.remote.kaitu.settings(...args);
                 if (!r.ok) throw new Error(r.error.message);
                 return r.value;
               },
@@ -855,7 +856,7 @@ export async function apply(ctx: Context) {
             name: "sidebar.panellist",
             id: panel,
             order: 20,
-            label: () => "开图",
+            label: () => ctx.locale.resolveText({ zh: "开图", en: "Kaitu" }),
           },
           KaituMark,
         ),

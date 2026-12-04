@@ -13,6 +13,16 @@ export function useT() {
   return useCallback((zh: string, en: string) => (locale === "en" ? en : zh), [locale]);
 }
 
+export function providerDisplayName(name: string, t: ReturnType<typeof useT>) {
+  const english: Record<string, string> = {
+    "ChatGPT 计划": "ChatGPT plan",
+    智谱: "Zhipu",
+    通义千问: "Qwen",
+    自定义服务: "Custom provider",
+  };
+  return t(name, english[name] ?? name);
+}
+
 export function calendarSourceName(source: string, t: ReturnType<typeof useT>) {
   const names: Record<string, string> = {
     开图: "Kaitu",
@@ -25,6 +35,11 @@ export function calendarSourceName(source: string, t: ReturnType<typeof useT>) {
 /** Translate Kaitu's generated history labels; keep user titles and custom messages verbatim. */
 export function versionText(text: string, locale: Locale): string {
   if (locale !== "en") return text;
+  const task = /^(.+?)(提出了待办建议|记下了待办)：([\s\S]+)$/.exec(text);
+  if (task) {
+    const [, actor, action, title] = task;
+    return `${actor === "你" ? "You" : actor} ${action === "提出了待办建议" ? "suggested" : "added"} a task: ${title}`;
+  }
   const labels: Record<string, string> = {
     从原文采纳了一个下一步: "Turned a note into a next step",
     添加了演示用的生活记录: "Added sample life records",

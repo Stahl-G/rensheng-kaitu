@@ -10,7 +10,8 @@ import type {
 import css from "./DirectionsPage.module.css";
 import { FilePicker } from "./DshFiles.js";
 import base from "./OverviewPage.module.css";
-import { useT } from "./i18n.js";
+import { directionMessage } from "./direction-i18n.js";
+import { useLocale, useT } from "./i18n.js";
 
 function FormShell({
   title,
@@ -19,6 +20,7 @@ function FormShell({
   cancel,
 }: { title: string; children: ReactNode; save: (form: FormData) => Promise<void>; cancel: () => void }) {
   const t = useT();
+  const locale = useLocale();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -50,7 +52,7 @@ function FormShell({
       <fieldset disabled={busy}>{children}</fieldset>
       {error && (
         <p className={base.notice} role="alert">
-          {error}
+          {directionMessage(error, locale)}
         </p>
       )}
       <div className={css.actions}>
@@ -135,13 +137,7 @@ function References({ data, selected = [] }: { data: ExplorationData; selected?:
       <div className={css.referenceFields}>
         {missing.length > 0 && (
           <fieldset>
-            <legend>{t("暂时找不到的关联资料", "Unavailable linked sources")}</legend>
-            <p>
-              {t(
-                "保留原有关联。若资料已移除，请取消勾选后保存。",
-                "Existing links are kept. Uncheck a removed source before saving.",
-              )}
-            </p>
+            <legend>{t("保留这些失效的关联", "Keep these unavailable links")}</legend>
             {missing.map((ref) => (
               <label key={`${ref.kind}:${ref.ref}`} className={css.check}>
                 <input type="checkbox" name={ref.kind} value={ref.ref} defaultChecked />

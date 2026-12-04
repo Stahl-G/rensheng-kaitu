@@ -4,9 +4,10 @@ import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { KaituError } from "../errors.js";
 import { snapshot } from "../history.js";
+import { findRecordType, recordFileFor, resolveRecordPath } from "../modules.js";
 import { batchOverview } from "../overview.js";
-import { type StoredRecord, addRecords, appendPreparedRecords, readRecords } from "../records.js";
-import { isoInZone } from "../time.js";
+import { type StoredRecord, addRecords, readRecords, validatePreparedRecords } from "../records.js";
+import { isoInZone, localMonth, parseTs } from "../time.js";
 import { discardUpload, resolveUpload, stageUpload } from "../ui-imports.js";
 import type { Workspace } from "../workspace.js";
 import { financeEffects, reconcileFinance, transactionKey } from "./accounting.js";
@@ -111,6 +112,7 @@ function plan(ws: Workspace, parsed: Awaited<ReturnType<typeof parse>>, account?
   const prepared = addRecords(ws, type, data, { by: `import:${parsed.format}`, dryRun: true });
   let records = prepared.map((p) => p.record);
   let updates: StoredRecord[] = [];
+  let reconciled: FinanceTransaction[] = [];
   if (type === "finance_transaction") {
     const all = ([...existing, ...records] as FinanceTransaction[]).map((r) => ({
       ...r,
@@ -125,7 +127,8 @@ function plan(ws: Workspace, parsed: Awaited<ReturnType<typeof parse>>, account?
         if (original) row.related_ids = [...new Set([...row.related_ids, original.id])];
       }
     }
-    const reconciled = reconcileFinance(all);
+    reconciled = reconcileFinance(all);
+    const existingById = new Map(existing.map((r) => [r.id, r]));
     const newIds = new Set(records.map((r) => r.id));
     records = reconciled
       .filter((r) => newIds.has(r.id))
@@ -138,14 +141,7 @@ function plan(ws: Workspace, parsed: Awaited<ReturnType<typeof parse>>, account?
     // 只有新增时才调整既存记录；重复投递绝不生成版本。
     if (records.length)
       updates = reconciled
-        .filter(
-          (r) =>
-            !newIds.has(r.id) &&
-            !isDeepStrictEqual(
-              r,
-              existing.find((p) => p.id === r.id),
-            ),
-        )
+        .filter((r) => !newIds.has(r.id) && !isDeepStrictEqual(r, existingById.get(r.id)))
         .map((r) => ({
           ...r,
           rev: (r.rev ?? 1) + 1,
@@ -153,7 +149,7 @@ function plan(ws: Workspace, parsed: Awaited<ReturnType<typeof parse>>, account?
           updated_at: new Date().toISOString(),
         }));
   }
-  return { type, records, updates, skipped };
+  return { type, records, updates, skipped, prepared, reconciled };
 }
 function importAccount(
   ws: Workspace,
@@ -210,6 +206,7 @@ export async function previewFinanceImport(ws: Workspace, file: string, options:
   const target = importAccount(ws, parsed, options);
   if (target.account) assignAccount(parsed, target.account.id);
   const batch = plan(ws, parsed, target.account?.id ?? "preview-account");
+  const reconciliation = new Map(batch.reconciled.map((r) => [transactionKey(r), r.reconciliation]));
   const timestamps = parsed.candidates
     .map((r) => String(r.data.ts))
     .sort((a, b) => Date.parse(a) - Date.parse(b));
@@ -239,7 +236,10 @@ export async function previewFinanceImport(ws: Workspace, file: string, options:
       account_last4: (r.data.account_last4 as string | null | undefined) ?? null,
       original_source_transaction_id:
         (r.data.original_source_transaction_id as string | null | undefined) ?? null,
-      reconciliation: (r.data.reconciliation as string | null | undefined) ?? null,
+      reconciliation:
+        parsed.kind === "finance_transaction"
+          ? (reconciliation.get(transactionKey(r.data as FinanceTransaction)) ?? null)
+          : null,
       security_code: (r.data.security_code as string | null | undefined) ?? null,
       name: (r.data.name as string | null | undefined) ?? null,
       quantity: (r.data.quantity as string | null | undefined) ?? null,
@@ -254,6 +254,35 @@ export async function previewFinanceImport(ws: Workspace, file: string, options:
     pending_review: batch.records.filter((r) => r.reconciliation === "pending_review").length,
     errors: parsed.errors,
   };
+}
+// addRecords 已按工作区 schema 校验原始记录。对账会改变关联和状态，落盘前再校验这些修订。
+function appendImport(ws: Workspace, accounts: StoredRecord[], batch: ReturnType<typeof plan>): void {
+  const original = new Map(batch.prepared.map(({ record }) => [record.id, record]));
+  const changed = batch.records.filter((r) => !isDeepStrictEqual(r, original.get(r.id)));
+  validatePreparedRecords(
+    ws,
+    [...changed, ...batch.updates].map((record) => ({ type: batch.type, record })),
+  );
+
+  const tz = ws.timeZone();
+  const files = new Map<string, string[]>();
+  const collect = (type: string, records: StoredRecord[]) => {
+    if (!records.length) return;
+    const ref = findRecordType(ws, type);
+    for (const record of records) {
+      const file = recordFileFor(ref, localMonth(parseTs(record.ts), tz));
+      let lines = files.get(file);
+      if (!lines) {
+        resolveRecordPath(ws, ref, file);
+        lines = [];
+        files.set(file, lines);
+      }
+      lines.push(JSON.stringify(record));
+    }
+  };
+  collect("finance_account", accounts);
+  collect(batch.type, [...batch.records, ...batch.updates]);
+  for (const [file, lines] of files) ws.appendLine(file, lines.join("\n"));
 }
 async function commit(ws: Workspace, file: string, options: FinanceImportOptions) {
   const receipt = staged(file) ? receiptPath(file) : null;
@@ -280,10 +309,11 @@ async function commit(ws: Workspace, file: string, options: FinanceImportOptions
   let version: string | null = null;
   if (batch.records.length) {
     await batchOverview(ws, async () =>
-      appendPreparedRecords(ws, [
-        ...newAccount.map(({ record }) => ({ type: "finance_account", record })),
-        ...[...batch.records, ...batch.updates].map((record) => ({ type: batch.type, record })),
-      ]),
+      appendImport(
+        ws,
+        newAccount.map(({ record }) => record),
+        batch,
+      ),
     );
     version = await snapshot(ws, `导入财务（${parsed.format}）${batch.records.length} 条`);
   }

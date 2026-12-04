@@ -97,13 +97,18 @@ export function JobsPage(props: JobsPageProps) {
       {error && <p role="alert">{error}</p>}
       {!data && !error && <output>{t("正在读取岗位…", "Loading positions…")}</output>}
       {data && data.items.length > 0 && (
-        <p>{t(`共 ${data.items.length} 个岗位`, `${data.items.length} positions`)}</p>
+        <p>
+          {t(
+            `共 ${data.items.length} 个岗位`,
+            data.items.length === 1 ? "1 position" : `${data.items.length} positions`,
+          )}
+        </p>
       )}
       {data && !data.available && (
         <p>
           {t(
-            "这个工作区里还没有求职资料。把整理好的求职文件夹放进资料目录后重新读取。",
-            "This workspace has no job search information yet. Place your prepared job search folder in the workspace and reload.",
+            "未找到岗位文件。把 jobs/jobs.json 放入资料目录后重新读取。",
+            "No jobs file found. Add jobs/jobs.json to your workspace, then reload.",
           )}
         </p>
       )}

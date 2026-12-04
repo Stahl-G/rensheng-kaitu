@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ReadWarning, readIssue } from "./errors.js";
 import { KaituError } from "./errors.js";
-import { readExploration } from "./exploration.js";
+import { readMapDirections } from "./exploration.js";
 import { localStateRoot } from "./local-state.js";
 import { type Locale, pick } from "./locale.js";
 import { projectLogs, readProjectsPage } from "./project-page.js";
@@ -134,9 +134,7 @@ export function directionMapInput(
       },
     ];
   });
-  const exploration = readExploration(ws, options);
-  warnings.push(...(exploration.warnings ?? []));
-  const directions = exploration.directions
+  const directions = readMapDirections(ws, !!options.partial, warnings)
     .filter((direction) => ["active", "paused"].includes(direction.status))
     .slice(0, 8)
     .map((direction) => ({

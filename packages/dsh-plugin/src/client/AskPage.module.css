@@ -711,24 +711,20 @@ output.progress,
   margin-bottom: 12px;
 }
 .routes {
-  margin: 28px 0;
-  padding: 8px 24px;
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  margin: 20px 0;
+  padding: 20px;
   border-radius: var(--radius);
   background: var(--surface);
   text-align: left;
 }
 .routes > div {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 20px;
-  min-height: 96px;
-  padding: 16px 0;
-}
-.routes > div + div {
-  border-top: 1px solid var(--line);
-}
-.routes span {
-  flex: 1;
+  gap: 8px;
 }
 .routes small {
   display: inline-block;
@@ -789,16 +785,6 @@ output.progress,
   .welcome h1 {
     font-size: 24px;
     line-height: 1.4;
-  }
-  .routes {
-    padding: 8px 16px;
-  }
-  .routes > div {
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-  .routes span {
-    flex-basis: 100%;
   }
   .noKey h1 {
     font-size: 26px;

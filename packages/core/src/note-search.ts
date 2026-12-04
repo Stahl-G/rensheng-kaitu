@@ -1,7 +1,7 @@
 import { type FSWatcher, readdirSync, watch } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { assertAgentPath } from "./agent-file-policy.js";
-import { excerpt, openIndex } from "./chat-search.js";
+import { excerpt, openIndex, querySearchIndex } from "./chat-search.js";
 import { readTopicStatus } from "./doing-page.js";
 import { KaituError } from "./errors.js";
 import { readLibraryDocument } from "./library.js";
@@ -19,8 +19,9 @@ type IndexState = {
   dirty: Set<string> | null;
   errors: Set<string>;
   pending?: Promise<void>;
-  watcher?: FSWatcher;
-  watcherClosed?: Promise<void>;
+  watchers: FSWatcher[];
+  closing: Set<Promise<void>>;
+  renew: boolean;
 };
 const indexes = new WeakMap<Workspace, IndexState>();
 const disposed = new WeakMap<Workspace, Promise<void>>();
@@ -49,17 +50,17 @@ export function disposeNoteIndex(ws: Workspace): Promise<void> {
 }
 
 async function stopObserving(state?: IndexState): Promise<void> {
-  const watcher = state?.watcher;
-  if (state) state.watcher = undefined;
-  watcher?.close();
-  await state?.watcherClosed;
+  if (!state) return;
+  for (const watcher of state.watchers.splice(0)) watcher.close();
+  await Promise.all(state.closing);
 }
 
 async function drainIndex(state?: IndexState, pending = state?.pending): Promise<void> {
-  const results = await Promise.allSettled([pending, stopObserving(state)]);
-  const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-  if (errors.length > 1) throw new AggregateError(errors, "Note index shutdown failed");
-  if (errors.length) throw errors[0];
+  try {
+    await pending;
+  } finally {
+    await stopObserving(state);
+  }
 }
 
 /** Stop the listener and drain an in-flight SQLite build before moving its directories. */
@@ -85,21 +86,35 @@ export function resumeNoteIndex(ws: Workspace): void {
   if (state) {
     state.root = ws.root;
     state.dirty = null;
-    observe(ws, state);
+    state.renew = true;
   }
   pauses.delete(ws);
   pause.resume(true);
 }
 
 function observe(ws: Workspace, state: IndexState) {
-  try {
-    const watcher = watch(ws.root, { recursive: true }, (_event, file) => {
-      if (file) invalidateNoteIndex(ws, String(file).replaceAll("\\", "/"));
-      else state.dirty = null;
-    });
-    state.watcher = watcher;
-    // Node's watcher error path closes the native handle without emitting "close".
-    state.watcherClosed = new Promise<void>((resolve) => {
+  const nativeTreeWatch = process.platform === "win32";
+  const listen = (dir?: string) => {
+    const watcher = watch(
+      dir ? ws.resolve(dir) : ws.root,
+      { recursive: nativeTreeWatch || !!dir },
+      (_event, name) => {
+        const file = name && String(name).replaceAll("\\", "/");
+        if (nativeTreeWatch) {
+          if (file) invalidateNoteIndex(ws, file);
+          else state.dirty = null;
+        } else if (dir) {
+          if (file) invalidateNoteIndex(ws, `${dir}/${file}`);
+          else state.dirty = null;
+        } else if (!file || file === "learning" || file === "decisions") {
+          // A source directory may have been created or replaced. Rebind before scanning it.
+          state.renew = true;
+          state.dirty = null;
+        }
+      },
+    );
+    state.watchers.push(watcher);
+    const closed = new Promise<void>((resolve) => {
       const stopped = () => {
         watcher.off("close", stopped);
         watcher.off("error", stopped);
@@ -108,19 +123,41 @@ function observe(ws: Workspace, state: IndexState) {
       watcher.once("close", stopped);
       watcher.once("error", stopped);
     });
-    watcher.unref();
+    state.closing.add(closed);
+    void closed.then(() => state.closing.delete(closed));
     watcher.on("error", () => {
-      if (state.watcher !== watcher) return;
-      watcher.close();
-      state.watcher = undefined;
-      state.dirty = null;
+      if (state.watchers.includes(watcher)) {
+        state.renew = true;
+        state.dirty = null;
+      }
     });
+    watcher.unref();
+  };
+  try {
+    listen();
+    // On Windows a live handle below the root prevents renaming the workspace.
+    // One native recursive watch delivers the same source-relative events.
+    if (!nativeTreeWatch) {
+      for (const dir of ["learning", "decisions"]) {
+        if (ws.exists(dir) && !ws.conflictCopy(dir)) listen(dir);
+      }
+    }
+    state.renew = false;
   } catch {
-    /* The caller receives the same unavailable-listener error below. */
+    for (const watcher of state.watchers.splice(0)) watcher.close();
+    throw new KaituError(
+      "无法监听笔记变化，请重新打开工作区 / Could not watch notes; reopen the workspace",
+      "NOTE_SEARCH_UNAVAILABLE",
+    );
   }
 }
 
 async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
+  if (state.renew) {
+    await stopObserving(state);
+    if (pauses.has(ws) || disposed.has(ws)) return;
+    observe(ws, state);
+  }
   const dirty = state.dirty;
   state.dirty = new Set();
   try {
@@ -189,16 +226,24 @@ async function synchronize(ws: Workspace, state: IndexState): Promise<void> {
 }
 
 /** UI search reuses the existing local SQLite FTS5 index; warm queries read no note files. */
-export async function searchLibraryNotes(ws: Workspace, query: string): Promise<NoteSearchResult[]> {
+export function searchLibraryNotes(ws: Workspace, query: string): Promise<NoteSearchResult[]> {
+  return queryNoteIndex(ws, query.trim());
+}
+
+/** The Library landing page can start the rebuildable local index before any query is typed. */
+export async function prepareNoteIndex(ws: Workspace): Promise<void> {
+  await queryNoteIndex(ws, null);
+}
+
+async function queryNoteIndex(ws: Workspace, term: string | null): Promise<NoteSearchResult[]> {
   if (disposed.has(ws))
     throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-  const term = query.trim();
-  if (!term) return [];
+  if (term === "") return [];
   const pause = pauses.get(ws);
   if (pause) {
     if (!(await pause.done))
       throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-    return searchLibraryNotes(ws, query);
+    return queryNoteIndex(ws, term);
   }
   let state = indexes.get(ws);
   if (state && state.root !== ws.root) {
@@ -207,19 +252,11 @@ export async function searchLibraryNotes(ws: Workspace, query: string): Promise<
     } finally {
       resumeNoteIndex(ws);
     }
-    return searchLibraryNotes(ws, query);
+    return queryNoteIndex(ws, term);
   }
   if (!state) {
-    state = { root: ws.root, dirty: null, errors: new Set() };
+    state = { root: ws.root, dirty: null, errors: new Set(), watchers: [], closing: new Set(), renew: true };
     indexes.set(ws, state);
-    observe(ws, state);
-  }
-  if (!state.watcher) {
-    await disposeNoteIndex(ws);
-    throw new KaituError(
-      "无法监听笔记变化，请重新打开工作区 / Could not watch notes; reopen the workspace",
-      "NOTE_SEARCH_UNAVAILABLE",
-    );
   }
   while (state.pending || state.dirty === null || state.dirty.size) {
     if (!state.pending)
@@ -229,20 +266,12 @@ export async function searchLibraryNotes(ws: Workspace, query: string): Promise<
     await state.pending;
     if (indexes.get(ws) !== state)
       throw new KaituError("笔记搜索已关闭 / Note search closed", "NOTE_SEARCH_UNAVAILABLE");
-    if (pauses.has(ws)) return searchLibraryNotes(ws, query);
+    if (pauses.has(ws)) return queryNoteIndex(ws, term);
   }
+  if (term === null) return [];
   const db = openIndex(ws);
   try {
-    const rows =
-      [...term].length < 3
-        ? db
-            .prepare(
-              "SELECT file, title, text FROM notes WHERE title LIKE ? ESCAPE '\\' OR text LIKE ? ESCAPE '\\' LIMIT 50",
-            )
-            .all(...Array(2).fill(`%${term.replace(/[\\%_]/g, "\\$&")}%`))
-        : db
-            .prepare("SELECT file, title, text FROM notes WHERE notes MATCH ? ORDER BY rank LIMIT 50")
-            .all(`"${term.replace(/"/g, '""')}"`);
+    const rows = querySearchIndex(db, "notes", term, 50);
     return rows.map((row) => ({
       file: String(row.file),
       title: String(row.title),

@@ -253,7 +253,7 @@
 }
 .page button,
 .page select,
-.details summary {
+.page summary {
   font-family: inherit;
   cursor: pointer;
 }
@@ -292,7 +292,7 @@
 }
 .page button:focus-visible,
 .page select:focus-visible,
-.details summary:focus-visible {
+.page summary:focus-visible {
   outline: 3px solid var(--link-line);
   outline-offset: 4px;
 }
@@ -577,6 +577,12 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   margin-top: 16px;
+}
+.singleDate {
+  margin-top: 16px;
+}
+.singleDate > summary {
+  padding-block: 8px;
 }
 .photoDate {
   display: flex;

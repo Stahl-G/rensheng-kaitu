@@ -93,9 +93,7 @@ export function AvatarCropDialog({ file, onSave, onCancel }: AvatarCropDialogPro
             onCropComplete={(_percent, pixels) => setArea(pixels)}
           />
         ) : (
-          <output className={css.loading}>
-            {error ? t("图片不可用", "Image unavailable") : t("正在读取图片…", "Loading image…")}
-          </output>
+          !error && <output className={css.loading}>{t("正在读取图片…", "Loading image…")}</output>
         )}
       </div>
       <label className={css.zoom} htmlFor={slider}>

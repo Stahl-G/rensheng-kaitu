@@ -2,15 +2,17 @@ import { createReadStream, readFileSync, statSync } from "node:fs";
 import { Unzip, UnzipInflate } from "fflate";
 import { SaxesParser } from "saxes";
 import { KaituError } from "../errors.js";
+import { commitHealthImport, prepareAppleHealthImport } from "../health-import.js";
 import type { SleepStageName } from "../sleep-stages.js";
-import { isoInZone, localDate, localTimeToInstant, parseTs } from "../time.js";
+import { isoInZone, localDate, localTimeToInstant, parseTs, shiftDate } from "../time.js";
 import type { Workspace } from "../workspace.js";
-import { type BatchOptions, type Candidate, candidate, importBatch } from "./batch.js";
+import { type BatchOptions, type Candidate, candidate } from "./batch.js";
 
 const MAX_SAMPLES = 100000;
 const MAX_RECORDS = 20000;
 const MAX_BYTES = 32 * 1024 * 1024;
-const MAX_EXPANDED_BYTES = 128 * 1024 * 1024;
+const MAX_EXPORT_BYTES = 3 * 1024 ** 3;
+const MAX_AUXILIARY_BYTES = 128 * 1024 ** 2;
 function importLimit(message: string): never {
   throw new KaituError(message, "IMPORT_LIMIT");
 }
@@ -38,10 +40,6 @@ interface Session extends Segment {
 
 function healthDate(value: string): Date {
   return parseTs(value.replace(" ", "T").replace(/ ([+-]\d{2})(\d{2})$/, "$1:$2"));
-}
-
-function nextDay(day: string): string {
-  return new Date(Date.parse(`${day}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
 }
 
 function sessions(segments: Segment[]): Session[] {
@@ -190,9 +188,13 @@ export interface HealthWindow {
   exportedAt: Date;
 }
 
-export function healthCandidates(zone: string, window?: HealthWindow) {
+export function healthCandidates(zone: string, window?: HealthWindow, streaming = false) {
   const candidates: Candidate[] = [];
   let samples = 0;
+  let retained = 0;
+  function reserve() {
+    if (streaming && ++retained > MAX_SAMPLES) importLimit("健康导入的中间数据超过 100000 项");
+  }
   function emit(...items: Candidate[]) {
     if (candidates.length + items.length > MAX_RECORDS) importLimit("健康导入超过 20000 条输出记录");
     candidates.push(...items);
@@ -202,19 +204,20 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
   const daily = new Map<string, Map<string, Map<string, number>>>();
   const sleep = new Map<string, (Segment & { stage: SleepStageName })[]>();
   function add(sample: HealthSample) {
-    if (++samples > MAX_SAMPLES) importLimit("健康文件超过 100000 个样本");
-    const span = +parseTs(sample.end) - +parseTs(sample.start);
+    if (!streaming && ++samples > MAX_SAMPLES) importLimit("健康文件超过 100000 个样本");
+    const start = parseTs(sample.start);
+    const end = sample.end === sample.start ? start : parseTs(sample.end);
+    const span = +end - +start;
     if (span < 0 || span > 7 * 86400000) importLimit("健康样本时间跨度须在 7 天以内");
     const type = sample.type;
     if (type === "workout") {
       const workout = sample.workout;
       if (!workout || !Number.isFinite(workout.duration_min) || workout.duration_min <= 0)
         throw new Error("Invalid workout duration");
-      if (+parseTs(sample.end) < +parseTs(sample.start)) throw new Error("Invalid workout interval");
       const { activity, ...data } = workout;
       emit(
         candidate("workout", {
-          ts: isoInZone(parseTs(sample.start), zone),
+          ts: isoInZone(start, zone),
           modality: "cardio",
           exercise: activityName(activity),
           ...data,
@@ -226,8 +229,6 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
     if (eventType) {
       if (sample.unit !== "" || typeof sample.value !== "string")
         throw new Error("健康事件必须使用字符串值与空单位");
-      const start = parseTs(sample.start);
-      if (+parseTs(sample.end) < +start) throw new Error("Invalid health event interval");
       const data: Record<string, unknown> = {
         ts: isoInZone(start, zone),
         source: "apple-health",
@@ -251,7 +252,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
         throw new Error("Unsupported unit");
       emit(
         candidate("metric", {
-          ts: isoInZone(parseTs(sample.start), zone),
+          ts: isoInZone(start, zone),
           kind: compound.kind,
           value: text,
           unit: compound.unit,
@@ -286,7 +287,6 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
       ignored.unsupported = (ignored.unsupported ?? 0) + 1;
       return;
     }
-    const start = parseTs(sample.start);
     const ts = isoInZone(start, zone);
     const source = sample.source;
     if (type === "HKCategoryTypeIdentifierSleepAnalysis") {
@@ -295,10 +295,9 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
         ignored.unsupported = (ignored.unsupported ?? 0) + 1;
         return;
       }
-      const end = parseTs(sample.end).getTime();
-      if (end < +start) throw new Error("Invalid sleep interval");
       const segments = sleep.get(source) ?? [];
-      segments.push({ start: +start, end, stage });
+      reserve();
+      segments.push({ start: +start, end: +end, stage });
       sleep.set(source, segments);
       return;
     }
@@ -354,6 +353,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
         break;
       case "BloodPressureSystolic":
       case "BloodPressureDiastolic": {
+        if (!pressure.has(ts)) reserve();
         const pair = pressure.get(ts) ?? { ts };
         if (type === "BloodPressureSystolic") pair.systolic = value;
         else pair.diastolic = value;
@@ -362,15 +362,14 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
       }
       default: {
         const amount = convert(DAILY_UNITS[type] ?? { kcal: 1, kJ: 1 / 4.184, cal: 0.001 });
-        const end = parseTs(sample.end);
-        if (+end < +start) throw new Error("Invalid activity interval");
         let cursor = +start;
         do {
           const day = localDate(new Date(cursor), zone);
-          const until = Math.min(+end, +localTimeToInstant(`${nextDay(day)}T00:00:00`, zone));
+          const until = Math.min(+end, +localTimeToInstant(`${shiftDate(day, 1)}T00:00:00`, zone));
           const fraction = +end === +start ? 1 : (until - cursor) / (+end - +start);
           const types = daily.get(day) ?? new Map<string, Map<string, number>>();
           const sources = types.get(type) ?? new Map<string, number>();
+          if (!sources.has(source)) reserve();
           sources.set(source, (sources.get(source) ?? 0) + amount * fraction);
           types.set(type, sources);
           daily.set(day, types);
@@ -401,7 +400,7 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
       if (
         window &&
         (+localTimeToInstant(`${date}T00:00:00`, zone) < +window.start ||
-          (+localTimeToInstant(`${nextDay(date)}T00:00:00`, zone) > +(window.end ?? window.exportedAt) &&
+          (+localTimeToInstant(`${shiftDate(date, 1)}T00:00:00`, zone) > +(window.end ?? window.exportedAt) &&
             (window.end !== undefined || date !== today || localDate(window.exportedAt, zone) !== date)))
       ) {
         ignored.partial_day = (ignored.partial_day ?? 0) + 1;
@@ -484,9 +483,26 @@ export function healthCandidates(zone: string, window?: HealthWindow) {
   return { add, finish };
 }
 
-export async function parseAppleHealth(inputFile: string, zone: string) {
-  checkInput(inputFile);
-  const collector = healthCandidates(zone);
+export async function parseAppleHealth(
+  inputFile: string,
+  zone: string,
+  onProgress?: (read: number, size: number) => void,
+) {
+  const size = statSync(inputFile).size;
+  if (size > MAX_EXPORT_BYTES) importLimit("健康导出超过 3 GiB");
+  const collector = healthCandidates(zone, undefined, true);
+  let lastProgress = Date.now();
+  let read = 0;
+  onProgress?.(0, size);
+  function advance(bytes: number) {
+    read += bytes;
+    if (read > MAX_EXPORT_BYTES) importLimit("健康导出超过 3 GiB");
+    const now = Date.now();
+    if (now - lastProgress >= 1000 || read === size) {
+      lastProgress = now;
+      onProgress?.(read, size);
+    }
+  }
   const parser = new SaxesParser();
   let root = false;
   let workout: HealthSample | undefined;
@@ -495,10 +511,15 @@ export async function parseAppleHealth(inputFile: string, zone: string) {
     const attr = tag.attributes as Record<string, string>;
     if (tag.name === "Record") {
       const type = (attr.type ?? "").replace(QUANTITY, "");
+      const start = healthDate(attr.startDate ?? "").toISOString();
+      const end =
+        attr.endDate === undefined || attr.endDate === attr.startDate
+          ? start
+          : healthDate(attr.endDate).toISOString();
       collector.add({
         type,
-        start: healthDate(attr.startDate ?? "").toISOString(),
-        end: healthDate(attr.endDate ?? attr.startDate ?? "").toISOString(),
+        start,
+        end,
         value: attr.value,
         unit: type === "BodyFatPercentage" ? "fraction" : attr.unit,
         source: attr.sourceName ?? "",
@@ -569,19 +590,14 @@ export async function parseAppleHealth(inputFile: string, zone: string) {
       let found = false;
       let finished = false;
       let expanded = 0;
-      let declared = 0;
-      const count = (data: Uint8Array) => {
-        expanded += data.byteLength;
-        if (expanded > MAX_EXPANDED_BYTES) importLimit("ZIP 累计解压内容超过 128 MiB");
-      };
+      let auxiliary = 0;
       const unzip = new Unzip((file) => {
-        declared += file.originalSize ?? 0;
-        if (declared > MAX_EXPANDED_BYTES) importLimit("ZIP 累计解压内容超过 128 MiB");
         if (file.name !== "apple_health_export/export.xml") {
           // 未启动的条目会被 fflate 缓存；消费并丢弃，避免 CDA、路线文件积满内存。
           file.ondata = (err, data) => {
             if (err) throw err;
-            count(data);
+            auxiliary += data.byteLength;
+            if (auxiliary > MAX_AUXILIARY_BYTES) importLimit("ZIP 附属文件累计超过 128 MiB");
           };
           file.start();
           return;
@@ -590,18 +606,25 @@ export async function parseAppleHealth(inputFile: string, zone: string) {
         found = true;
         file.ondata = (err, data, final) => {
           if (err) throw err;
-          count(data);
+          expanded += data.byteLength;
+          if (expanded > MAX_EXPORT_BYTES) importLimit("健康导出 XML 超过 3 GiB");
           pushXml(data, final);
           if (final) finished = true;
         };
         file.start();
       });
       unzip.register(UnzipInflate);
-      for await (const chunk of createReadStream(inputFile)) unzip.push(chunk);
+      for await (const chunk of createReadStream(inputFile, { highWaterMark: 8192 })) {
+        unzip.push(chunk);
+        advance(chunk.byteLength);
+      }
       unzip.push(new Uint8Array(), true);
       if (!found || !finished) throw new Error("Missing export.xml");
     } else {
-      for await (const chunk of createReadStream(inputFile)) pushXml(chunk, false);
+      for await (const chunk of createReadStream(inputFile)) {
+        pushXml(chunk, false);
+        advance(chunk.byteLength);
+      }
       pushXml(new Uint8Array(), true);
     }
     if (!root) throw new Error("Missing HealthData");
@@ -613,8 +636,12 @@ export async function parseAppleHealth(inputFile: string, zone: string) {
 }
 
 export async function importAppleHealth(ws: Workspace, inputFile: string, opts: BatchOptions = {}) {
-  const { candidates, ignored } = await parseAppleHealth(inputFile, ws.timeZone());
-  return importBatch(ws, "apple-health", candidates, { ...opts, ignored });
+  const report = process.stderr.isTTY
+    ? (read: number, size: number) =>
+        console.error(`正在读取 Apple 健康导出… ${Math.floor((100 * read) / (size || 1))}%`)
+    : undefined;
+  const parsed = await prepareAppleHealthImport(inputFile, ws.timeZone(), report);
+  return commitHealthImport(ws, parsed, opts);
 }
 
 const SHORTCUT_TYPES: Record<string, { type: string; unit: string }> = {
@@ -922,11 +949,10 @@ export function parseHealthShortcut(inputFile: string, zone: string) {
 }
 
 export async function importHealthShortcut(ws: Workspace, inputFile: string, opts: BatchOptions = {}) {
-  const { candidates, ignored } = parseHealthShortcut(inputFile, ws.timeZone());
-  return importBatch(ws, "apple-health", candidates, {
+  const parsed = parseHealthShortcut(inputFile, ws.timeZone());
+  return commitHealthImport(ws, parsed, {
     skipInvalid: true,
     ...opts,
-    ignored,
     message: (count) => `从 Apple 健康同步了 ${count} 条记录（快捷指令）`,
   });
 }

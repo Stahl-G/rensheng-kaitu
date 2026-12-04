@@ -29,6 +29,7 @@ test("Today retains a failed result, prevents double-submit and only shows undo 
       threads: [],
       traces: [],
       pending: [],
+      handoffDecisions: { file: "handoffs/relay.md", items: ["投哪个征文？"] },
       atlas: null,
       steps: [step],
       results: [],
@@ -40,7 +41,7 @@ test("Today retains a failed result, prevents double-submit and only shows undo 
   }) => void;
   const complete = vi
     .fn()
-    .mockRejectedValueOnce(new Error("Offline"))
+    .mockRejectedValueOnce(new Error("网络未连接 / Offline"))
     .mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -75,13 +76,17 @@ test("Today retains a failed result, prevents double-submit and only shows undo 
     app = create(createElement(TodayBoard, props));
   });
   try {
+    const decisions = app.root.findByProps({ "aria-label": "需要你决定" });
+    expect(decisions.findByType("li").children).toEqual(["投哪个征文？"]);
+    expect(decisions.findByType("small").children).toEqual(["handoffs/relay.md"]);
+    expect(decisions.findAllByType("button")).toHaveLength(0);
     await act(async () =>
       app.root.findByType("input").props.onChange({ target: { value: "Finished the draft" } }),
     );
     const submit = () => app.root.findByType("form").props.onSubmit({ preventDefault: vi.fn() });
     await act(async () => submit());
     expect(app.root.findByType("input").props.value).toBe("Finished the draft");
-    expect(app.root.findByProps({ role: "alert" }).findByType("p").children).toContain("Offline");
+    expect(app.root.findByProps({ role: "alert" }).findByType("p").children).toContain("网络未连接");
     // The server saved the result and its subscription removed the step before the response was lost.
     await act(async () =>
       app.update(

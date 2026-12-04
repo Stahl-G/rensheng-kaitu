@@ -154,6 +154,13 @@ const worker = await build({
   write: false,
 });
 const styles = clientStyles(worker.outputFiles[0].text);
+// DSH serves the same client.js under its workspace name or its packaged name.
+// Each rc.4 combo script lists its package-relative client paths in the query.
+const registerClient = `{
+  const script = document.currentScript;
+  const paths = script ? new URL(script.src).search.slice(2).split("&", 1)[0].split(",") : [];
+  const id = paths.includes("kaitu-dsh/client.js") ? "kaitu-dsh" : "@kaitu/dsh-plugin";
+  window.__ModuleLoader__.load({id, factory:(require)=>{var module={exports:{}};var exports=module.exports;`;
 await build({
   entryPoints: [resolve(pkg, "src/client/index.tsx")],
   outfile: resolve(pkg, "dist/client.js"),
@@ -167,15 +174,15 @@ await build({
   external: ["react", "react/*", "@deepseek-ai/cordis", "@deepseek-ai/dsh-client-ui-primitives"],
   plugins: [styles.plugin],
   banner: {
-    js: 'window.__ModuleLoader__.load({id:"@kaitu/dsh-plugin",factory:(require)=>{var module={exports:{}};var exports=module.exports;',
+    js: registerClient,
   },
-  footer: { js: "return module.exports;}});" },
+  footer: { js: "return module.exports;}});}" },
   write: false,
 }).then((result) => {
   // Styles belong to this plugin's lifetime; dsh removes these tags on unload.
   const style = [
     'const style=document.createElement("style");',
-    'style.dataset.plugin="@kaitu/dsh-plugin";',
+    "style.dataset.plugin=id;",
     'style.dataset.pluginCss="overview";',
     `style.textContent=${JSON.stringify(styles.css())};`,
     "document.head.appendChild(style);",

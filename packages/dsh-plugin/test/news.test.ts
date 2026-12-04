@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
-import { addRecord, initWorkspace } from "@kaitu/core";
+import { addRecord, initWorkspace, isoInZone } from "@kaitu/core";
 import { expect, it } from "vitest";
 import { TYPERT } from "../lib/typert.host.js";
 import { KaituOverviewService } from "../src/overview-service.js";
@@ -11,7 +11,8 @@ it("富内容新闻与热门的原帖、讨论在 Remote 数据中完整返回",
   const root = mkdtempSync(join(tmpdir(), "kaitu-news-remote-"));
   try {
     const ws = await initWorkspace(root);
-    const published_at = new Date(Date.now() - 60000).toISOString();
+    // 资讯页按工作区本地日期显示；用本地偏移写入，任何时刻读回都是原值。
+    const published_at = isoInZone(new Date(Date.now() - 60000), ws.timeZone());
     const post = {
       author: "合成作者",
       handle: "@example",

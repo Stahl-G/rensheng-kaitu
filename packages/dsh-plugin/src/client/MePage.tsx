@@ -97,6 +97,7 @@ export interface MePageProps {
   removeAvatar: () => Promise<void>;
   onPrompt: (text: string) => void;
   onImportMemory: () => void;
+  importReceipt?: ReactNode;
   exhibition?: ReactNode;
 }
 const areas: Record<string, readonly [string, string]> = {
@@ -225,6 +226,7 @@ export function MePage({
   removeAvatar,
   onPrompt,
   onImportMemory,
+  importReceipt,
   exhibition,
 }: MePageProps) {
   const t = useT();
@@ -422,6 +424,7 @@ export function MePage({
     data?.goals.filter((goal) => !goal.status || ["active", "paused"].includes(goal.status)) ?? [];
   return (
     <div className={css["me-body"]}>
+      {importReceipt}
       <ReadWarnings warnings={data?.warnings} />
       {error && (
         <p role="alert" className={css.error}>

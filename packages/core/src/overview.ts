@@ -1,24 +1,39 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { join, posix } from "node:path";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { basename, dirname, join, posix, sep } from "node:path";
 import { agentPathResolver } from "./agent-file-policy.js";
+import { publicRecords } from "./agent-tools.js";
 import { AI_NETWORK_RULES } from "./ai-instructions.js";
 import { templateDir } from "./assets.js";
-import { normalizeHandoff, normalizeNow } from "./doc-input.js";
+import { normalizeNow } from "./doc-input.js";
 import { agentReadFilter } from "./exposure.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
+import { readHandoffs } from "./handoffs.js";
+import { historyNeedsRetry } from "./history.js";
 import { listRecordTypes, recordFilePattern } from "./modules.js";
+import {
+  type ProjectionManifest,
+  projectionDay,
+  projectionExpiry,
+  projectionFingerprint,
+  projectionManifest,
+  projectionUnchanged,
+  readProjection,
+  writeProjection,
+} from "./projection-cache.js";
+import { readRecords } from "./records.js";
 import { containsKey } from "./redact.js";
 import { schemas } from "./schema.js";
-import { readStatus } from "./status.js";
+import { readStatus, summarizeStatus, workoutSessions } from "./status.js";
 import { syncMode } from "./sync-location.js";
-import { localDate, timeZoneNotice } from "./time.js";
+import { deadlinePassed, tasksForToday } from "./tasks.js";
+import { templateOutdated } from "./template-version.js";
+import { displayLocalTime, localDate, shiftDate, timeZoneNotice } from "./time.js";
+import { readWorkbench } from "./workbench.js";
 import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
-export function renderAgentReadme(ws: Workspace, now: Date, page: UserPage): string {
+export function renderAgentReadme(page: UserPage): string {
   return `# 开图云端 Agent：任务入口
-
-${timeZoneNotice(ws.timeZone(), now)}
 
 ${userPageLine(page)}
 
@@ -32,7 +47,8 @@ ${userPageLine(page)}
 
 ## 写入边界
 
-- 交新文件，不建收件箱子目录、不覆盖已有文件。只更新自己做过的项目 STATUS.md 与 log.md；项目链接目录只读。
+- 只交新文件，不建收件箱子目录、不改已有文件，包括各模块与项目的 STATUS.md、log.md；进展和下一步写进交接，整理员按 ORGANIZER.md 合并。项目链接目录只读。
+- 时间用 ISO 8601 带偏移，按用户当前所在地的时间写；不知道所在地就用 \`me/rules.md\` 的 timezone，没有它才用运行环境的时区，不要猜。「明天」「下午」这类说法按同一个时区换算。
 - 档案、偏好、目标、规则保留原内容，建议交到收件箱；用户明确授权的修改按确认范围执行。收件箱不接受删除、恢复、规则或目标修改。
 - 日程建议等待用户确认；敏感记忆须用户明确要求。记忆替换只交 replaces 候选，用户确认前保留旧条。
 - \`.kaitu/\`、版本库、密钥由程序管理。RECORDS.md、ORGANIZER.md、AGENT-README.md、AGENTS.md 与 OVERVIEW.md 由本机维护；USER.md 与手机文件只由整理员按 ORGANIZER.md 更新。
@@ -54,27 +70,9 @@ export function renderOrganizer(): string {
 }
 
 function recentHandoffs(ws: Workspace) {
-  const entries: { file: string; agent: string; at: string; next: string }[] = [];
-  if (!ws.exists("handoffs")) return entries;
-  for (const entry of readdirSync(ws.resolve("handoffs"), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-    const file = `handoffs/${entry.name}`;
-    if (ws.scanText(file) === undefined) continue;
-    try {
-      const parsed = parseFrontmatter<{ agent: string; at: string }>(ws.readText(file));
-      const body = parsed.body;
-      const data = normalizeHandoff(parsed.data, file, ws.timeZone()) as { agent: string; at: string };
-      if (!schemas().builtin("handoff.schema.json")(data)) continue;
-      const section = body.split(/^## (?:当前)?下一步[^\S\n]*\r?\n/m)[1]?.split(/^## /m)[0] ?? "";
-      const next = /^\s*(?:[-*+]|\d+[.)]) (.+)$/m.exec(section)?.[1] ?? "待补";
-      entries.push({ file, ...data, next });
-    } catch {
-      // 格式错误交给 validate 报告，不阻断现状刷新。
-    }
-  }
-  return entries
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.file.localeCompare(a.file))
-    .slice(0, 3);
+  return readHandoffs(ws)
+    .slice(0, 3)
+    .map(({ steps, ...handoff }) => ({ ...handoff, next: steps[0] ?? "待补" }));
 }
 
 const userPageEnd = "用户近况到此结束";
@@ -201,10 +199,6 @@ function userPageSection(body: string): string | undefined {
   return section?.split(/^## /m)[0]?.trim();
 }
 
-function previousDay(date: string): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-}
-
 function judgeUserPage(
   ws: Workspace,
   now: Date,
@@ -215,7 +209,7 @@ function judgeUserPage(
 ): UserPage {
   const problems = checkUserPage(ws, body, text);
   if (problems.length) return { state: "invalid", organizer, date, problems };
-  const fresh = date >= previousDay(localDate(now, ws.timeZone()));
+  const fresh = date >= shiftDate(localDate(now, ws.timeZone()), -1);
   return { state: fresh ? "ok" : "stale", organizer, date, problems };
 }
 
@@ -312,6 +306,230 @@ export async function batchOverview<T>(ws: Workspace, operation: () => Promise<T
   }
 }
 
+function renderTasks(tasks: ReturnType<typeof readStatus>["tasks"], timeZone: string) {
+  const display = (value: string) => displayLocalTime(value, timeZone);
+  const lines = ["", "## 待办与提醒", ""];
+  for (const task of tasks) {
+    const tags = [
+      task.overdue && "已过期",
+      task.dueToday && "今天到期",
+      task.remindToday && "今天提醒",
+    ].filter(Boolean);
+    lines.push(
+      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${display(task.due)}` : ""}${task.remind_at ? ` 提醒：${display(task.remind_at)}` : ""}`,
+    );
+  }
+  if (!tasks.length) lines.push("今天没有到期或提醒的待办，也没有过期项。");
+  return lines;
+}
+
+/** Store rendered sections alongside their validated inputs. A workout write only replaces the count. */
+function renderStatus(ws: Workspace, now: Date, data: ReturnType<typeof readStatus>) {
+  const timeZone = ws.timeZone();
+  const display = (value: string) => displayLocalTime(value, timeZone);
+  const lines: string[] = [
+    `待确认建议：${data.now.pending}`,
+    `${data.inboxNotes} 条待整理笔记`,
+    "",
+    `## 今天（${timeZone}）`,
+    "",
+  ];
+  for (const block of data.now.blocks) {
+    lines.push(`- ${block.start ?? ""}–${block.end ?? ""} ${block.title}（${block.kind} / ${block.status}）`);
+  }
+  if (!data.now.blocks.length) lines.push("暂无安排。");
+  if (data.now.date && data.now.date !== data.today) {
+    // 过期计划仍是接力证据，明确标出日期，避免把它混入今天或在更新时丢掉变化。
+    try {
+      const plan = normalizeNow(parseFrontmatter(ws.readText("NOW.md")).data) as {
+        date: string;
+        blocks: { start?: string; end?: string; title: string; status: string }[];
+      };
+      lines.push(
+        "",
+        `## ${plan.date < data.today ? "历史计划 · 已过期" : "后续计划 · 未到日期"}（${plan.date}）`,
+        "",
+      );
+      for (const block of plan.blocks)
+        if (block && typeof block.title === "string")
+          lines.push(`- ${block.start ?? ""}–${block.end ?? ""} ${block.title}（${block.status}）`);
+    } catch {
+      // 格式问题已由 readStatus 的 warnings 报告。
+    }
+  }
+  lines.push("", "## 最新每日整理", "");
+  const plan = lines.join("\n");
+  lines.length = 0;
+  lines.push("", "## 最近交接", "");
+  const handoffs = recentHandoffs(ws);
+  for (const handoff of handoffs) {
+    lines.push(`- ${handoff.agent} · ${display(handoff.at)} · 下一步：${handoff.next}（${handoff.file}）`);
+  }
+  if (!handoffs.length) lines.push("暂无交接记录。");
+  const handoffsText = lines.join("\n");
+  lines.length = 0;
+  const stepLine = (next: { title: string; status: string; due?: string | null }) => {
+    const overdue =
+      (next.status === "todo" || next.status === "proposed") && deadlinePassed(next.due, data.today, now);
+    return `- ${next.title}（${next.status}${overdue ? " / 已过期" : ""}）${next.due ? ` 截止：${display(next.due)}` : ""}`;
+  };
+  lines.push("", "## 模块进度与下一步", "");
+  for (const module of data.modules) {
+    lines.push(`### ${module.module}（${module.file}）`, "");
+    if (module.progress) {
+      const p = module.progress;
+      lines.push(`${p.label}：${p.current} / ${p.target} ${p.unit ?? ""}`, "");
+    }
+    for (const next of module.next ?? []) lines.push(stepLine(next));
+    lines.push("");
+  }
+  lines.push("## 项目", "");
+  for (const project of data.projects) {
+    lines.push(
+      `### ${project.title}（${project.kind === "work" ? "工作" : project.kind === "learning" ? "学习" : "个人"} / ${project.stage}）`,
+      "",
+      `近 7 天：字数变化 ${project.recent7.words ?? "待补"}；${project.recent7.commits} 次提交`,
+      `最近进展：${project.lastLogDate ?? "待补"}`,
+    );
+    for (const next of project.next) lines.push(stepLine(next));
+    lines.push("");
+  }
+  return {
+    today: data.today,
+    plan,
+    handoffs: handoffsText,
+    tasks: renderTasks(data.tasks, timeZone),
+    projects: lines.join("\n"),
+    recent7: data.recent7,
+    warnings: data.warnings,
+  };
+}
+
+type OverviewRecordType = "workout" | "task";
+type RecordInputs = Partial<Record<OverviewRecordType, ProjectionManifest>>;
+type CachedStatus = {
+  status: ReturnType<typeof renderStatus>;
+  since: number;
+  outdated: boolean;
+  records: RecordInputs;
+};
+
+/** Only detach existing monthly files in the built-in exclusive record directories. Keep the directory
+ * itself in the shared manifest: additions, replacements, permission and layout changes get a full read. */
+function recordInputs(ws: Workspace, manifest: ProjectionManifest): RecordInputs {
+  const refs = listRecordTypes(ws);
+  const result: RecordInputs = {};
+  for (const [type, dir] of [
+    ["workout", "health/data/workouts"],
+    ["task", "me/data/tasks"],
+  ] as const) {
+    const matches = refs.filter((ref) => ref.type === type);
+    if (matches.length !== 1) continue;
+    const ref = matches[0];
+    if (!ref) continue;
+    const pattern = recordFilePattern(ref);
+    if (pattern.dir !== dir || refs.some((other) => other !== ref && recordFilePattern(other).dir === dir))
+      continue;
+    const absolute = ws.resolve(dir);
+    result[type] = manifest.filter(
+      ([path]) => dirname(path) === absolute && pattern.match.test(basename(path)),
+    );
+  }
+  return result;
+}
+
+/** Reuse the expensive status section only while its local source files and time window still match. */
+function overviewStatus(ws: Workspace, now: Date) {
+  if (syncMode(ws.root) !== "local" || historyNeedsRetry(ws) || ws.pendingDownloads().length)
+    return renderStatus(ws, now, readStatus(ws, now, true));
+  const input = { root: ws.root, state: dirname(ws.resolve(".kaitu/cache", { internal: true })) };
+  const zone = ws.timeZone();
+  const outdated = templateOutdated(ws);
+  const key = "overview-status-v2";
+  const hit = readProjection<CachedStatus>(input, key, now);
+  if (hit && hit.value.outdated === outdated && hit.timeZone === zone && hit.value.since <= now.getTime()) {
+    const status = hit.value.status;
+    const records = hit.value.records;
+    let expires = hit.expires;
+    try {
+      let changed = false;
+      for (const type of ["workout", "task"] as const) {
+        const previous = records[type];
+        if (!previous || projectionUnchanged(input, previous)) continue;
+        const current: ProjectionManifest = previous.map(([path]) => [path, projectionFingerprint(path)]);
+        if (current.some(([path]) => lstatSync(path).isSymbolicLink())) throw new Error("linked record");
+        // Read all revisions of this type, including corrections and deletions from older months.
+        const options = type === "workout" ? { from: status.recent7.from, to: status.today } : {};
+        const rows = publicRecords(ws, type, readRecords(ws, type, options));
+        if (type === "workout") status.recent7.workouts = workoutSessions(rows, zone).length;
+        else {
+          status.tasks = renderTasks(tasksForToday(rows, zone, now), zone);
+          const next = projectionExpiry(rows, new Date(now.getTime() - 1));
+          if (next !== null) expires = Math.min(expires ?? next, next);
+        }
+        records[type] = current;
+        changed = true;
+      }
+      if (!changed) return status;
+      if (
+        Object.values(records).every((group) => projectionUnchanged(input, group)) &&
+        projectionUnchanged(input, hit.manifest) &&
+        !ws.pendingDownloads().length
+      ) {
+        writeProjection(input, key, {
+          ...hit,
+          expires,
+          value: { status, records, outdated, since: now.getTime() },
+        });
+        return status;
+      }
+    } catch {
+      // The ordinary reader produces the complete warnings for malformed, missing or inaccessible records.
+    }
+  }
+  let before: ReturnType<typeof projectionManifest> | undefined;
+  try {
+    // The summary reader omits memories and chats; the live USER.md check still validates its cited paths.
+    // A linked directory could expose those files via a module, so skip caching linked layouts.
+    const skipped = ["memory", "chats"].map((name) => join(ws.root, name));
+    const manifest = projectionManifest(input).filter(
+      ([path]) => !skipped.some((dir) => path === dir || path.startsWith(dir + sep)),
+    );
+    if (!manifest.some(([path]) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()))
+      before = manifest;
+  } catch {
+    // Unavailable cache metadata must not prevent reading the source documents.
+  }
+  const source = readWorkbench(ws, now, true, true);
+  const summary = summarizeStatus(source);
+  const status = renderStatus(ws, now, summary);
+  try {
+    if (before && status.warnings.length === Number(outdated) && projectionUnchanged(input, before)) {
+      // Include the input rows: future project metrics have already been filtered out of status.
+      const expires = projectionExpiry(
+        [source.records.project_metric, source.records.task, summary.modules, summary.projects],
+        new Date(now.getTime() - 1),
+      );
+      const records = recordInputs(ws, before);
+      const detached = new Set(
+        Object.values(records)
+          .flat()
+          .map(([path]) => path),
+      );
+      writeProjection(input, key, {
+        value: { status, since: now.getTime(), outdated, records },
+        manifest: before.filter(([path]) => !detached.has(path)),
+        timeZone: zone,
+        day: projectionDay(now, zone),
+        expires,
+      });
+    }
+  } catch {
+    // The status remains usable when the optional local cache cannot be published.
+  }
+  return status;
+}
+
 export function prepareOverview(ws: Workspace, now = new Date()) {
   const documents: { file: string; text: string; previous: string | undefined }[] = [];
   const result = { root: ws.root, documents };
@@ -324,83 +542,22 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   if (!ws.exists(".kaitu/config.json") || !ws.exists("NOW.md") || !ws.exists("me/rules.md")) return result;
   if ([".kaitu/config.json", "NOW.md", "me/rules.md"].some((file) => ws.scanText(file) === undefined))
     return result;
-  const data = readStatus(ws, now, true);
+  const data = overviewStatus(ws, now);
+  const timeZone = ws.timeZone();
   const lines = [
     `# 开图现状 · ${data.today}`,
     "",
     `生成时间：${now.toISOString()}`,
     "",
-    timeZoneNotice(ws.timeZone(), now),
+    timeZoneNotice(timeZone, now),
     "",
-    `待确认建议：${data.now.pending}`,
-    `${data.inboxNotes} 条待整理笔记`,
-    "",
-    `## 今天（${ws.timeZone()}）`,
-    "",
+    data.plan,
   ];
-  for (const block of data.now.blocks) {
-    lines.push(`- ${block.start ?? ""}–${block.end ?? ""} ${block.title}（${block.kind} / ${block.status}）`);
-  }
-  if (!data.now.blocks.length) lines.push("暂无安排。");
-  if (data.now.date !== data.today) {
-    // 过期计划仍是接力证据，明确标出日期，避免把它混入今天或在更新时丢掉变化。
-    try {
-      const plan = normalizeNow(parseFrontmatter(ws.readText("NOW.md")).data) as {
-        date: string;
-        blocks: { start?: string; end?: string; title: string; status: string }[];
-      };
-      lines.push("", `## 最近计划（${plan.date}）`, "");
-      for (const block of plan.blocks)
-        if (block && typeof block.title === "string")
-          lines.push(`- ${block.start ?? ""}–${block.end ?? ""} ${block.title}（${block.status}）`);
-    } catch {
-      // 格式问题已由 readStatus 的 warnings 报告。
-    }
-  }
-  lines.push("", "## 最新每日整理", "");
   const daily = latestDaily(ws);
   lines.push(daily ? `- ${daily.date}（${daily.file}）` : "暂无每日整理。");
   const user = prepareUserPage(ws, now, daily);
   lines.push(`- ${userPageLine(user.page)}`);
-  lines.push("", "## 最近交接", "");
-  const handoffs = recentHandoffs(ws);
-  for (const handoff of handoffs) {
-    lines.push(`- ${handoff.agent} · ${handoff.at} · 下一步：${handoff.next}（${handoff.file}）`);
-  }
-  if (!handoffs.length) lines.push("暂无交接记录。");
-  lines.push("", "## 待办与提醒", "");
-  for (const task of data.tasks) {
-    const tags = [
-      task.overdue && "已过期",
-      task.dueToday && "今天到期",
-      task.remindToday && "今天提醒",
-    ].filter(Boolean);
-    lines.push(
-      `- ${task.title}（${tags.join(" / ")}）${task.due ? ` 截止：${task.due}` : ""}${task.remind_at ? ` 提醒：${task.remind_at}` : ""}`,
-    );
-  }
-  if (!data.tasks.length) lines.push("今天没有到期或提醒的待办，也没有过期项。");
-  lines.push("", "## 模块进度与下一步", "");
-  for (const module of data.modules) {
-    lines.push(`### ${module.module}（${module.file}）`, "");
-    if (module.progress) {
-      const p = module.progress;
-      lines.push(`${p.label}：${p.current} / ${p.target} ${p.unit ?? ""}`, "");
-    }
-    for (const next of module.next ?? []) lines.push(`- ${next.title}（${next.status}）`);
-    lines.push("");
-  }
-  lines.push("## 项目", "");
-  for (const project of data.projects) {
-    lines.push(
-      `### ${project.title}（${project.kind === "work" ? "工作" : project.kind === "learning" ? "学习" : "个人"} / ${project.stage}）`,
-      "",
-      `近 7 天：字数变化 ${project.recent7.words ?? "待补"}；${project.recent7.commits} 次提交`,
-      `最近进展：${project.lastLogDate ?? "待补"}`,
-    );
-    for (const next of project.next) lines.push(`- ${next.title}（${next.status}）`);
-    lines.push("");
-  }
+  lines.push(data.handoffs, ...data.tasks, data.projects);
   const r = data.recent7;
   lines.push(
     "## 最近 7 天",
@@ -417,7 +574,7 @@ export function prepareOverview(ws: Workspace, now = new Date()) {
   // 接力说明与整理规则随版本维护，GitHub 与同步盘使用同一份入口。
   if (user.text) put("USER.md", user.text);
   if (syncMode(ws.root) === "drive" || workspaceBackupEnabled(ws))
-    put("AGENT-README.md", renderAgentReadme(ws, now, user.page));
+    put("AGENT-README.md", renderAgentReadme(user.page));
   put("ORGANIZER.md", renderOrganizer());
   const text = lines.join("\n");
   // 内容不变时保留原生成时间，避免派生文件持续改动。
@@ -437,6 +594,7 @@ export function publishOverview(ws: Workspace, prepared: ReturnType<typeof prepa
   return true;
 }
 
-export function refreshOverview(ws: Workspace, now = new Date()): void {
-  publishOverview(ws, prepareOverview(ws, now));
+export function refreshOverview(ws: Workspace, now = new Date()): string[] {
+  const prepared = prepareOverview(ws, now);
+  return publishOverview(ws, prepared) ? prepared.documents.map(({ file }) => file) : [];
 }

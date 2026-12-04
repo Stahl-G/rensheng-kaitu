@@ -43,7 +43,8 @@ const hasHealthRecords = (data: HealthData) => {
         : data.steps.slice(-7).some((p) => p.value !== null) || data.sleep.some((p) => p.value !== null)),
   );
 };
-const number = (value: number) => new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(value);
+const numberFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+const number = (value: number) => numberFormat.format(value);
 const sessions = (n: number) => `${n} ${n === 1 ? "session" : "sessions"}`;
 const reps = (n: number) => `${n} ${n === 1 ? "rep" : "reps"}`;
 const makeAmount =
@@ -143,7 +144,7 @@ function Trend({
                   title={`${p.date}${t("：", ": ")}${amount(p.value, unit, p.estimated)}`}
                 >
                   {p.value === null ? (
-                    <span className={css.missing}>{t("没记", "Not logged")}</span>
+                    <span className={css.missing}>—</span>
                   ) : (
                     <span
                       className={css.bar}
@@ -222,9 +223,12 @@ function Photo({
           )}
         />
       ) : error ? (
-        <button type="button" onClick={() => setRetry((n) => n + 1)}>
-          {t("照片读取失败，点此重试", "Couldn't load photo. Click to retry")}
-        </button>
+        <div role="alert">
+          {t("照片读取失败", "Couldn't load photo")}{" "}
+          <button type="button" className={css.link} onClick={() => setRetry((n) => n + 1)}>
+            {t("重试", "Retry")}
+          </button>
+        </div>
       ) : (
         <p>{t("正在读取照片…", "Loading photo…")}</p>
       )}
@@ -252,8 +256,16 @@ function Photos({
     other: t("其他", "Other"),
   };
   const dates = [...new Set(photos.map((p) => p.date))];
-  const [left, setLeft] = useState(dates.at(-1) ?? "");
-  const [right, setRight] = useState(dates.length > 1 ? (dates[0] ?? "") : "");
+  const [leftChoice, setLeft] = useState<string>();
+  const [rightChoice, setRight] = useState<string>();
+  const left =
+    leftChoice === "" || (leftChoice && dates.includes(leftChoice))
+      ? leftChoice
+      : (dates.findLast((date) => date !== rightChoice) ?? "");
+  const right =
+    rightChoice === "" || (rightChoice && dates.includes(rightChoice))
+      ? rightChoice
+      : (dates.find((date) => date !== left) ?? "");
   return (
     <Section
       title={t("体态照片", "Progress photos")}
@@ -268,13 +280,17 @@ function Photos({
       </button>
       {!dates.length ? (
         <Empty />
+      ) : dates.length === 1 ? (
+        <details className={css.singleDate} open>
+          <summary>
+            <time dateTime={dates[0]}>{dates[0]}</time>
+          </summary>
+          {photos.map((photo) => (
+            <Photo key={photo.id} photo={photo} load={load} />
+          ))}
+        </details>
       ) : (
         <>
-          {dates.length < 2 && (
-            <p className={css.empty}>
-              {t("再记录一个日期，就可以并排对比。", "Add another date to compare side by side.")}
-            </p>
-          )}
           <div className={css.comparison}>
             {[
               { value: left, set: setLeft, other: right, label: t("左侧日期", "Left date") },
@@ -460,6 +476,8 @@ function HealthDashboard({ data }: { data: HealthData }) {
   const t = useT();
   const locale = useLocale();
   const dash = data.dashboard;
+  const [bodyDays, setBodyDays] = useState(84);
+  const bodyFrom = new Date(Date.parse(data.today) - (bodyDays - 1) * 86400000).toISOString().slice(0, 10);
   const localDay = (ts: string) =>
     new Intl.DateTimeFormat(locale, { timeZone: data.timeZone, dateStyle: "short" }).format(new Date(ts));
   const names: Record<string, string> = {
@@ -522,7 +540,13 @@ function HealthDashboard({ data }: { data: HealthData }) {
     { kind: "weight", title: t("体重", "Weight"), unit: "kg" },
     { kind: "body_fat", title: t("体脂率", "Body fat"), unit: "%" },
     { kind: "height", title: t("身高", "Height"), unit: "cm" },
-  ].flatMap((m) => series(m.kind, m.unit).map((s) => ({ ...m, ...s })));
+  ].flatMap((m) =>
+    series(m.kind, m.unit).map((series) => {
+      const points = series.points.filter((p) => p.date >= bodyFrom);
+      const change = points.length > 1 ? (points.at(-1)?.value ?? 0) - (points[0]?.value ?? 0) : null;
+      return { ...m, ...series, points, change: m.kind === "height" ? series.change : change };
+    }),
+  );
   const cardio = [
     { kind: "resting_hr", title: t("静息心率", "Resting heart rate"), unit: "bpm" },
     { kind: "hrv_sdnn", title: "HRV", unit: "ms" },
@@ -651,6 +675,21 @@ function HealthDashboard({ data }: { data: HealthData }) {
                 </div>
               )}
             </dl>
+            {body.some((m) => m.kind !== "height") && (
+              <fieldset className={css.actions} aria-label={t("身体指标时间范围", "Body trend period")}>
+                {[7, 30, 84].map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    className={bodyDays === days ? `${css.button} ${css.primary}` : css.button}
+                    aria-pressed={bodyDays === days}
+                    onClick={() => setBodyDays(days)}
+                  >
+                    {t(`${days} 天`, `${days} days`)}
+                  </button>
+                ))}
+              </fieldset>
+            )}
             {body
               .filter((m) => m.kind !== "height")
               .map((m) => (
@@ -846,6 +885,10 @@ export function HealthPage({
     午: "Lunch",
     晚: "Dinner",
     加餐: "Snack",
+    早餐: "Breakfast",
+    午餐: "Lunch",
+    晚餐: "Dinner",
+    "云端 Agent · 未记录名称": "Cloud agent · name not recorded",
     腿部: "Legs",
     胸部: "Chest",
     背部: "Back",
@@ -870,6 +913,12 @@ export function HealthPage({
     waist: t("腰围", "Waist"),
     bmi: t("身体质量指数", "BMI"),
     muscle_mass: t("肌肉量", "Muscle mass"),
+    walking_hr: t("步行心率", "Walking heart rate"),
+    heart_rate_daily: t("每日心率", "Daily heart rate"),
+    blood_oxygen: t("血氧", "Blood oxygen"),
+    vo2max: t("最大摄氧量", "VO₂ max"),
+    respiratory_rate: t("呼吸频率", "Respiratory rate"),
+    body_temperature: t("体温", "Temperature"),
   };
   const [data, setData] = useState<HealthData | null>(null);
   const [localTab, setLocalTab] = useState("训练");
@@ -880,24 +929,26 @@ export function HealthPage({
   const [reviewTarget, setReviewTarget] = useState<{ id: string }>();
   const measurement = useRef<HTMLParagraphElement>(null);
   const [acting, setActing] = useState<string>();
-  const [receipt, setReceipt] = useState("");
+  const [receipt, setReceipt] = useState<"adopted" | "declined">();
   useEffect(() => {
     if (tab !== "身体数据" || !reviewTarget) return;
     measurement.current?.focus({ preventScroll: true });
     measurement.current?.scrollIntoView({ block: "center" });
   }, [reviewTarget, tab]);
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<
+    { kind: "load" } | { kind: "decision" } | { kind: "ask"; prompt: string }
+  >();
   const sequence = useRef(0);
   const refresh = useCallback(async () => {
     const seq = ++sequence.current;
-    setError(null);
+    setError(undefined);
     try {
       const result = await loadHealth();
       if (seq === sequence.current) setData(result);
       return result;
-    } catch (err) {
-      if (seq === sequence.current) setError(err instanceof Error ? err.message : String(err));
+    } catch {
+      if (seq === sequence.current) setError({ kind: "load" });
     }
   }, [loadHealth]);
   useEffect(() => {
@@ -911,18 +962,15 @@ export function HealthPage({
   const decideTask = async (id: string, adopt: boolean) => {
     if (acting) return;
     setActing(id);
-    setReceipt("");
+    setReceipt(undefined);
+    setError(undefined);
     try {
       await (adopt ? adoptTask(id) : cancelTask(id));
       const result = await refresh();
       if (!result) return;
-      setReceipt(
-        adopt
-          ? t("已采纳，已加入待办。", "Adopted and added to tasks.")
-          : t("已拒绝这条建议。", "Suggestion declined."),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setReceipt(adopt ? "adopted" : "declined");
+    } catch {
+      setError({ kind: "decision" });
     } finally {
       setActing(undefined);
     }
@@ -930,19 +978,20 @@ export function HealthPage({
   const ask = (text: string) => {
     try {
       onPrompt(text);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError((current) => (current?.kind === "ask" ? undefined : current));
+    } catch {
+      setError({ kind: "ask", prompt: text });
     }
   };
-  const stamp = (ts: string) =>
-    new Intl.DateTimeFormat(locale, {
-      timeZone: data?.timeZone,
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(new Date(ts));
+  const stampFormat = new Intl.DateTimeFormat(locale, {
+    timeZone: data?.timeZone,
+    month: locale === "en" ? "short" : "2-digit",
+    day: locale === "en" ? "numeric" : "2-digit",
+    hour: locale === "en" ? "numeric" : "2-digit",
+    minute: "2-digit",
+    hour12: locale === "en",
+  });
+  const stamp = (ts: string) => stampFormat.format(new Date(ts));
   const training = data?.training;
   const pattern = training?.rule?.pattern;
   const target =
@@ -976,6 +1025,11 @@ export function HealthPage({
     const change = point.value - previous.value;
     return Math.abs(change) > 3 ? [{ point, change }] : [];
   });
+  const mealEnergy = (meal: HealthData["nutrition"]["meals"][number]) => {
+    const error = meal.uncertainty ? ` ± ${number(meal.uncertainty)} kcal` : "";
+    const provenance = meal.aiEstimated ? t(" · AI 估算", " · AI estimate") : "";
+    return amount(meal.kcal, "kcal", meal.estimated && !meal.uncertainty) + error + provenance;
+  };
   const recent = [
     ...(training?.recent ?? []).map((session) => ({
       id: `workout-${session.id}`,
@@ -989,7 +1043,7 @@ export function HealthPage({
       ts: meal.ts,
       kind: t("饮食", "Meal"),
       title: `${label(meal.meal)} · ${meal.items}`,
-      value: meal.kcal === null ? "" : amount(meal.kcal, "kcal", meal.estimated),
+      value: meal.kcal === null ? "" : mealEnergy(meal),
     })),
     ...(data?.metrics ?? []).flatMap((metric) =>
       metric.points.map((point) => ({
@@ -1060,19 +1114,27 @@ export function HealthPage({
       )}
       {error && (
         <p className={css.notice} role="alert">
-          {error}{" "}
-          <button type="button" className={css.link} onClick={() => void refresh()}>
-            {t("重新读取", "Reload")}
+          {error.kind === "load"
+            ? t("健康数据读取失败", "Couldn't load health data")
+            : error.kind === "decision"
+              ? t("建议的处理结果未确认", "Couldn't confirm the result")
+              : t("问问未能打开", "Couldn't open Ask")}{" "}
+          <button
+            type="button"
+            className={css.link}
+            disabled={!!acting}
+            onClick={() => {
+              if (error.kind === "ask") ask(error.prompt);
+              else void refresh();
+            }}
+          >
+            {error.kind === "decision" ? t("刷新建议", "Refresh suggestions") : t("重试", "Retry")}
           </button>
         </p>
       )}
       <ReadWarnings warnings={data?.warnings} />
       {!data || !training ? (
-        <p className={css.empty}>
-          {error
-            ? t("健康数据读取失败，请重试。", "Couldn't load health data. Try again.")
-            : t("正在读取健康数据…", "Loading health data…")}
-        </p>
+        !error && <p className={css.empty}>{t("正在读取健康数据…", "Loading health data…")}</p>
       ) : (
         <>
           <HealthDashboard data={data} />
@@ -1110,9 +1172,7 @@ export function HealthPage({
                 </div>
                 {data.goals.map((goal: MeGoal) => (
                   <article className={`${css.card} ${css.goal}`} key={goal.id}>
-                    <h3>
-                      {t("目标", "Goal")} · {goal.title}
-                    </h3>
+                    <h3>{goal.title}</h3>
                     {(goal.metric || goal.target) && (
                       <p>{[goal.metric, goal.target].filter(Boolean).join(" · ")}</p>
                     )}
@@ -1138,9 +1198,13 @@ export function HealthPage({
                 ))}
               </section>
             )}
-            {data.next.length > 0 && (
+            {(data.next.length > 0 || receipt) && (
               <Section title={t("健康的下一步", "Health next steps")}>
-                {receipt && <output>{receipt}</output>}
+                {receipt && (
+                  <output>
+                    {receipt === "adopted" ? t("已加入待办", "Added to tasks") : t("已拒绝", "Declined")}
+                  </output>
+                )}
                 {data.next.map((item) => (
                   <div className={css.next} key={item.id}>
                     <span aria-hidden="true" />
@@ -1175,10 +1239,7 @@ export function HealthPage({
             )}
           </div>
           {recent.length > 0 && (
-            <Section
-              title={t("最近记录", "Recent records")}
-              note={t("近 30 天 · 训练、饮食、测量", "Last 30 days · workouts, meals and measurements")}
-            >
+            <Section title={t("最近记录", "Recent records")} note={t("近 30 天", "Last 30 days")}>
               {(showAllRecent ? recent : recent.slice(0, 6)).map((item) => (
                 <article className={css.row} key={item.id}>
                   <time dateTime={item.ts}>{stamp(item.ts)}</time>
@@ -1203,7 +1264,6 @@ export function HealthPage({
           )}
           {hasHealthRecords(data) && (
             <>
-              <h2>{t("细看", "Details")}</h2>
               <div className={css.tabs} role="tablist" aria-label={t("健康分类", "Health categories")}>
                 {tabs.map((name) => (
                   <button
@@ -1249,6 +1309,7 @@ export function HealthPage({
                 aria-labelledby={`health-tab-${tab}`}
                 className={css.panel}
               >
+                {tab === "训练" && !hasTrainingData(training) && <Empty />}
                 {tab === "训练" && hasTrainingData(training) && (
                   <>
                     <dl className={css.stats}>
@@ -1266,17 +1327,17 @@ export function HealthPage({
                                 `上月 ${training.previousMonth} 次 · ${training.month === training.previousMonth ? "与上月持平" : `比上月${training.month > training.previousMonth ? "多" : "少"} ${Math.abs(training.month - training.previousMonth)} 次`}`,
                                 `Last month: ${training.previousMonth} · ${training.month === training.previousMonth ? "Same as last month" : `${Math.abs(training.month - training.previousMonth)} ${training.month > training.previousMonth ? "more" : "fewer"} ${Math.abs(training.month - training.previousMonth) === 1 ? "session" : "sessions"}`}`,
                               )
-                            : t("上月或本月暂无记录", "No records for last month or this month"),
+                            : null,
                         ],
                         [
-                          t("练得最多", "Most trained"),
+                          t("最常训练的部位", "Most trained muscle group"),
                           training.topPart ? label(training.topPart.name) : t("暂无记录", "No records yet"),
                           training.topPart
                             ? t(
-                                `本月 ${training.topPart.count} 次 · 按动作归类`,
-                                `${sessions(training.topPart.count)} this month · grouped by exercise`,
+                                `本月 ${training.topPart.count} 次`,
+                                `${sessions(training.topPart.count)} this month`,
                               )
-                            : t("记录动作后可汇总部位", "Log exercises to see the muscle groups"),
+                            : null,
                         ],
                         [
                           training.lift
@@ -1288,26 +1349,20 @@ export function HealthPage({
                                 `比本月首个记录日 ${training.lift.change >= 0 ? "+" : ""}${number(training.lift.change)} kg`,
                                 `${training.lift.change >= 0 ? "+" : ""}${number(training.lift.change)} kg since the first record this month`,
                               )
-                            : t(
-                                "需要不同日期的力量记录",
-                                "Log strength sets on two different days to see the change",
-                              ),
+                            : null,
                         ],
                       ].map(([label, value, hint]) => (
                         <div className={css.stat} key={label}>
                           <dt>{label}</dt>
                           <dd>
                             <strong>{value}</strong>
-                            <small>{hint}</small>
+                            {hint && <small>{hint}</small>}
                           </dd>
                         </div>
                       ))}
                     </dl>
                     <div className={css.trainingDetails}>
-                      <Section
-                        title={t("近 5 周", "Last 5 weeks")}
-                        note={t("颜色越深，那天练得越多", "Darker squares mean more training")}
-                      >
+                      <Section title={t("近 5 周训练量", "Training volume over 5 weeks")}>
                         <div className={css.heatmap}>
                           {(locale === "en"
                             ? ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
@@ -1397,12 +1452,13 @@ export function HealthPage({
                       />
                     </div>
                     {!data.nutrition.target?.length && (
-                      <p className={css.empty}>
-                        {t(
-                          "暂无蛋白质目标，可在对话中设置每天的目标。",
-                          "No protein goal yet. Set a daily goal in Ask.",
-                        )}
-                      </p>
+                      <button
+                        type="button"
+                        className={css.link}
+                        onClick={() => ask(t("帮我设定每日蛋白质目标", "Help me set a daily protein goal"))}
+                      >
+                        {t("设定每日蛋白质目标", "Set daily protein goal")}
+                      </button>
                     )}
                     <Section title={t("最近餐食", "Recent meals")} note={t("近 30 天", "Last 30 days")}>
                       <button
@@ -1422,7 +1478,7 @@ export function HealthPage({
                             </time>
                             <span className={css.grow}>{meal.items}</span>
                             <span>
-                              {amount(meal.kcal, "kcal", meal.estimated)} · {t("蛋白质", "Protein")}{" "}
+                              {mealEnergy(meal)} · {t("蛋白质", "Protein")}{" "}
                               {amount(meal.protein, t("克", "g"), meal.estimated)}
                             </span>
                           </article>

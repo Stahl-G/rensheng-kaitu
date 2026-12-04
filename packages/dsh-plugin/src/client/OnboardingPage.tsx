@@ -16,11 +16,16 @@ import { TodayStart } from "./TodayPage.js";
 import { useLocale, useT } from "./i18n.js";
 import type { OnboardingServices } from "./onboarding-services.js";
 
-type Destination = "today" | "ask" | "connections";
+export interface MemoryImportReceipt {
+  rows: { id: string; text: string }[];
+  choicesError?: string;
+}
+
+type Destination = "today" | "ask" | "connections" | "profile";
 type Panel = "apple-health" | "chatgpt-conversations" | "projects" | "news";
 interface Props
   extends OnboardingServices,
-    Pick<PersonalServices, "loadSettings" | "moveStorage" | "pickStorageFolder"> {
+    Pick<PersonalServices, "loadSettings" | "moveStorage" | "pickStorageFolder" | "workspaceBackup"> {
   status: OnboardingStatus;
   step: number;
   builtin: boolean;
@@ -30,14 +35,14 @@ interface Props
   setStep: (step: number) => void;
   onStatus: (status: OnboardingStatus) => void;
   refresh: () => Promise<void>;
-  onComplete: (destination: Destination) => void;
+  onComplete: (destination: Destination, receipt?: MemoryImportReceipt) => void;
   openSource: (source: string) => void;
   onPrompt: (text: string) => void;
 }
 const primary = `${v2.btn} ${v2["btn-primary"]}`;
 const quiet = `${v2.btn} ${v2["btn-quiet"]}`;
 const focusHeading = (element: HTMLHeadingElement | null) => element?.focus();
-/** 欢迎页之后先选资料放哪；引导里其他步骤的编号不变。 */
+/** 主动打开存放位置时使用；引导里其他步骤的编号不变。 */
 export const STORAGE_STEP = 6;
 
 export function OnboardingPage(props: Props) {
@@ -47,7 +52,6 @@ export function OnboardingPage(props: Props) {
   const { content, choices } = status;
   const [matterText, setMatterText] = useState(props.initialText ?? "");
   const [confirmedGoal, setConfirmedGoal] = useState<string>();
-  const [matterDestination, setMatterDestination] = useState<Destination | null>(null);
   const [entry, setEntry] = useState<"matter" | "memory">("matter");
   const memoryMode = step === 5 || (step === 1 && entry === "memory");
   const firstAi = content.ais.find((ai) => ai.id === choices?.memoryAi) ?? content.ais[0];
@@ -141,17 +145,15 @@ export function OnboardingPage(props: Props) {
     }
   };
   const move = (nextStep: number) => {
-    if (nextStep === 0) setMatterDestination(null);
+    if (nextStep === 0) setConfirmedGoal(undefined);
     if (alive.current) props.setStep(nextStep);
   };
-  const finish = (destination: Destination) => {
-    if (alive.current) props.onComplete(destination);
+  const memoryReturn = props.initialSource === "profile" ? "profile" : "today";
+  const finish = (destination: Destination, receipt?: MemoryImportReceipt) => {
+    if (alive.current) props.onComplete(destination, receipt);
   };
   const next = async () => {
-    if (step === 0) {
-      await save({ seen: true });
-      move(choices?.storage ? 1 : STORAGE_STEP);
-    } else if (memoryMode) {
+    if (memoryMode) {
       if (!preview) {
         const result = await props.previewOnboardingMemory(text, ai as OnboardingAi, locale);
         token.current = result.token;
@@ -166,20 +168,29 @@ export function OnboardingPage(props: Props) {
         );
       } else {
         confirming.current = true;
+        let rows: MemoryImportReceipt["rows"];
         try {
-          await props.confirmOnboardingMemory(
+          const result = await props.confirmOnboardingMemory(
             preview.token,
             selected,
             Object.fromEntries(Object.entries(targets).filter(([id]) => selected.includes(id))),
           );
+          const ids = new Set(result.savedIds);
+          rows = preview.candidates
+            .filter((entry) => ids.has(entry.id))
+            .map(({ id, text }) => ({ id, text }));
           token.current = null;
           setPreview(null);
         } finally {
           confirming.current = false;
         }
-        await save({ memoryAi: ai as OnboardingAi, skipped: skip(["memory"], false) });
-        finish(matterDestination ?? "today");
-        await props.refresh();
+        // These preferences are separate from the committed records. Never ask to import them again.
+        try {
+          await save({ memoryAi: ai as OnboardingAi, skipped: skip(["memory"], false) });
+          finish(memoryReturn, { rows });
+        } catch (err) {
+          finish(memoryReturn, { rows, choicesError: err instanceof Error ? err.message : String(err) });
+        }
       }
     } else if (step === 2) {
       await save({ starts });
@@ -208,7 +219,7 @@ export function OnboardingPage(props: Props) {
         : {}),
       ...(step === 4 ? { aiChoice: "none", skipped: skip(["ai"], true) } : {}),
     });
-    finish(memoryMode ? (matterDestination ?? "today") : "today");
+    finish(memoryMode ? memoryReturn : "today");
   };
   const back = async () => {
     setError("");
@@ -256,20 +267,17 @@ export function OnboardingPage(props: Props) {
           <StorageChoice
             storage={storage}
             moveStorage={props.moveStorage}
+            workspaceBackup={props.workspaceBackup}
             pickStorageFolder={props.pickStorageFolder}
             submitLabel={t("下一步", "Next")}
-            onDone={async (moved, github) => {
+            onDone={async (moved, github, opened) => {
               const firstRun = status.checklist.completed === 0;
               await save({ storage: true });
               if (moved) await props.refresh();
-              if (matterDestination !== null) {
-                setMatterDestination(github ? "connections" : "today");
-                move(1);
-                return;
-              }
               // GitHub 同步在「AI 与连接」里建库或连接已有仓库。
               if (github) finish("connections");
-              else if (firstRun) move(1);
+              // 打开的是已有资料：回到今天看它的下一步，不再从头引导。
+              else if (firstRun && !opened) move(1);
               else finish("today");
             }}
           />
@@ -300,9 +308,13 @@ export function OnboardingPage(props: Props) {
           start={(text) => {
             setMatterText(text);
             setConfirmedGoal(text);
-            setMatterDestination("today");
             setEntry("matter");
-            void run(next);
+            void run(async () => {
+              const pending =
+                !status.hasUserData && !status.checklist.items.find((i) => i.id === "storage")?.done;
+              await save({ seen: true, ...(pending ? { storage: false } : {}) });
+              move(1);
+            });
           }}
           memory={() => {
             setEntry("memory");
@@ -322,8 +334,15 @@ export function OnboardingPage(props: Props) {
   return (
     <section className={`${css.flow} ${v2.card}`} aria-label={t("开始使用", "Get started")} aria-busy={busy}>
       {step >= 2 && (
-        <button type="button" className={v2.link} disabled={busy} onClick={() => finish("today")}>
-          {t("← 回到今天", "← Back to Today")}
+        <button
+          type="button"
+          className={v2.link}
+          disabled={busy}
+          onClick={() => finish(props.initialSource === "profile" ? "profile" : "today")}
+        >
+          {props.initialSource === "profile"
+            ? t("← 回到个人档案", "← Back to profile")
+            : t("← 回到今天", "← Back to Today")}
         </button>
       )}
       {step === 1 && (
@@ -353,14 +372,14 @@ export function OnboardingPage(props: Props) {
           <OnboardingMatter
             {...props}
             onBusy={setBusy}
-            initial={matterDestination === null ? status.draft : null}
+            initial={confirmedGoal === undefined ? status.draft : null}
             initialText={matterText}
             initialGoal={confirmedGoal}
             content={content.matter}
             onDone={async () => {
               await save({ seen: true });
               await props.refresh();
-              finish(matterDestination ?? "today");
+              finish("today");
             }}
           />
           <div className={css.footer}>
@@ -368,9 +387,7 @@ export function OnboardingPage(props: Props) {
               {t("上一步", "Back")}
             </button>
             <button type="button" className={v2.link} disabled={busy} onClick={() => void run(skipStep)}>
-              {matterDestination === "connections"
-                ? t("先随便看看，GitHub 稍后设置", "Look around first; set up GitHub later")
-                : t("先随便看看", "Look around first")}
+              {t("先随便看看", "Look around first")}
             </button>
           </div>
         </>
@@ -385,10 +402,10 @@ export function OnboardingPage(props: Props) {
           <h1 className={css.title} key={`${step}-${!!preview}`} ref={focusHeading} tabIndex={-1}>
             {preview
               ? t(
-                  `开图从 ${aiInfo?.name} 那里认出了 ${preview.candidates.length} 件事`,
-                  `Kaitu found ${preview.candidates.length} things from ${aiInfo?.name}`,
+                  `${aiInfo?.name} · 导入预览（${preview.candidates.length}）`,
+                  `${aiInfo?.name} · Import preview (${preview.candidates.length})`,
                 )
-              : t("先让开图认识你", "Let Kaitu get to know you")}
+              : t("导入 AI 记忆", "Import AI memories")}
           </h1>
           {panel === "chatgpt-conversations" ? (
             <OnboardingFileImport
@@ -402,7 +419,7 @@ export function OnboardingPage(props: Props) {
             />
           ) : preview ? (
             <div className={css.groups}>
-              {!preview.candidates.length && <p className={v2.small}>{t("都已经记住了", "Already saved")}</p>}
+              {!preview.candidates.length && <p className={v2.small}>{t("没有新条目", "No new items")}</p>}
               {[...groups].map(([category, candidates]) => (
                 <section className={css.group} key={category}>
                   <h2 className={v2.eyebrow}>{category}</h2>
@@ -473,7 +490,14 @@ export function OnboardingPage(props: Props) {
               <div className={css.instruction}>
                 <span className={css.number}>1</span>
                 <div className={css.instructionBody}>
-                  <b>{t(`复制这段话，发给 ${aiInfo?.name}`, `Copy this and send it to ${aiInfo?.name}`)}</b>
+                  <b>
+                    {aiInfo?.id === "other"
+                      ? t("复制提示词，发给你的 AI", "Copy the prompt and send it to your AI")
+                      : t(
+                          `复制提示词，发给 ${aiInfo?.name}`,
+                          `Copy the prompt and send it to ${aiInfo?.name}`,
+                        )}
+                  </b>
                   <div className={css.prompt}>
                     <pre ref={prompt} tabIndex={-1} aria-label={t("记忆导出提示词", "Memory export prompt")}>
                       {content.prompt}
@@ -483,7 +507,7 @@ export function OnboardingPage(props: Props) {
                     </button>
                   </div>
                   {copyState && <output className={v2.small}>{copyState}</output>}
-                  <span className={v2.small}>{aiInfo?.hint}</span>
+                  {aiInfo?.hint && <span className={v2.small}>{aiInfo.hint}</span>}
                 </div>
               </div>
               <div className={css.instruction}>
@@ -501,7 +525,6 @@ export function OnboardingPage(props: Props) {
                     placeholder={t("[工作] 独立开发者……", "[Work] Indie developer…")}
                   />
                   <span className={v2.small}>
-                    {t("想连完整聊天记录一起搬：", "Bring your full chat history too: ")}
                     <button
                       type="button"
                       className={v2.link}
@@ -518,12 +541,10 @@ export function OnboardingPage(props: Props) {
             footer(
               preview
                 ? selected.length
-                  ? t(`记下这 ${selected.length} 条`, `Save these ${selected.length}`)
+                  ? t(`保存所选（${selected.length}）`, `Save selected (${selected.length})`)
                   : t("完成", "Done")
-                : t("看看认出了什么", "See what it found"),
-              matterDestination === "connections"
-                ? t("跳过记忆搬入，继续设置 GitHub", "Skip memories and set up GitHub")
-                : t("我没有常用的 AI，跳过", "I don't use an AI regularly, skip"),
+                : t("预览导入", "Preview import"),
+              t("暂不搬入", "Skip import"),
               !preview && !text.trim(),
             )}
         </>
@@ -553,7 +574,6 @@ export function OnboardingPage(props: Props) {
                   }
                 />
                 <b>{item.title}</b>
-                <span>{item.summary}</span>
               </label>
             ))}
           </fieldset>
@@ -566,7 +586,9 @@ export function OnboardingPage(props: Props) {
             {t("把数据接进来", "Connect your data")}
           </h1>
           <div className={css.sources}>
-            {!status.sources.length && <p className={v2.small}>{t("可直接继续", "Ready to continue")}</p>}
+            {!status.sources.length && (
+              <p className={v2.small}>{t("没有待连接的数据源", "No sources to connect")}</p>
+            )}
             {status.sources.map((source) => {
               const item = source;
               return (
@@ -630,7 +652,7 @@ export function OnboardingPage(props: Props) {
       {step === 4 && (
         <>
           <h1 className={css.title} key={`${step}-${!!preview}`} ref={focusHeading} tabIndex={-1}>
-            {t("选一个 AI 帮你整理", "Choose an AI to help you organize")}
+            {t("选择 AI", "Choose an AI")}
           </h1>
           <fieldset className={css.options} disabled={busy}>
             <legend className={v2.sr}>{t("用哪个 AI", "Which AI")}</legend>

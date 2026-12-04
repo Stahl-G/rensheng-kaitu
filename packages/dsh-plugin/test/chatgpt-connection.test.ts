@@ -117,7 +117,7 @@ test("local agent settings do not present an installed agent as the active ChatG
       root = create(createElement(AiSettings, { localOnly: true, onSaved: async () => {} }));
     });
     expect(root.root.findByProps({ "aria-label": "Agent" }).props.value).toBe("");
-    expect(button(root, "测试连接")?.props.disabled).toBe(true);
+    expect(button(root, "使用此 Agent")?.props.disabled).toBe(true);
     expect(JSON.stringify(root.toJSON())).toContain("当前连接：ChatGPT 计划 · synthetic-model");
   } finally {
     if (root) act(() => root.unmount());
@@ -181,7 +181,7 @@ test("initial status shows progress; a startup failure offers retry and recovery
       root = create(createElement(ChatGptConnection, { onAuthorized: vi.fn() }));
     });
     expect(root.root.findByType("output").children).toContain("正在检查 ChatGPT 连接…");
-    expect(button(root, "Continue with ChatGPT")?.props.disabled).toBe(true);
+    expect(button(root, "使用 ChatGPT 继续")?.props.disabled).toBe(true);
     await act(async () => {
       finish({ ok: false, json: async () => ({ error: "synthetic startup failure" }) });
     });
@@ -191,9 +191,9 @@ test("initial status shows progress; a startup failure offers retry and recovery
     await act(async () => {
       await button(root, "重试")?.props.onClick();
     });
-    expect(button(root, "Continue with ChatGPT")?.props.disabled).toBe(false);
+    expect(button(root, "使用 ChatGPT 继续")?.props.disabled).toBe(false);
     await act(async () => {
-      await button(root, "Continue with ChatGPT")?.props.onClick();
+      await button(root, "使用 ChatGPT 继续")?.props.onClick();
     });
     expect(actions).toEqual(["siwc/status", "siwc/status", "siwc/beginSignIn"]);
     expect(button(root, "取消登录")).toBeDefined();
@@ -233,7 +233,7 @@ test.each(["network", "http", "json"])(
         root = create(createElement(ChatGptConnection, { onAuthorized: authorized }));
       });
       await act(async () => {
-        await button(root, "Continue with ChatGPT")?.props.onClick();
+        await button(root, "使用 ChatGPT 继续")?.props.onClick();
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1000);
@@ -290,7 +290,7 @@ test("a hanging status request times out; cancel and unmount abort requests and 
       root = create(createElement(ChatGptConnection, { onAuthorized: authorized }));
     });
     await act(async () => {
-      await button(root, "Continue with ChatGPT")?.props.onClick();
+      await button(root, "使用 ChatGPT 继续")?.props.onClick();
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(31000);
@@ -307,7 +307,7 @@ test("a hanging status request times out; cancel and unmount abort requests and 
     });
     expect(aborted).toEqual([1, 2]);
     await act(async () => {
-      await button(root, "Continue with ChatGPT")?.props.onClick();
+      await button(root, "使用 ChatGPT 继续")?.props.onClick();
     });
     await act(async () => {
       oldResponse(response(connected));
@@ -349,7 +349,7 @@ test("persistent failures retry with a delay capped at ten seconds and cleanup s
       root = create(createElement(ChatGptConnection, { onAuthorized: vi.fn() }));
     });
     await act(async () => {
-      await button(root, "Continue with ChatGPT")?.props.onClick();
+      await button(root, "使用 ChatGPT 继续")?.props.onClick();
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(35000);

@@ -1,32 +1,59 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { initWorkspace } from "@kaitu/core";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { type AskEvent, createAskService } from "../../cli/src/ui/ask.js";
 // @ts-expect-error Desktop adapters run as native ESM.
 import { createSdkRuntime } from "../sdk-runtime.mjs";
 
 // The real DSH subprocess talks only to this loopback provider with a synthetic key.
-test("SDK streams raw reasoning and attachments, blocks changes while busy, and restores settings and history", async ({
-  onTestFailed,
-}) => {
-  const started = performance.now();
-  const stages: { stage: string; elapsedMs: number }[] = [];
-  const mark = (stage: string) => stages.push({ stage, elapsedMs: Math.round(performance.now() - started) });
-  onTestFailed(() => console.error("Synthetic SDK lifecycle:", JSON.stringify(stages)));
+test.for(["matching", "changed"] as const)(
+  "SDK streams and restores history with a %s custom route",
+  // Starting real DSH on Windows can exceed the suite default.
+  { timeout: 30_000 },
+  async (route, { onTestFailed, onTestFinished, signal }) => {
+    const started = performance.now();
+    const stages: { stage: string; elapsedMs: number }[] = [];
+    const mark = (stage: string) =>
+      stages.push({ stage, elapsedMs: Math.round(performance.now() - started) });
+    onTestFailed(() => console.error("Synthetic SDK lifecycle:", JSON.stringify(stages)));
+    const running = exercise(signal, mark, route);
+    // A Vitest body timeout does not join the asynchronous body. Join its real
+    // shutdown before the suite-level HOME cleanup (Windows won't delete open handles).
+    onTestFinished(async () => {
+      try {
+        await running;
+      } catch (error) {
+        // Ordinary failures already reach the body; preserve a distinct cleanup error after cancellation.
+        if (signal.aborted && error !== signal.reason) throw error;
+      }
+    });
+    await running;
+  },
+);
+
+async function exercise(signal: AbortSignal, mark: (stage: string) => void, route: "matching" | "changed") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "kaitu-sdk-stream-")));
   const requests: Record<string, unknown>[] = [];
+  const paths: string[] = [];
   let finish = () => {};
   const completed = Promise.withResolvers<void>();
   const streamed = Promise.withResolvers<void>();
+  const stopWaiting = () => {
+    streamed.resolve();
+    completed.resolve();
+    finish();
+  };
+  signal.addEventListener("abort", stopWaiting, { once: true });
   const server = createServer(async (request, response) => {
     let raw = "";
     for await (const part of request) raw += part;
     const body = JSON.parse(raw);
     requests.push(body);
+    paths.push(request.url ?? "");
     mark(body.stream ? "provider.stream.request" : "provider.request");
     if (!body.stream) {
       response.setHeader("Content-Type", "application/json");
@@ -42,13 +69,15 @@ test("SDK streams raw reasoning and attachments, blocks changes while busy, and 
     chunk({ content: "Synthetic " });
     mark("provider.first-chunks-written");
     finish = () => {
+      if (response.writableEnded || response.destroyed) return;
       chunk({ content: "answer" });
       chunk({}, "stop");
       response.end("data: [DONE]\n\n");
     };
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const hostname = route === "matching" ? "127.0.0.1" : "localhost";
+  const url = `http://${hostname}:${(server.address() as { port: number }).port}`;
   let ask: ReturnType<typeof createAskService> | undefined;
   let sdk: ReturnType<typeof createSdkRuntime> | undefined;
   try {
@@ -57,6 +86,7 @@ test("SDK streams raw reasoning and attachments, blocks changes while busy, and 
     const home = join(root, "app");
     const cli = createRequire(new URL("../../cli/package.json", import.meta.url));
     const make = () => {
+      signal.throwIfAborted();
       sdk = createSdkRuntime({
         executable: process.execPath,
         modules: resolve("packages/cli/node_modules"),
@@ -70,7 +100,7 @@ test("SDK streams raw reasoning and attachments, blocks changes while busy, and 
       return createAskService({
         state: home,
         workspace: ws.root,
-        runtime: (mode, connection, textOnly) => sdk.runtime(mode, false, connection, textOnly),
+        runtime: (mode, connection, textOnly) => sdk.runtime(mode, false, connection, textOnly, signal),
         settings: (images) => sdk.settings(images),
         configure: (input) => sdk.configure(input),
         dispose: () => sdk.closeSupport(),
@@ -87,13 +117,26 @@ test("SDK streams raw reasoning and attachments, blocks changes while busy, and 
       supportsImages: true,
     });
     mark("configuration.saved");
-    const settings = readFileSync(join(home, "kaitu-ai.json"));
     await ask.close();
+    const settingsFile = join(home, "kaitu-ai.json");
+    // The SDK profile still serves the originally configured endpoint.
+    if (route === "changed") {
+      const stored = JSON.parse(readFileSync(settingsFile, "utf8"));
+      writeFileSync(settingsFile, JSON.stringify({ ...stored, baseURL: `${url}/obsolete` }));
+    }
+    const settings = readFileSync(settingsFile);
+    const beforeRestart = paths.length;
     ask = make();
-    expect(await ask.settings()).toMatchObject({ configured: true, model: "synthetic-model", baseURL: url });
+    const starts = vi.spyOn(sdk, "runtime");
+    expect(await ask.settings()).toMatchObject({
+      configured: true,
+      model: "synthetic-model",
+      baseURL: route === "matching" ? url : `${url}/obsolete`,
+    });
     mark("settings.restored");
     const row = await ask.create();
     mark("session.created");
+    expect(paths).toHaveLength(beforeRestart);
     const events: AskEvent[] = [];
     ask.subscribe(row.id, (event) => {
       events.push(event);
@@ -113,14 +156,20 @@ test("SDK streams raw reasoning and attachments, blocks changes while busy, and 
       },
     ]);
     mark("send.accepted");
-    // Observe the actual stream event; the whole test still has its unchanged 15s deadline.
+    // Observe the actual stream event rather than sleeping.
     await streamed.promise;
+    signal.throwIfAborted();
     await expect(ask.send(row.id, "Another question")).rejects.toMatchObject({ code: "AI_CONNECTION" });
     await expect(ask.configure({ choice: "external" })).rejects.toMatchObject({ code: "AI_CONNECTION" });
     mark("first-delta.observed");
     finish();
     await completed.promise;
+    signal.throwIfAborted();
     mark("session.completed");
+    expect(paths.slice(beforeRestart)).toEqual(["/chat/completions"]);
+    expect(ask.events(row.id).filter((event) => event.type === "user/message")).toHaveLength(1);
+    if (route === "matching") expect(starts).toHaveBeenCalledTimes(1);
+    else expect(starts.mock.calls.length).toBeGreaterThan(1);
     const answer = ask.events(row.id).find((event) => event.type === "assistant/message");
     expect(answer?.data.message).toMatchObject({
       content: [
@@ -153,6 +202,7 @@ test("SDK streams raw reasoning and attachments, blocks changes while busy, and 
     expect(readFileSync(join(home, "kaitu-ai.json"))).toEqual(settings);
     expect((await ask.settings()).configured).toBe(true);
   } finally {
+    signal.removeEventListener("abort", stopWaiting);
     mark("cleanup.start");
     finish();
     await ask?.close();
@@ -161,4 +211,4 @@ test("SDK streams raw reasoning and attachments, blocks changes while busy, and 
     await new Promise<void>((done) => server.close(() => done()));
     rmSync(root, { recursive: true, force: true });
   }
-});
+}
