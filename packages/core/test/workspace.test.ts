@@ -50,6 +50,10 @@ describe("init / doctor / validate", () => {
       ]),
     );
     expect(issues).toHaveLength(3);
+    for (const path of ["health", "health/STATUS.md", "health/data/workouts/2026-10.jsonl"])
+      expect(validateWorkspace(ws, path)).toEqual(
+        issues.filter((issue) => issue.file === path || issue.file.startsWith(`${path}/`)),
+      );
     expect(validateWorkspace(ws, "me")).toEqual([]);
     expect((await doctor(ws)).find((c) => c.name === "数据格式校验")?.ok).toBe(false);
   });
