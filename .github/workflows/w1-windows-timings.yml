@@ -78,7 +78,7 @@ jobs:
             ref: d501fe677de1b77a1751e478b550b36f1cc9d645
             group: before-537
           - file: packages/cli/test/ui-write-order.test.ts
-            ref: e2c4c507
+            ref: e2c4c507ca76f356a213588ec39ac7719ea01bac
             group: baseline
     runs-on: windows-latest
     timeout-minutes: 55
@@ -236,7 +236,8 @@ jobs:
           $env:TMP = $env:TEMP
           New-Item -ItemType Directory -Force $env:TEMP | Out-Null
           $env:NODE_COMPILE_CACHE = Join-Path $env:RUNNER_TEMP 'kaitu-node-compile-cache'
-          $env:NODE_OPTIONS = '--require="' + (Join-Path $env:RUNNER_TEMP 'w1-trace.cjs') + '"'
+          $tracePath = (Join-Path $env:RUNNER_TEMP 'w1-trace.cjs').Replace('\', '/')
+          $env:NODE_OPTIONS = '--require="' + $tracePath + '"'
           $env:KAITU_CI_DIAGNOSTICS = '1'
           $head = git rev-parse HEAD
           $machine = Get-CimInstance Win32_ComputerSystem
