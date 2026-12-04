@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { doctor } from "./doctor.js";
 import { KaituError } from "./errors.js";
 import { RenameHistory, historyNeedsRetry, snapshotNow } from "./history.js";
@@ -397,20 +398,40 @@ function restoreLinks(dir: string, root: string, state: string) {
   }
 }
 
+// The mover holds this lock for the whole move. The system releases it when the
+// mover exits, so a crash leaves work to recover instead of a stale owner.
+let moving: DatabaseSync | undefined;
+
+function relocationLock(): DatabaseSync | undefined {
+  const base = localStateRoot();
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(join(base, "relocation-lock.sqlite"));
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    return db;
+  } catch (error) {
+    db.close();
+    if ((((error as { errcode?: number }).errcode ?? 0) & 0xff) === 5) return undefined;
+    throw error;
+  }
+}
+
 function recoverRelocation() {
   const dir = join(localStateRoot(), "relocation");
+  if (moving || !existsSync(dir)) return;
+  const lock = relocationLock();
+  if (!lock) throw new KaituError("资料迁移正在进行，请稍后再打开", "CONFLICT");
+  try {
+    recoverWithLock(dir);
+  } finally {
+    lock.close();
+  }
+}
+
+function recoverWithLock(dir: string) {
   if (!existsSync(dir)) return;
   const owner = readdirSync(dir).find((n) => /^owner-\d+$/.test(n));
   if (!owner) throw new KaituError("迁移记录缺少执行者，请核对本机状态目录", "MIGRATION_CHECK");
-  try {
-    const pid = Number(owner.slice(6));
-    process.kill(pid, 0);
-    if (pid === process.pid) return;
-    throw new KaituError("资料迁移正在进行，请稍后再打开", "CONFLICT");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
-  }
-  // Atomic claim. A second reopening process cannot undo this move concurrently.
   const mine = join(dir, `owner-${process.pid}`);
   try {
     renameSync(join(dir, owner), mine);
@@ -492,6 +513,28 @@ async function duringRelocation<T>(
   separate(base, ws.root);
   separate(base, target);
   recoverRelocation();
+  const lock = relocationLock();
+  if (!lock) throw new KaituError("已经有迁移正在进行，请稍后再试", "CONFLICT");
+  moving = lock;
+  try {
+    return await relocateWithLock(ws, target, state, next, perform);
+  } finally {
+    // An intent kept after a failed rollback stays with this process until it exits.
+    if (!existsSync(join(base, "relocation"))) {
+      moving = undefined;
+      lock.close();
+    }
+  }
+}
+
+async function relocateWithLock<T>(
+  ws: Workspace,
+  target: string,
+  state: string,
+  next: SyncMode,
+  perform: () => Promise<T>,
+): Promise<T> {
+  const base = localStateRoot();
   mkdirSync(base, { recursive: true, mode: 0o700 });
   const dir = join(base, "relocation");
   const staging = mkdtempSync(join(base, ".relocation-"));
