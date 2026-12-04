@@ -17,9 +17,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: packages/core/test/navigation.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: snapshot-main-navigation
+          - file: packages/core/test/experience-imports.test.ts
+            ref: cf2e14cdae2188a0831190773941f9b821a8f375
+            group: experience-cf2e14cd
+          - file: packages/core/test/experience-imports.test.ts
+            ref: 1e98e71fe10bd16c72e64e8291412d85a215e4d1
+            group: experience-1e98e71f
+          - file: packages/core/test/experience-imports.test.ts
+            ref: 9b24f4105b0211168cd4a735609a0c3cc46ed800
+            group: experience-9b24f410
+          - file: packages/core/test/experience-imports.test.ts
+            ref: 5b00d825df0648fe99c1caf5a40718c76d1f689b
+            group: experience-5b00d825
+          - file: packages/core/test/experience-imports.test.ts
+            ref: c28069112ad2bb174af5359be6d222f618b4532a
+            group: experience-c2806911
+          - file: packages/core/test/experience-imports.test.ts
+            ref: dcb80ed140757ed3b601447d16fa00fd7ece602d
+            group: experience-dcb80ed1
+          - file: packages/core/test/experience-imports.test.ts
+            ref: 3a115a1dd42d1544df15043e0addbf2c09f85d2f
+            group: experience-3a115a1d
+          - file: packages/core/test/experience-imports.test.ts
+            ref: d501fe677de1b77a1751e478b550b36f1cc9d645
+            group: experience-d501fe67
     runs-on: windows-latest
     timeout-minutes: 55
     steps:
@@ -124,28 +145,6 @@ jobs:
             fs.realpathSync.native = realpathNative;
             measureSyncFs(fs.realpathSync, 'native');
           }
-          for (const name of ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'lstat',
-            'realpath', 'mkdir', 'rmdir', 'unlink', 'link', 'open', 'access']) {
-            wrap(fs.promises, name, function (original, args) {
-              if (!process.env.VITEST_WORKER_ID) return original.apply(this, args);
-              const start = now();
-              const path = String(args[0] || '').replaceAll('\\', '/');
-              const area = /(?:\/\.git\/|\/history\/|\/objects\/|\/refs\/|\/\.kaitu\/git\/)/i.test(path)
-                ? 'history' : 'workspace';
-              function finished(error) {
-                record('fs.async', start, { api: name, area, code: status(error) });
-              }
-              try {
-                return original.apply(this, args).then(
-                  value => { finished(); return value; },
-                  error => { finished(error); throw error; },
-                );
-              } catch (error) {
-                finished(error);
-                throw error;
-              }
-            });
-          }
           for (const [object, name] of [[fs, 'rmSync'], [fs.promises, 'rm'], [fs, 'renameSync'], [fs.promises, 'rename'], [fs.promises, 'cp'], [fs, 'cpSync']]) {
             wrap(object, name, function (original, args) {
               const begin = now();
@@ -223,7 +222,6 @@ jobs:
           try {
             const { DatabaseSync } = require('node:sqlite');
             const waiting = new WeakMap();
-            const acquired = new WeakMap();
             wrap(DatabaseSync.prototype, 'exec', function (original, args) {
               if (args[0] !== 'BEGIN IMMEDIATE') return original.apply(this, args);
               let lock = waiting.get(this);
@@ -234,7 +232,6 @@ jobs:
                 const result = original.apply(this, args);
                 record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, kind: lock.kind, code: 'ok' });
                 waiting.delete(this);
-                acquired.set(this, { begin: now(), kind: lock.kind });
                 return result;
               } catch (error) {
                 if ((error.errcode & 255) !== 5) {
@@ -245,8 +242,6 @@ jobs:
               }
             });
             wrap(DatabaseSync.prototype, 'close', function (original, args) {
-              const held = acquired.get(this);
-              if (held) record('sqlite.lockHeld', held.begin, { kind: held.kind });
               const lock = waiting.get(this);
               if (lock) record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, kind: lock.kind, code: 'BUSY' });
               return original.apply(this, args);
