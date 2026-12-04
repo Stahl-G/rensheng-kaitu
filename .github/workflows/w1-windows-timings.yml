@@ -17,72 +17,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: packages/cli/test/security-state.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/cli/test/mcp-memory-review.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/cli/test/ui-watching.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/cli/test/ui-watchers.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/inbox-proposal-date.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/inbox-proposal-retry.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
           - file: packages/core/test/navigation.test.ts
             ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/dsh-plugin/test/write-versions.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/desktop/test/cli-payload.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/external-health-inbox.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/health-hrv.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/news-feedback.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/project-view.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/note-search.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/history.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/core/test/experience-imports.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/cli/test/mcp.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/desktop/test/payload-update.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/cli/test/ui-write-order.test.ts
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: main
-          - file: packages/cli/test/mcp-memory-review.test.ts
-            ref: d501fe677de1b77a1751e478b550b36f1cc9d645
-            group: before-537
-          - file: packages/cli/test/ui-write-order.test.ts
+            group: fine-main-navigation
+          - file: packages/core/test/navigation.test.ts
             ref: e2c4c507ca76f356a213588ec39ac7719ea01bac
-            group: baseline
-          - file: all
-            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: original-concurrency
+            group: baseline-navigation
     runs-on: windows-latest
     timeout-minutes: 55
     steps:
@@ -118,7 +58,9 @@ jobs:
           const role = process.argv.some(arg => /[\\/]workers[\\/]/.test(arg)) ? 'worker' :
             process.argv.some(arg => /[\\/]vitest[\\/]/.test(arg)) ? 'vitest' : 'node';
           function flush() {
-            if (!trace || !events.length) return;
+            if (!trace) return;
+            summarizeFs();
+            if (!events.length) return;
             const batch = events.splice(0);
             try {
               append(trace + '.' + process.pid + '.ndjson',
@@ -127,11 +69,7 @@ jobs:
               process.stderr.write('W1 trace flush: ' + status(error) + '\n');
             }
           }
-          if (trace) {
-            events.push({ stage: 'probe.start', startMs: Date.now(), ms: 0 });
-            setInterval(flush, 100).unref();
-            process.on('exit', flush);
-          }
+          if (trace) events.push({ stage: 'probe.start', startMs: Date.now(), ms: 0 });
           function record(stage, begin, fields = {}) {
             const file = String(globalThis.__vitest_worker__?.filepath || '').replaceAll('\\', '/').match(/packages\/[^/]+\/test\/.*\.test\.ts$/)?.[0];
             events.push({ stage, file, startMs: Math.round(performance.timeOrigin + begin), ms: +(now() - begin).toFixed(2), ...fields });
@@ -144,6 +82,50 @@ jobs:
           function status(error) {
             if (!error) return 'ok';
             return error.code || error.name || 'error';
+          }
+          const recentFs = new Map();
+          function summarizeFs() {
+            for (const [name, data] of recentFs) {
+              events.push({ stage: 'fs.aggregate', api: name, file: data.file, startMs: data.startMs,
+                ms: +data.sum.toFixed(2), count: data.count, maxMs: +data.max.toFixed(2) });
+            }
+            recentFs.clear();
+          }
+          if (trace) {
+            setInterval(flush, 100).unref();
+            process.on('exit', flush);
+          }
+          let fsDepth = 0;
+          function measureSyncFs(object, name) {
+            wrap(object, name, function (original, args) {
+              if (!process.env.VITEST_WORKER_ID || fsDepth) return original.apply(this, args);
+              fsDepth++;
+              const begin = now();
+              try {
+                return original.apply(this, args);
+              } finally {
+                fsDepth--;
+                const ms = now() - begin;
+                const file = String(globalThis.__vitest_worker__?.filepath || '').replaceAll('\\', '/').match(/packages\/[^/]+\/test\/.*\.test\.ts$/)?.[0];
+                let data = recentFs.get(name);
+                if (!data) {
+                  data = { file, startMs: Math.round(performance.timeOrigin + begin), sum: 0, max: 0, count: 0 };
+                  recentFs.set(name, data);
+                }
+                data.sum += ms;
+                data.count++;
+                data.max = Math.max(data.max, ms);
+                if (ms >= 100) record('fs.slow', begin, { api: name });
+              }
+            });
+          }
+          const realpathNative = fs.realpathSync.native;
+          for (const name of ['openSync', 'closeSync', 'lstatSync', 'statSync', 'readFileSync',
+            'writeFileSync', 'mkdirSync', 'readdirSync', 'realpathSync', 'existsSync', 'copyFileSync'])
+            measureSyncFs(fs, name);
+          if (realpathNative) {
+            fs.realpathSync.native = realpathNative;
+            measureSyncFs(fs.realpathSync, 'native');
           }
           for (const [object, name] of [[fs, 'rmSync'], [fs.promises, 'rm'], [fs, 'renameSync'], [fs.promises, 'rename'], [fs.promises, 'cp'], [fs, 'cpSync']]) {
             wrap(object, name, function (original, args) {
