@@ -60,6 +60,7 @@ import {
   syncProjects,
   tryNews,
   updateMemory,
+  withSnapshotWrites,
   writeAgentRecord,
   writeDigest,
   writeExploration,
@@ -119,14 +120,15 @@ export function createMcpServer(
     console.error(message, error);
     await server.sendLoggingMessage({ level: "error", data: message }).catch(() => {});
   };
-  // 回执只等文件写完；写入里登记的版本先攒着，回执交给客户端后再在同一写队列中保存。
+  // 回执只等文件写完。版本只收这次写过的文件（和 CLI 的 record add 一样），
+  // 回执交给客户端后在同一写队列里保存，下一次写入不用等全工作区盘点。
   const recordWrite = (operation: () => unknown | Promise<unknown>) => {
     const messages: (string | DeferredSnapshot)[] = [];
     return write(
       async () => {
         const resume = deferSnapshots(ws, (message, snapshot) => messages.push(snapshot ?? message));
         try {
-          return await operation();
+          return await withSnapshotWrites(ws, operation);
         } finally {
           resume();
         }
