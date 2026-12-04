@@ -60,9 +60,9 @@ it("SDK 通过 stdio 列出 remote 工具、记录训练并保存客户端来源
     });
     expect(response.isError).not.toBe(true);
     expect(readRecords(ws, "workout")[0]?.exercise).toBe("深蹲");
-    const versions = await history(ws);
-    expect(versions).toHaveLength(before + 1);
-    expect(versions[0]?.message).toContain("MCP:grok-bot");
+    // 回执只等记录写完；版本随后在同一写队列里保存。
+    await vi.waitFor(async () => expect(await history(ws)).toHaveLength(before + 1), { timeout: 10000 });
+    expect((await history(ws))[0]?.message).toContain("MCP:grok-bot");
     // 只交标题和链接的新闻：发布方按网址补，交来的 Agent 记在 via。
     const news = await client.callTool({
       name: "record_add",
