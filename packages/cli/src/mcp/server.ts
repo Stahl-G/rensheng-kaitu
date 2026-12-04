@@ -1,6 +1,5 @@
 import {
   type AgentConnectionId,
-  type DeferredSnapshot,
   KaituError,
   type OnboardingAi,
   type Workspace,
@@ -60,6 +59,7 @@ import {
   syncProjects,
   tryNews,
   updateMemory,
+  withSnapshotWrites,
   writeAgentRecord,
   writeDigest,
   writeExploration,
@@ -114,12 +114,53 @@ export function createMcpServer(
       };
     }
   };
+  const notifyVersionFailure = async (error: unknown) => {
+    const message = mcpErrorText("VERSION_SAVE_FAILED");
+    console.error(message, error);
+    await server.sendLoggingMessage({ level: "error", data: message }).catch(() => {});
+  };
+  // 回执只等文件写完。版本只收这次写过的文件和随之刷新的 OVERVIEW.md（和 CLI 的 record add 一样），
+  // 回执交给客户端后、下一次写入开始前在同一写队列里保存，不用盘点全工作区。
+  const recordWrite = (operation: () => unknown | Promise<unknown>) => {
+    const versions: { message: string; files?: readonly string[] }[] = [];
+    return write(
+      async () => {
+        const resume = deferSnapshots(ws, (message, snapshot) =>
+          versions.push({ message, files: snapshot?.writtenFiles }),
+        );
+        try {
+          return await withSnapshotWrites(ws, operation);
+        } finally {
+          resume();
+        }
+      },
+      async () => {
+        if (!versions.length) return;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        try {
+          let saved = true;
+          for (const { message, files } of versions) {
+            if (!files || (await snapshotNow(ws, message, new Date(), { writtenFiles: files }))) continue;
+            // 锁等超时、磁盘写不进时 snapshotNow 返回 null 而不抛错；这次写的文件仍没进版本才算失败。
+            const pending = new Set(await pendingWorkspaceFiles(ws));
+            if (files.some((file) => pending.has(file))) saved = false;
+          }
+          const manual = versions.filter((entry) => !entry.files).map((entry) => entry.message);
+          if (manual.length && !(await snapshotNow(ws, [...new Set(manual)].join("；"))))
+            saved &&= !(await pendingWorkspaceFiles(ws)).length;
+          if (!saved) throw new Error("Version was not saved");
+        } catch (error) {
+          await notifyVersionFailure(error);
+        }
+      },
+    );
+  };
   const register = <T extends z.ZodRawShape>(
     name: string,
     description: string,
     inputSchema: T,
     operation: (input: z.infer<z.ZodObject<T>>) => unknown | Promise<unknown>,
-    mutates = false,
+    mutates: boolean | "record" = false,
   ) => {
     const shape: z.ZodRawShape = inputSchema;
     server.registerTool(
@@ -130,17 +171,11 @@ export function createMcpServer(
         annotations: { readOnlyHint: !mutates },
       },
       (input) =>
-        wrap(() =>
-          mutates
-            ? write(() => Promise.resolve(operation(input as z.infer<z.ZodObject<T>>)))
-            : operation(input as z.infer<z.ZodObject<T>>),
-        ),
+        wrap(() => {
+          const run = () => Promise.resolve(operation(input as z.infer<z.ZodObject<T>>));
+          return mutates === "record" ? recordWrite(run) : mutates ? write(run) : run();
+        }),
     );
-  };
-  const notifyVersionFailure = async (error: unknown) => {
-    const message = mcpErrorText("VERSION_SAVE_FAILED");
-    console.error(message, error);
-    await server.sendLoggingMessage({ level: "error", data: message }).catch(() => {});
   };
   const text = z.string().min(1);
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -225,38 +260,13 @@ export function createMcpServer(
           if (response.action !== "accept") return { action: response.action };
           const selected = z.array(z.string()).parse(response.content?.selected);
           if (!selected.length) return { action: "cancel" };
-          const messages: (string | DeferredSnapshot)[] = [];
           // 等用户时不占写队列；到真正写入时再核对取消、预览期限与选择范围。
-          return await write(
-            async () => {
-              signal.throwIfAborted();
-              const resumeSnapshots = deferSnapshots(ws, (message, snapshot) =>
-                messages.push(snapshot ?? message),
-              );
-              try {
-                const result = await confirmOnboardingMemory(ws, preview.token, selected);
-                saved = result.entries.length > 0;
-                return result;
-              } finally {
-                resumeSnapshots();
-              }
-            },
-            async () => {
-              if (!messages.length) return;
-              // 先把回执交给客户端，再在同一写队列中保存版本。
-              await new Promise<void>((resolve) => setImmediate(resolve));
-              try {
-                for (const entry of messages) if (typeof entry !== "string") await entry.save();
-                const manual = messages.filter((entry): entry is string => typeof entry === "string");
-                if (!manual.length) return;
-                const version = await snapshotNow(ws, [...new Set(manual)].join("；"));
-                if (!version && (await pendingWorkspaceFiles(ws)).length)
-                  throw new Error("Version was not saved");
-              } catch (error) {
-                await notifyVersionFailure(error);
-              }
-            },
-          );
+          return await recordWrite(async () => {
+            signal.throwIfAborted();
+            const result = await confirmOnboardingMemory(ws, preview.token, selected);
+            saved = result.entries.length > 0;
+            return result;
+          });
         } finally {
           cancelOnboardingPreview(ws, preview.token);
         }
@@ -405,7 +415,7 @@ export function createMcpServer(
     ({ type, data }) => {
       return writeAgentRecord(ws, "add", type, actor(), data);
     },
-    true,
+    "record",
   );
   register(
     "memory_save",
@@ -506,14 +516,14 @@ export function createMcpServer(
       { type, id: text, data, expected_revision: z.number().int().min(1).optional() },
       ({ type, id, data, expected_revision }) =>
         writeAgentRecord(ws, "update", type, actor(), data, id, expected_revision),
-      true,
+      "record",
     );
     register(
       "record_delete",
       "删除一条记录，可撤销；同一批删除超过 10 条须先由用户确认。",
       { type, id: text },
       ({ type, id }) => writeAgentRecord(ws, "delete", type, actor(), {}, id),
-      true,
+      "record",
     );
     register(
       "memory_update",
