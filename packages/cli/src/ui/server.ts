@@ -18,6 +18,7 @@ import {
   type ImportSource,
   KaituError,
   MAX_PHOTO_BYTES,
+  MAX_UPLOAD_BYTES,
   type Pose,
   type Workspace,
   addCalendarSubscription,
@@ -50,6 +51,7 @@ import {
   pick,
   processInbox,
   pullCalendarSubscriptions,
+  readAttachmentFile,
   readPhoto,
   readPreferences,
   readWorkbench,
@@ -57,6 +59,7 @@ import {
   removePhoto,
   renderTeachingFrame,
   resolvePreferences,
+  resolveUpload,
   restore,
   resumeNoteIndex,
   snapshotNow,
@@ -108,7 +111,6 @@ const MIME: Record<string, string> = {
   ".css": "text/css",
   ".svg": "image/svg+xml",
 };
-const MAX_UPLOAD = 512 * 1024 * 1024;
 const MAX_JSON = 16 * 1024;
 
 async function body(req: IncomingMessage, limit: number): Promise<Buffer> {
@@ -160,6 +162,10 @@ function englishError(error: KaituError): string {
     INVALID_IMPORT: "The import file could not be read. Check its format and export it again.",
     INVALID_DOCUMENT: "This document could not be read. Check its format and try again.",
     INVALID_AVATAR: "Choose a valid JPG, PNG or WebP image and try again.",
+    INVALID_PHOTO: "Choose a valid JPG, PNG or WebP photo and try again.",
+    INVALID_ATTACHMENT: "Choose a regular file and try again.",
+    OUT_OF_SCOPE: "The file location changed. Select the file again.",
+    MIGRATION_CHECK: "The move did not pass its check. Review the workspace folder and your backup.",
     BAD_ARGS: "Check the input and try again.",
     AI_CONNECTION: "The AI connection could not complete. Check AI & connections and try again.",
     AI_NOT_CONFIGURED: "Connect an AI in AI & connections first.",
@@ -1023,7 +1029,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       }
       if (url.pathname === "/api/import/preview") {
         const source = url.searchParams.get("source") as ImportSource;
-        const bytes = await body(req, MAX_UPLOAD);
+        const bytes = await body(req, MAX_UPLOAD_BYTES);
         const result = await exclusive(async () => {
           const name = url.searchParams.get("name") ?? "";
           const file = stageUpload(ws, source, name, bytes);
@@ -1154,7 +1160,8 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
               if (!upload || upload.expires < Date.now())
                 throw new KaituError("预览已过期，请重新选择文件", "CONFLICT");
               try {
-                if (createHash("sha256").update(ws.readBytes(upload.file)).digest("hex") !== upload.digest)
+                const bytes = readAttachmentFile(resolveUpload(ws, upload.file), MAX_UPLOAD_BYTES);
+                if (createHash("sha256").update(bytes).digest("hex") !== upload.digest)
                   throw new KaituError("文件已变化，请重新预览", "CONFLICT");
                 const preview = await importUpload(ws, upload.source, upload.file, true, upload.name);
                 if (JSON.stringify(preview) !== JSON.stringify(upload.preview)) {

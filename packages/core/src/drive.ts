@@ -112,8 +112,8 @@ function assertVacant(target: string) {
   if (!lstatSync(target, { throwIfNoEntry: false })) return;
   throw new KaituError(
     isKaituFolder(target)
-      ? `这里已有开图资料，未覆盖：${target}。要换用它，请打开已有工作区`
-      : `目标已存在，未覆盖：${target}`,
+      ? "这里已有开图资料。请打开已有工作区或选择其他文件夹"
+      : "目标已存在，请选择其他文件夹",
     "TARGET_EXISTS",
   );
 }
@@ -221,8 +221,10 @@ async function checkpoint(
   const oid = await snapshotNow(ws, message, new Date(), { checkpoint: force, rename });
   if (historyNeedsRetry(ws) || (force && !oid)) {
     const status =
-      side === "source" ? "迁移前的版本未保存，资料仍在" : "资料已搬到新位置，但迁移后的版本未保存";
-    throw new KaituError(`${status}：${ws.root}`, "MIGRATION_CHECK");
+      side === "source"
+        ? "迁移前的版本未保存。请检查原文件夹的权限后重试"
+        : "资料已搬移，新位置的版本未保存。请检查目标文件夹的权限后保存版本";
+    throw new KaituError(status, "MIGRATION_CHECK");
   }
 }
 
@@ -261,13 +263,7 @@ async function verify(ws: Workspace) {
   const checks = (await doctor(ws)).filter((c) => c.name !== "无同步冲突副本");
   const issues = before === validationStamp(ws) ? [] : validateWorkspace(ws);
   if (checks.some((c) => !c.ok) || issues.length) {
-    throw new KaituError(
-      `迁移已完成到 ${ws.root}，但检查未通过：${checks
-        .filter((c) => !c.ok)
-        .map((c) => `${c.name} ${c.detail ?? ""}`)
-        .join("；")}`,
-      "MIGRATION_CHECK",
-    );
+    throw new KaituError("资料已搬移，目标文件夹检查未通过。请运行工作区检查并核对备份。", "MIGRATION_CHECK");
   }
 }
 
@@ -296,7 +292,7 @@ function directoryIdentity(path: string) {
 
 function optionalText(path: string): string | null {
   if (!existsSync(path)) return null;
-  if (!lstatSync(path).isFile()) throw new KaituError(`迁移文件已改变：${path}`, "MIGRATION_CHECK");
+  if (!lstatSync(path).isFile()) throw new KaituError("迁移记录已改变", "MIGRATION_CHECK");
   return readFileSync(path, "utf8");
 }
 
@@ -319,7 +315,7 @@ function clearNotice(dir: string, contents: string) {
     (entries.length &&
       (entries[0] !== "WORKSPACE-MOVED.md" || optionalText(join(dir, entries[0])) !== contents))
   )
-    throw new KaituError(`目标已改变，资料保留在原处：${dir}`, "TARGET_EXISTS");
+    throw new KaituError("目标文件夹已改变，资料保留在原处", "TARGET_EXISTS");
   if (entries.length) rmSync(join(dir, "WORKSPACE-MOVED.md"));
   rmdirSync(dir);
 }
@@ -334,12 +330,12 @@ function removeIntent(dir: string) {
 // private files of the same name. Never copy private files back into a cloud root.
 function reunitePrivate(from: string, to: string) {
   if (!existsSync(from)) return;
-  if (!directoryIdentity(from)) throw new KaituError(`状态目录已改变：${from}`, "MIGRATION_CHECK");
+  if (!directoryIdentity(from)) throw new KaituError("状态目录已改变", "MIGRATION_CHECK");
   if (!existsSync(to)) {
     moveLocalState(from, to);
     return;
   }
-  if (!directoryIdentity(to)) throw new KaituError(`状态目录已改变：${to}`, "MIGRATION_CHECK");
+  if (!directoryIdentity(to)) throw new KaituError("状态目录已改变", "MIGRATION_CHECK");
   for (const e of readdirSync(from, { withFileTypes: true })) {
     const src = join(from, e.name);
     const dst = join(to, e.name);
@@ -347,7 +343,7 @@ function reunitePrivate(from: string, to: string) {
     else if (e.isDirectory()) reunitePrivate(src, dst);
     else if (e.isFile() && lstatSync(dst).isFile() && readFileSync(src).equals(readFileSync(dst)))
       rmSync(src);
-    else throw new KaituError(`两个状态文件内容不同，请核对：${src}、${dst}`, "MIGRATION_CHECK");
+    else throw new KaituError(`两个状态文件内容不同，请核对：${e.name}`, "MIGRATION_CHECK");
   }
   rmdirSync(from);
 }
@@ -365,7 +361,7 @@ function rebaseWithJournal(ws: Workspace, old: string, target: string) {
     const original = ws.resolve(rel, options);
     const inState = childPath(state, original);
     const path = inState ?? childPath(ws.root, original);
-    if (!path) throw new KaituError(`项目文件不在迁移目录中：${original}`, "MIGRATION_CHECK");
+    if (!path) throw new KaituError(`项目文件不在迁移目录中：${rel}`, "MIGRATION_CHECK");
     const dir = join(localStateRoot(), "relocation", "links");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const image = {
@@ -389,11 +385,11 @@ function restoreLinks(dir: string, root: string, state: string) {
     const base = realpathSync(saved.inState ? state : root);
     const file = join(base, saved.path);
     if (!childPath(base, realpathSync(file)) || !lstatSync(file).isFile())
-      throw new KaituError(`项目文件已移出原位置：${file}`, "MIGRATION_CHECK");
+      throw new KaituError(`项目文件已移出原位置：${saved.path}`, "MIGRATION_CHECK");
     const current = readFileSync(file, "utf8");
     if (current === saved.before) continue;
     if (createHash("sha256").update(current).digest("hex") !== saved.after)
-      throw new KaituError(`项目文件在迁移后已改变，请核对：${file}`, "MIGRATION_CHECK");
+      throw new KaituError(`项目文件在迁移后已改变，请核对：${saved.path}`, "MIGRATION_CHECK");
     replaceText(file, saved.before, lstatSync(file).mode & 0o777);
   }
 }
@@ -449,7 +445,7 @@ function recoverWithLock(dir: string) {
     const destOwns = !!atTarget && (atTarget === j.sourceIdentity || atTarget === copied);
     const srcOwns = directoryIdentity(j.old) === j.sourceIdentity;
     if (destOwns === srcOwns)
-      throw new KaituError(`无法唯一确定迁移原件，请核对：${j.old}、${j.target}`, "MIGRATION_CHECK");
+      throw new KaituError("无法唯一确定迁移原件，请核对原文件夹和目标文件夹", "MIGRATION_CHECK");
     const active = destOwns ? j.target : j.old;
     const local = join(active, ".kaitu");
     if (j.mode === "local" && j.next !== "local" && existsSync(j.state)) {
@@ -797,7 +793,7 @@ export async function disableSync(
     if (!existsSync(target)) return false;
     const saved = readSyncLocation(state);
     if (!validReturnNotice(target, old, saved)) {
-      throw new KaituError(`目标已存在，未覆盖：${target}`, "TARGET_EXISTS");
+      throw new KaituError("目标已存在，请选择其他文件夹", "TARGET_EXISTS");
     }
     return true;
   };

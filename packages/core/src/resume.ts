@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
 import { z } from "zod";
 import { KaituError } from "./errors.js";
@@ -12,6 +11,7 @@ import {
 import { partialDateBounds } from "./experience-time.js";
 import { type Experience, resolvePlace } from "./places.js";
 import { addRecords, readRecordRevisions } from "./records.js";
+import { attachmentPath, readAttachmentFile } from "./ui-imports.js";
 import type { Workspace } from "./workspace.js";
 
 const maxBytes = 20 * 1024 * 1024;
@@ -55,6 +55,7 @@ export async function uploadResume(ws: Workspace, name: string, base64: string):
   if (typeof name !== "string" || !name.trim())
     throw new KaituError("缺少文件名 / Missing filename", "BAD_ARGS");
   const bytes = Buffer.from(base64, "base64");
+  if (bytes.length > maxBytes) throw new KaituError("简历超过 20MB", "TOO_LARGE");
   const mime = type(bytes, name);
   const pages: string[] = [];
   if (mime === "application/pdf") {
@@ -84,14 +85,22 @@ export async function uploadResume(ws: Workspace, name: string, base64: string):
     .replace(/[^\p{L}\p{N}_.-]/gu, "_")
     .slice(-120);
   const file = `me/files/resumes/${createHash("sha256").update(bytes).digest("hex")}/${safeName}`;
+  const path = attachmentPath(ws, file, true);
   if (!ws.exists(file)) ws.writeText(file, bytes, { mode: 0o600 });
+  else {
+    if (ws.isUnavailable(file)) throw new KaituError("请先从云盘下载简历", "CLOUD_UNAVAILABLE");
+    if (!readAttachmentFile(path, maxBytes).equals(bytes))
+      throw new KaituError("简历原件已改变，请重新导入", "CONFLICT");
+  }
   return { file, name: safeName, mime, pages };
 }
 export function readResume(ws: Workspace, file: string): ResumeUpload & { data: string } {
   if (typeof file !== "string" || !filePattern.test(file))
     throw new KaituError("无效的简历来源 / Invalid résumé source", "OUT_OF_SCOPE");
-  const bytes = readFileSync(ws.resolve(file));
-  if (bytes.length > maxBytes || createHash("sha256").update(bytes).digest("hex") !== file.split("/")[3])
+  const path = attachmentPath(ws, file);
+  if (ws.isUnavailable(file)) throw new KaituError("请先从云盘下载简历", "CLOUD_UNAVAILABLE");
+  const bytes = readAttachmentFile(path, maxBytes);
+  if (createHash("sha256").update(bytes).digest("hex") !== file.split("/")[3])
     throw new KaituError(
       "简历原件已改变，请重新导入 / The original has changed. Import it again.",
       "CONFLICT",

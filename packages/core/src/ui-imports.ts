@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, rmSync } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import {
+  constants,
+  closeSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { importChatgptConversations } from "./chats.js";
 import { KaituError } from "./errors.js";
 import { importAppleHealth } from "./importers/apple-health.js";
@@ -57,36 +67,71 @@ const EXTENSIONS: Record<ImportSource, string[]> = {
 const UPLOAD = new RegExp(
   `^\\.kaitu/cache/uploads/[a-f0-9-]+\\.(${[...new Set(Object.values(EXTENSIONS).flat())].map((ext) => ext.slice(1)).join("|")})$`,
 );
+export const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
+
+/** Verify the existing parent before Workspace creates any missing directories. */
+export function attachmentPath(ws: Workspace, file: string, createParent = false): string {
+  const internal = file.startsWith(".kaitu/");
+  const target = ws.resolve(file, { internal });
+  const state = internal ? stateDirectory(ws.root, ws.isICloud) : ws.root;
+  const root = state === join(ws.root, ".kaitu") ? ws.root : state;
+  const rel = relative(root, target);
+  if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`))
+    throw new KaituError("附件位置无效，请重新选择文件", "OUT_OF_SCOPE");
+  const expected = join(realpathSync(root), rel);
+  const directory = dirname(expected);
+  let parent = directory;
+  while (!lstatSync(parent, { throwIfNoEntry: false })) parent = dirname(parent);
+  if (realpathSync(parent) !== parent) throw new KaituError("附件位置已变化，请重新选择文件", "OUT_OF_SCOPE");
+  if (createParent && parent !== directory) {
+    mkdirSync(directory, { recursive: true });
+    if (realpathSync(directory) !== directory)
+      throw new KaituError("附件位置已变化，请重新选择文件", "OUT_OF_SCOPE");
+  }
+  const entry = lstatSync(expected, { throwIfNoEntry: false });
+  if (entry && !entry.isFile()) throw new KaituError("附件位置已变化，请重新选择文件", "OUT_OF_SCOPE");
+  return expected;
+}
+
+/** Read a checked regular file through one descriptor, at most the length it had when opened. */
+export function readAttachmentFile(path: string, limit: number): Buffer {
+  const entry = lstatSync(path);
+  if (!entry.isFile()) throw new KaituError("请选择普通文件", "INVALID_ATTACHMENT");
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.dev !== entry.dev || info.ino !== entry.ino)
+      throw new KaituError("附件位置已变化，请重新选择文件", "OUT_OF_SCOPE");
+    if (info.size > limit) throw new KaituError("附件过大，请选择较小的文件", "TOO_LARGE");
+    const bytes = Buffer.allocUnsafe(info.size);
+    for (let offset = 0; offset < bytes.length; ) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!count) throw new KaituError("附件已变化，请重新选择文件", "CONFLICT");
+      offset += count;
+    }
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function stageUpload(ws: Workspace, source: ImportSource, name: string, bytes: Uint8Array): string {
   const ext = extname(name).toLowerCase();
   if (!Object.hasOwn(EXTENSIONS, source) || !EXTENSIONS[source].includes(ext)) {
     throw new KaituError("文件类型与导入来源不匹配", "BAD_ARGS");
   }
-  uploadDirectory(ws);
+  if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new KaituError("上传文件过大", "TOO_LARGE");
   const file = `.kaitu/cache/uploads/${randomUUID()}${ext}`;
+  attachmentPath(ws, file, true);
   ws.writeText(file, bytes, { internal: true, mode: 0o600 });
   return file;
 }
 export function discardUpload(ws: Workspace, file: string): void {
-  assertUpload(file);
   rmSync(resolveUpload(ws, file), { force: true });
-}
-function uploadDirectory(ws: Workspace): string {
-  const directory = ws.resolve(".kaitu/cache/uploads", { internal: true });
-  const expected = join(realpathSync(stateDirectory(ws.root)), "cache/uploads");
-  let probe = directory;
-  while (!existsSync(probe)) probe = dirname(probe);
-  if (resolve(realpathSync(probe), relative(probe, directory)) !== expected)
-    throw new KaituError("上传目录不能重定向到其他程序位置", "OUT_OF_SCOPE");
-  return expected;
 }
 export function resolveUpload(ws: Workspace, file: string): string {
   assertUpload(file);
-  const directory = uploadDirectory(ws);
-  const target = ws.resolve(file, { internal: true });
-  if (existsSync(target) && realpathSync(target) !== join(directory, basename(file)))
-    throw new KaituError("上传文件不能通过链接访问其他文件", "OUT_OF_SCOPE");
-  return target;
+  return attachmentPath(ws, file);
 }
 function assertUpload(file: string): void {
   if (!UPLOAD.test(file)) throw new KaituError("无效的上传文件", "BAD_ARGS");
@@ -98,7 +143,6 @@ export function importUpload(
   dryRun: boolean,
   originalName?: string,
 ) {
-  assertUpload(file);
   if (!Object.hasOwn(importSources, source)) throw new KaituError("未知导入来源", "BAD_ARGS");
   return importSources[source as FileImportSource].run(ws, resolveUpload(ws, file), {
     dryRun,

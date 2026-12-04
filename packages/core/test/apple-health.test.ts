@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { strToU8, zipSync } from "fflate";
 import { expect, it } from "vitest";
+import { commitHealthImport, prepareAppleHealthImport } from "../src/health-import.js";
 import { history, restore } from "../src/history.js";
 import { importAppleHealth, importHealthShortcut } from "../src/importers/apple-health.js";
 import { addRecord, deleteRecord, readRecords, updateRecord } from "../src/records.js";
@@ -853,4 +854,23 @@ it("延迟到达的历史未完整尾日跳过，完整日仍能以较新导出�
   await deliver(2500, new Date().toISOString(), { start, end });
   expect(readRecords(ws, "activity")[0].steps).toBe(2500);
   expect(validateWorkspace(ws)).toEqual([]);
+});
+
+it("Apple Health 解析不写工作区，提交时重新核对已有记录", async () => {
+  const ws = await clonedWorkspace();
+  const initial = await history(ws);
+  const progress: number[] = [];
+  const prepared = await prepareAppleHealthImport(fixture, ws.timeZone(), (read) => progress.push(read));
+  expect(progress[0]).toBe(0);
+  expect(progress.at(-1)).toBe(readFileSync(fixture).length);
+  expect(readRecords(ws, "metric")).toEqual([]);
+  expect(await history(ws)).toEqual(initial);
+  expect(await commitHealthImport(ws, prepared, { dryRun: true })).toMatchObject({
+    added: 10,
+    version: null,
+  });
+  expect(await importAppleHealth(ws, fixture)).toMatchObject({ added: 10 });
+  const after = await history(ws);
+  expect(await commitHealthImport(ws, prepared)).toMatchObject({ added: 0, skipped: 10, version: null });
+  expect(await history(ws)).toEqual(after);
 });

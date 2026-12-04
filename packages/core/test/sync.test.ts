@@ -292,7 +292,7 @@ it("a destination checkpoint failure retains the moved folder and pointer, but n
     try {
       await expect(moveWorkspace(ws, dest, false)).rejects.toMatchObject({
         code: "MIGRATION_CHECK",
-        message: expect.stringContaining(dest),
+        message: "资料已搬移，新位置的版本未保存。请检查目标文件夹的权限后保存版本",
       });
       expect(ws.root).toBe(dest);
       expect(existsSync(join(dest, "NOW.md"))).toBe(true);
