@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { deflate } from "node:zlib";
 import git, { type TreeEntry } from "isomorphic-git";
 import { quarantineBankContent } from "./bank-mail.js";
 import { KaituError } from "./errors.js";
@@ -341,10 +343,240 @@ export async function pendingWorkspaceFiles(ws: Workspace): Promise<string[]> {
   return files;
 }
 
-const deferred = new WeakMap<Workspace, (message: string) => void>();
+type SnapshotFile = { bytes: Buffer; stat: fs.Stats };
+type ScheduleSnapshot = (message: string, snapshot?: DeferredSnapshot) => void;
+const deferred = new WeakMap<Workspace, ScheduleSnapshot>();
+
+const compressObject = promisify(deflate);
+
+// Build the changed directories from their last in-memory tree. Child objects
+// have content-derived IDs, so independent writes can share the zlib thread pool.
+class SnapshotObjects {
+  private readonly trees = new Map<string, TreeEntry[]>();
+  private pending: Promise<void>[] = [];
+  private failure: unknown;
+
+  constructor(private readonly repo: { dir: string; gitdir: string; fs: typeof fs; cache: object }) {}
+
+  write(type: "tree" | "blob", body: Buffer): string {
+    const object = Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body]);
+    const oid = createHash("sha1").update(object).digest("hex");
+    const write = compressObject(object, { level: 1 }).then((bytes) =>
+      git.writeObject({ ...this.repo, type, oid, format: "deflated", object: bytes }),
+    );
+    this.pending.push(
+      write.then(
+        () => {},
+        (error: unknown) => {
+          this.failure = error;
+        },
+      ),
+    );
+    return oid;
+  }
+
+  async drain(): Promise<void> {
+    await Promise.all(this.pending);
+    this.pending = [];
+    if (this.failure) throw this.failure;
+  }
+
+  async readTree(oid: string): Promise<TreeEntry[]> {
+    return this.trees.get(oid) ?? (await git.readTree({ ...this.repo, oid })).tree;
+  }
+
+  writeTree(entries: TreeEntry[]): string {
+    // Git compares UTF-8 path bytes with a trailing slash for a directory.
+    const sorted = entries
+      .map((entry) => ({
+        key: Buffer.from(entry.type === "tree" ? `${entry.path}/` : entry.path),
+        entry,
+      }))
+      .sort((a, b) => Buffer.compare(a.key, b.key));
+    const chunks: Buffer[] = [];
+    for (const { entry } of sorted) {
+      chunks.push(
+        Buffer.from(`${entry.mode.replace(/^0/, "")} ${entry.path}\0`),
+        Buffer.from(entry.oid, "hex"),
+      );
+    }
+    const oid = this.write("tree", Buffer.concat(chunks));
+    this.trees.set(oid, entries);
+    return oid;
+  }
+}
+
+export class DeferredSnapshot {
+  private readonly dir: string;
+  private readonly files = new Map<string, SnapshotFile | undefined>();
+  private readonly tokens = new Map<string, symbol>();
+
+  constructor(
+    private readonly ws: Workspace,
+    private readonly message: string,
+    private readonly now: Date,
+    writtenFiles: readonly string[],
+  ) {
+    const dir = ws.root;
+    this.dir = dir;
+    for (const file of new Set(writtenFiles)) {
+      if (
+        !file ||
+        file.includes("\\") ||
+        file.split("/").some((part) => !part || [".", "..", ".git"].includes(part))
+      )
+        throw new KaituError("版本路径必须是工作区内的文件", "BAD_ARGS");
+      if (neverTrack(file) || !snapshotFile(ws, file)) continue;
+      const path = ws.resolve(file, { internal: true });
+      // Keep device-local state outside the workspace history, as in saveSnapshot.
+      if (path !== join(dir, file)) continue;
+      const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw new KaituError("版本路径必须是文件", "BAD_ARGS");
+      this.files.set(file, stat ? { bytes: ws.readBytes(file), stat } : undefined);
+      const token = invalidated.get(ws)?.get(file);
+      if (token) this.tokens.set(file, token);
+    }
+  }
+
+  get writtenFiles(): readonly string[] {
+    return [...this.files.keys()];
+  }
+
+  async save(): Promise<string | null> {
+    const [version] = await DeferredSnapshot.saveBatch(this.ws, [this]);
+    return version ?? null;
+  }
+
+  /** Build consecutive commits from immutable per-delivery bytes, then publish the
+   * complete chain. Unrelated staged paths are left untouched. */
+  static async saveBatch(
+    ws: Workspace,
+    snapshots: readonly DeferredSnapshot[],
+    limit = snapshots.length,
+  ): Promise<(string | null)[]> {
+    if (!snapshots.length) return [];
+    const dir = ws.root;
+
+    try {
+      await ensureHistory(ws);
+      const cache = {};
+      const repo = { fs, dir, gitdir: historyDirectory(ws), cache };
+      const initial = await headOid(ws);
+      const objects = new SnapshotObjects(repo);
+      let parent = initial;
+      let tree = parent ? (await git.readCommit({ ...repo, oid: parent })).commit.tree : null;
+      const tracked = new Set(await git.listFiles(repo));
+      const staged = new Map<string, { data: SnapshotFile; oid: string } | undefined>();
+      const versions: (string | null)[] = [];
+      const checked = new Map<string, symbol>();
+      for (const snapshot of snapshots) {
+        if (versions.length >= limit) break;
+        if (snapshot.ws !== ws || snapshot.dir !== dir) throw new KaituError("资料位置已变化", "CONFLICT");
+        const leaves = new Map<string, TreeEntry>();
+        const paths: string[] = [];
+        for (const [file, data] of snapshot.files) {
+          if (!tracked.has(file) && (!data || (await git.isIgnored({ ...repo, filepath: file })))) continue;
+          paths.push(file);
+          const token = snapshot.tokens.get(file);
+          if (token) checked.set(file, token);
+          else checked.delete(file);
+          if (data) {
+            const oid = objects.write("blob", data.bytes);
+            leaves.set(file, {
+              path: basename(file),
+              mode: data.stat.mode & 0o100 ? "100755" : "100644",
+              type: "blob",
+              oid,
+            });
+            staged.set(file, { data, oid });
+            tracked.add(file);
+          } else {
+            staged.set(file, undefined);
+            tracked.delete(file);
+          }
+        }
+        const next = paths.length ? await updateWrittenTree(ws, tree, paths, cache, leaves, objects) : tree;
+        // Dispatch a few deliveries together without filling the fs/zlib queue
+        // with an entire inbox. Immutable objects are all durable before HEAD moves.
+        if (versions.length % 4 === 3) await objects.drain();
+        if (!next || next === tree) {
+          versions.push(null);
+          continue;
+        }
+        const author = {
+          ...AUTHOR,
+          timestamp: Math.floor(snapshot.now.getTime() / 1000),
+          timezoneOffset: snapshot.now.getTimezoneOffset(),
+        };
+        parent = await git.writeCommit({
+          ...repo,
+          commit: {
+            tree: next,
+            parent: parent ? [parent] : [],
+            message: snapshot.message,
+            author,
+            committer: author,
+          },
+        });
+        versions.push(parent);
+        tree = next;
+      }
+      await objects.drain();
+      if ((await headOid(ws)) !== initial) throw new KaituError("版本已变化", "CONFLICT");
+      const additions = new Map<string, SnapshotFile>();
+      const removals: string[] = [];
+      // The captured blobs use the original bytes, even if a user enabled CRLF conversion.
+      const convert = (await git.getConfig({ ...repo, path: "core.autocrlf" })) === "true";
+      for (const [file, entry] of staged) {
+        if (!entry) removals.push(file);
+        else if (convert)
+          await git.updateIndex({
+            ...repo,
+            filepath: file,
+            oid: entry.oid,
+            mode: entry.data.stat.mode & 0o100 ? 0o100755 : 0o100644,
+            add: true,
+          });
+        else additions.set(join(dir, file), entry.data);
+      }
+      if (additions.size) {
+        // The next inbox item may already have changed or removed the live path.
+        // Git stages only the final captured image for each path in this batch.
+        const readFile = (async (...args: Parameters<typeof fs.promises.readFile>) => {
+          const data = additions.get(resolve(String(args[0])));
+          return data ? data.bytes : fs.promises.readFile(...args);
+        }) as typeof fs.promises.readFile;
+        const lstat = (async (...args: Parameters<typeof fs.promises.lstat>) =>
+          additions.get(resolve(String(args[0])))?.stat ??
+          fs.promises.lstat(...args)) as typeof fs.promises.lstat;
+        await git.add({
+          ...repo,
+          fs: { ...fs, promises: { ...fs.promises, readFile, lstat } },
+          force: true,
+          filepath: [...additions.keys()].map((p) => relative(dir, p).split(sep).join("/")),
+        });
+      }
+      if (removals.length) await git.remove({ ...repo, filepath: removals });
+      if (parent && parent !== initial) {
+        if ((await headOid(ws)) !== initial) throw new KaituError("版本已变化", "CONFLICT");
+        // Use the ordinary commit publisher for the tip, including its check for an
+        // unmerged index. The preceding commits are already linked as its parents.
+        const { commit } = await git.readCommit({ ...repo, oid: parent });
+        versions[versions.lastIndexOf(parent)] = await git.commit({ ...repo, ...commit });
+        savedRoots.delete(ws);
+        // A later user write has its own invalidation token and remains dirty.
+        clearInvalidated(ws, checked);
+      }
+      return versions;
+    } catch (error) {
+      failedSnapshots.add(ws);
+      throw error;
+    }
+  }
+}
 
 /** 常驻进程里存版本交给后台；返回的函数恢复此前的调度。 */
-export function deferSnapshots(ws: Workspace, schedule: (message: string) => void): () => void {
+export function deferSnapshots(ws: Workspace, schedule: ScheduleSnapshot): () => void {
   const previous = deferred.get(ws);
   deferred.set(ws, schedule);
   return () => {
@@ -396,7 +628,10 @@ async function scheduleSnapshot(
   if (batchDepth.get(ws)) return null;
   const schedule = deferred.get(ws);
   if (!schedule) return snapshotNow(ws, message, now, options);
-  schedule(message);
+  schedule(
+    message,
+    options.writtenFiles ? new DeferredSnapshot(ws, message, now, options.writtenFiles) : undefined,
+  );
   return null;
 }
 
@@ -508,17 +743,30 @@ async function writtenTree(ws: Workspace, head: string | null, files: readonly s
       return null;
     },
   });
+  return updateWrittenTree(ws, head, files, cache, leaves);
+}
+
+async function updateWrittenTree(
+  ws: Workspace,
+  head: string | null,
+  files: readonly string[],
+  cache: object,
+  leaves: ReadonlyMap<string, TreeEntry>,
+  objects?: SnapshotObjects,
+) {
+  const dir = ws.root;
+  const gitdir = historyDirectory(ws);
   async function update(
     prefix: string,
     previous: string | undefined,
     paths: readonly string[],
   ): Promise<string | undefined> {
-    const entries = new Map(
-      (previous ? (await git.readTree({ fs, dir, gitdir, oid: previous, cache })).tree : []).map((entry) => [
-        entry.path,
-        entry,
-      ]),
-    );
+    const prior = previous
+      ? objects
+        ? await objects.readTree(previous)
+        : (await git.readTree({ fs, dir, gitdir, oid: previous, cache })).tree
+      : [];
+    const entries = new Map(prior.map((entry) => [entry.path, entry]));
     const directories = new Map<string, string[]>();
     for (const file of paths) {
       const rel = file.slice(prefix.length);
@@ -541,7 +789,8 @@ async function writtenTree(ws: Workspace, head: string | null, files: readonly s
       else entries.delete(name);
     }
     if (prefix && !entries.size) return;
-    return git.writeTree({ fs, dir, gitdir, tree: [...entries.values()] });
+    const tree = [...entries.values()];
+    return objects ? objects.writeTree(tree) : git.writeTree({ fs, dir, gitdir, tree });
   }
   return (await update("", head ?? undefined, files)) as string;
 }
