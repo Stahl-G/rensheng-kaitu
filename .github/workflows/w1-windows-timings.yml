@@ -1,0 +1,277 @@
+name: W1 Windows timings
+
+on:
+  push:
+    branches: [codex/1204b31-w1-windows-timeouts]
+    paths: [.github/workflows/w1-windows-timings.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repeated-file:
+    if: github.ref == 'refs/heads/codex/1204b31-w1-windows-timeouts'
+    name: ${{ matrix.group }} / ${{ matrix.file }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: packages/cli/test/security-state.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/cli/test/mcp-memory-review.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/cli/test/ui-watching.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/cli/test/ui-watchers.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/inbox-proposal-date.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/inbox-proposal-retry.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/navigation.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/dsh-plugin/test/write-versions.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/desktop/test/cli-payload.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/external-health-inbox.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/health-hrv.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/news-feedback.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/project-view.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/note-search.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/history.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/core/test/experience-imports.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/cli/test/mcp.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/desktop/test/payload-update.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/cli/test/ui-write-order.test.ts
+            ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
+            group: main
+          - file: packages/cli/test/mcp-memory-review.test.ts
+            ref: d501fe677de1b77a1751e478b550b36f1cc9d645
+            group: before-537
+          - file: packages/cli/test/ui-write-order.test.ts
+            ref: e2c4c507
+            group: baseline
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm --filter @kaitu/dsh-plugin build:testsite
+      - name: Measure the original test entry point
+        shell: pwsh
+        env:
+          W1_FILE: ${{ matrix.file }}
+        run: |
+          @'
+          const fs = require('node:fs');
+          const child = require('node:child_process');
+          const { syncBuiltinESMExports } = require('node:module');
+          
+          const trace = process.env.W1_TRACE;
+          const append = fs.appendFileSync;
+          const now = () => performance.now();
+          const events = [];
+          const count = Object.create(null);
+          function record(stage, begin, fields = {}) {
+            count[stage] = (count[stage] || 0) + 1;
+            events.push({ stage, startMs: Math.round(performance.timeOrigin + begin), ms: +(now() - begin).toFixed(2), ...fields });
+          }
+          function wrap(object, name, patch) {
+            const original = object[name];
+            object[name] = function (...args) { return patch.call(this, original, args); };
+          }
+          function status(error) {
+            if (!error) return 'ok';
+            return error.code || error.name || 'error';
+          }
+          for (const [object, name] of [[fs, 'rmSync'], [fs.promises, 'rm'], [fs, 'renameSync'], [fs.promises, 'rename'], [fs.promises, 'cp']]) {
+            wrap(object, name, function (original, args) {
+              const begin = now();
+              const operation = 'fs.' + name;
+              const fields = { maxRetries: args[1]?.maxRetries, retryDelay: args[1]?.retryDelay };
+              try {
+                const result = original.apply(this, args);
+                if (result && typeof result.then === 'function')
+                  return result.then(value => { record(operation, begin, { ...fields, code: 'ok' }); return value; },
+                    error => { record(operation, begin, { ...fields, code: status(error) }); throw error; });
+                record(operation, begin, { ...fields, code: 'ok' });
+                return result;
+              } catch (error) {
+                record(operation, begin, { ...fields, code: status(error) });
+                throw error;
+              }
+            });
+          }
+          for (const name of ['watch', 'watchFile', 'unwatchFile']) {
+            wrap(fs, name, function (original, args) {
+              const begin = now();
+              try {
+                const result = original.apply(this, args);
+                record('fs.' + name, begin, { code: 'ok', interval: args[1]?.interval });
+                if (name === 'watch') {
+                  wrap(result, 'emit', function (emit, values) {
+                    if (values[0] === 'error') record('watch.error', now(), { code: status(values[1]) });
+                    return emit.apply(this, values);
+                  });
+                }
+                return result;
+              } catch (error) {
+                record('fs.' + name, begin, { code: status(error) });
+                throw error;
+              }
+            });
+          }
+          wrap(child.ChildProcess.prototype, 'spawn', function (original, args) {
+            const begin = now();
+            const executable = String(args[0]?.file || '').split(/[\\/]/).pop();
+            try {
+              const result = original.apply(this, args);
+              record('child.spawnCall', begin, { executable });
+              wrap(this, 'emit', function (emit, values) {
+                if (['spawn', 'error', 'exit', 'close'].includes(values[0]))
+                  record('child.' + values[0], begin, { executable, code: values[0] === 'error' ? status(values[1]) : values[1] });
+                return emit.apply(this, values);
+              });
+              return result;
+            } catch (error) {
+              record('child.spawnCall', begin, { executable, code: status(error) });
+              throw error;
+            }
+          });
+          for (const name of ['spawnSync', 'execFileSync', 'execSync']) {
+            wrap(child, name, function (original, args) {
+              const begin = now();
+              try {
+                const result = original.apply(this, args);
+                record('child.' + name, begin, { code: result?.status, error: result?.error?.code });
+                return result;
+              } catch (error) {
+                record('child.' + name, begin, { code: status(error), exit: error.status });
+                throw error;
+              }
+            });
+          }
+          try {
+            const { DatabaseSync } = require('node:sqlite');
+            const waiting = new WeakMap();
+            wrap(DatabaseSync.prototype, 'exec', function (original, args) {
+              if (args[0] !== 'BEGIN IMMEDIATE') return original.apply(this, args);
+              const lock = waiting.get(this) || { begin: now(), attempts: 0 };
+              waiting.set(this, lock);
+              lock.attempts++;
+              try {
+                const result = original.apply(this, args);
+                record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, code: 'ok' });
+                waiting.delete(this);
+                return result;
+              } catch (error) {
+                if ((error.errcode & 255) !== 5) {
+                  record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, code: error.errcode });
+                  waiting.delete(this);
+                }
+                throw error;
+              }
+            });
+            wrap(DatabaseSync.prototype, 'close', function (original, args) {
+              const lock = waiting.get(this);
+              if (lock) record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, code: 'BUSY' });
+              return original.apply(this, args);
+            });
+          } catch (error) {
+            record('sqlite.traceSetup', now(), { code: status(error) });
+          }
+          syncBuiltinESMExports();
+          process.on('exit', () => {
+            if (events.length && trace) {
+              try { append(trace + '.' + process.pid + '.ndjson', events.map(event => JSON.stringify({ ...event, pid: process.pid })).join('\n') + '\n'); }
+              catch (error) { process.stderr.write('W1 trace flush: ' + status(error) + '\n'); }
+            }
+          });
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w1-trace.cjs')
+          @'
+          param([string]$File)
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $files = Join-Path $env:RUNNER_TEMP 'w1-results'
+          New-Item -ItemType Directory -Force $files | Out-Null
+          $env:TEMP = Join-Path $env:RUNNER_TEMP 'w1-test-temp'
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+          $env:NODE_COMPILE_CACHE = Join-Path $env:RUNNER_TEMP 'kaitu-node-compile-cache'
+          $env:NODE_OPTIONS = '--require="' + (Join-Path $env:RUNNER_TEMP 'w1-trace.cjs') + '"'
+          $env:KAITU_CI_DIAGNOSTICS = '1'
+          $head = git rev-parse HEAD
+          $machine = Get-CimInstance Win32_ComputerSystem
+          @{ head = $head; os = $env:ImageOS; image = $env:ImageVersion; logicalProcessors = $machine.NumberOfLogicalProcessors } | ConvertTo-Json -Compress | Tee-Object -FilePath (Join-Path $files 'runner.json')
+          $failed = 0
+          $measurementErrors = 0
+          foreach ($round in 1..20) {
+            $base = Join-Path $files ('round-{0:d2}' -f $round)
+            $env:W1_TRACE = $base
+            $utc = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            pnpm test $File --maxWorkers=1 --reporter=verbose --reporter=json "--outputFile=$base.json" 2>&1 | Tee-Object -FilePath "$base.log"
+            $code = $LASTEXITCODE
+            $watch.Stop()
+            if ($code -ne 0) { $failed++ }
+            if (!(Test-Path "$base.json") -or !(Get-ChildItem "$base.*.ndjson")) { $measurementErrors++ }
+            @{ round = $round; file = $File; startMs = $utc; elapsedMs = $watch.ElapsedMilliseconds; exitCode = $code } |
+              ConvertTo-Json -Compress | Tee-Object -FilePath (Join-Path $files 'rounds.ndjson') -Append
+          }
+          Write-Host "W1 finished 20 samples, $failed test failures, $measurementErrors incomplete measurements."
+          if ($failed -or $measurementErrors) { exit 1 }
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w1-sample.ps1')
+          & (Join-Path $env:RUNNER_TEMP 'w1-sample.ps1') -File $env:W1_FILE
+          exit $LASTEXITCODE
+      - name: Upload test and phase timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: w1-${{ matrix.group }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/w1-results/
+          if-no-files-found: warn
+          retention-days: 5
+      - name: Remove isolated test data and dependencies
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item (Join-Path $env:RUNNER_TEMP 'w1-test-temp') -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $env:GITHUB_WORKSPACE 'node_modules') -Recurse -Force -ErrorAction SilentlyContinue
