@@ -1,13 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import type { Stats } from "node:fs";
+import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { deflate } from "node:zlib";
 import git, { type TreeEntry } from "isomorphic-git";
 import { quarantineBankContent } from "./bank-mail.js";
 import { KaituError } from "./errors.js";
-import { historyGitFs as fs, withHistoryLock } from "./history-lock.js";
+import { historyGitFs as gitFs, withHistoryLock } from "./history-lock.js";
 import { HISTORY_MARKER } from "./history-ownership.js";
 import { batchOverview, refreshOverview } from "./overview.js";
 import {
@@ -113,9 +113,17 @@ export function hasHistory(ws: Workspace): boolean {
   return fs.existsSync(join(historyDirectory(ws), "HEAD"));
 }
 
+/** Every Git index and ref write in this module runs here, across Kaitu processes. */
+function lockHistory<T>(ws: Workspace, operation: () => Promise<T>): Promise<T> {
+  return withHistoryLock(historyDirectory(ws), ws.root, operation);
+}
+
 export async function ensureHistory(ws: Workspace): Promise<void> {
   if (!hasHistory(ws))
-    await git.init({ fs, dir: ws.root, gitdir: historyDirectory(ws), defaultBranch: "main" });
+    await lockHistory(ws, async () => {
+      if (!hasHistory(ws))
+        await git.init({ fs: gitFs, dir: ws.root, gitdir: historyDirectory(ws), defaultBranch: "main" });
+    });
   fs.writeFileSync(join(historyDirectory(ws), HISTORY_MARKER), "kaitu\n");
   maintainHistoryIgnore(ws);
 }
@@ -182,11 +190,11 @@ function clearInvalidated(ws: Workspace, checked: ReadonlyMap<string, symbol>): 
 // `*.tmp` 本来就在版本历史的 .gitignore 里，但 isomorphic-git 先 lstat 每个条目再看忽略规则；
 // 原子写入的临时文件在列目录之后被改名，lstat 扑空会中断整次存版本，所以列目录时就不交出它们。
 const promisesWithoutTemp = {
-  ...fs.promises,
+  ...gitFs.promises,
   // isomorphic-git 只按名字列目录。
   readdir: async (path: string) => (await fs.promises.readdir(path)).filter((name) => !name.endsWith(".tmp")),
 };
-const plainHistoryFs = { ...fs, promises: promisesWithoutTemp };
+const plainHistoryFs = { ...gitFs, promises: promisesWithoutTemp };
 
 function historyFs(ws: Workspace, changed: ReadonlyMap<string, symbol> = new Map(), witness?: RenameHistory) {
   // Capture real disk metadata before invalidation changes mtime for Git. An unnamed
@@ -243,7 +251,7 @@ function shareRead<T>(pending: Map<string, Promise<T>>, path: string, read: () =
 
 function firstSnapshotFs(io: ReturnType<typeof historyFs>, sizes?: Map<string, number>) {
   const reads = new Map<string, Promise<string | Buffer>>();
-  const stats = new Map<string, Promise<Stats>>();
+  const stats = new Map<string, Promise<fs.Stats>>();
   const exclude = /[\\/]info[\\/]exclude$/;
   const readFile = ((path, options) => {
     const read = () => io.promises.readFile(path, options);
@@ -331,9 +339,10 @@ async function changedStatus(
 export async function pendingWorkspaceFiles(ws: Workspace): Promise<string[]> {
   await ensureHistory(ws);
   const changedFiles = new Map(invalidated.get(ws));
+  // Read only: a stat-cache refresh would rewrite the index outside the history lock.
   const matrix = await git.statusMatrix({
     fs: historyFs(ws, changedFiles),
-    refresh: !changedFiles.size,
+    refresh: false,
     dir: ws.root,
     gitdir: historyDirectory(ws),
     filter: (file) => snapshotFile(ws, file),
@@ -356,7 +365,7 @@ class SnapshotObjects {
   private pending: Promise<void>[] = [];
   private failure: unknown;
 
-  constructor(private readonly repo: { dir: string; gitdir: string; fs: typeof fs; cache: object }) {}
+  constructor(private readonly repo: { dir: string; gitdir: string; fs: typeof gitFs; cache: object }) {}
 
   write(type: "tree" | "blob", body: Buffer): string {
     const object = Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body]);
@@ -455,12 +464,26 @@ export class DeferredSnapshot {
     limit = snapshots.length,
   ): Promise<(string | null)[]> {
     if (!snapshots.length) return [];
+    try {
+      return await lockHistory(ws, () => DeferredSnapshot.saveLocked(ws, snapshots, limit));
+    } catch (error) {
+      // The lock itself can fail before the batch starts.
+      failedSnapshots.add(ws);
+      throw error;
+    }
+  }
+
+  private static async saveLocked(
+    ws: Workspace,
+    snapshots: readonly DeferredSnapshot[],
+    limit: number,
+  ): Promise<(string | null)[]> {
     const dir = ws.root;
 
     try {
       await ensureHistory(ws);
       const cache = {};
-      const repo = { fs, dir, gitdir: historyDirectory(ws), cache };
+      const repo = { fs: gitFs, dir, gitdir: historyDirectory(ws), cache };
       const initial = await headOid(ws);
       const objects = new SnapshotObjects(repo);
       let parent = initial;
@@ -551,7 +574,7 @@ export class DeferredSnapshot {
           fs.promises.lstat(...args)) as typeof fs.promises.lstat;
         await git.add({
           ...repo,
-          fs: { ...fs, promises: { ...fs.promises, readFile, lstat } },
+          fs: { ...gitFs, promises: { ...gitFs.promises, readFile, lstat } },
           force: true,
           filepath: [...additions.keys()].map((p) => relative(dir, p).split(sep).join("/")),
         });
@@ -640,7 +663,8 @@ type SnapshotMessage = string | ((files: readonly string[], hasPendingFiles: boo
 function unavailableHistoryWrite(error: unknown): boolean {
   if (error instanceof git.Errors.MultipleGitError)
     return error.errors.length > 0 && error.errors.every(unavailableHistoryWrite);
-  return ["EPERM", "EACCES", "EROFS", "ENOSPC"].includes(
+  // EBUSY: another Kaitu process held the history lock past its wait limit.
+  return ["EPERM", "EACCES", "EROFS", "ENOSPC", "EBUSY"].includes(
     (error as NodeJS.ErrnoException | undefined)?.code ?? "",
   );
 }
@@ -657,7 +681,7 @@ async function indexTree(ws: Workspace, cache: object, checkpointHead?: string):
   const dir = ws.root;
   const gitdir = historyDirectory(ws);
   const root = await git.walk({
-    fs,
+    fs: gitFs,
     dir,
     gitdir,
     cache,
@@ -702,7 +726,7 @@ async function indexTree(ws: Workspace, cache: object, checkpointHead?: string):
           ? cached.oid
           : sameHeadTree
             ? parent.priorOid
-            : await git.writeTree({ fs, dir, gitdir, tree });
+            : await git.writeTree({ fs: gitFs, dir, gitdir, tree });
       entries.set(parent.file, { content, oid });
       return { ...parent, oid };
     },
@@ -723,7 +747,7 @@ async function writtenTree(ws: Workspace, head: string | null, files: readonly s
   }
   const leaves = new Map<string, TreeEntry>();
   await git.walk({
-    fs,
+    fs: gitFs,
     dir,
     gitdir,
     cache,
@@ -790,7 +814,7 @@ async function updateWrittenTree(
     }
     if (prefix && !entries.size) return;
     const tree = [...entries.values()];
-    return objects ? objects.writeTree(tree) : git.writeTree({ fs, dir, gitdir, tree });
+    return objects ? objects.writeTree(tree) : git.writeTree({ fs: gitFs, dir, gitdir, tree });
   }
   return (await update("", head ?? undefined, files)) as string;
 }
@@ -806,7 +830,7 @@ export class RenameHistory {
 
   constructor(readonly source: string) {}
 
-  private stamp(stat: Stats) {
+  private stamp(stat: fs.Stats) {
     return [stat.dev, stat.ino, stat.mode, stat.size, stat.ctimeMs, stat.mtimeMs].join(":");
   }
 
@@ -924,7 +948,7 @@ async function saveSnapshot(
   now: Date,
   options: SnapshotOptions = {},
 ): Promise<string | null> {
-  return withHistoryLock(historyDirectory(ws), () => saveSnapshotLocked(ws, message, now, options));
+  return lockHistory(ws, () => saveSnapshotLocked(ws, message, now, options));
 }
 
 async function saveSnapshotLocked(
@@ -1067,7 +1091,8 @@ async function saveSnapshotLocked(
     savedRoots.set(ws, { root: ws.root, oid: head });
     return null;
   }
-  if (removals.length) await git.remove({ fs, dir, gitdir: historyDirectory(ws), filepath: removals, cache });
+  if (removals.length)
+    await git.remove({ fs: gitFs, dir, gitdir: historyDirectory(ws), filepath: removals, cache });
   // Each add rewrites the complete index. A fresh index can group more small files,
   // while large attachments keep their own batch and open file counts stay bounded.
   const stageFs = sizes ? firstSnapshotFs(io) : io;
@@ -1094,7 +1119,7 @@ async function saveSnapshotLocked(
   const timestamp = Math.floor(now.getTime() / 1000);
   const oid = await git.commit({
     cache,
-    fs,
+    fs: gitFs,
     dir,
     gitdir: historyDirectory(ws),
     tree:
