@@ -138,12 +138,17 @@ export function createMcpServer(
         if (!versions.length) return;
         await new Promise<void>((resolve) => setImmediate(resolve));
         try {
-          for (const { message, files } of versions)
-            if (files) await snapshotNow(ws, message, new Date(), { writtenFiles: files });
+          let saved = true;
+          for (const { message, files } of versions) {
+            if (!files || (await snapshotNow(ws, message, new Date(), { writtenFiles: files }))) continue;
+            // 锁等超时、磁盘写不进时 snapshotNow 返回 null 而不抛错；这次写的文件仍没进版本才算失败。
+            const pending = new Set(await pendingWorkspaceFiles(ws));
+            if (files.some((file) => pending.has(file))) saved = false;
+          }
           const manual = versions.filter((entry) => !entry.files).map((entry) => entry.message);
-          if (!manual.length) return;
-          const version = await snapshotNow(ws, [...new Set(manual)].join("；"));
-          if (!version && (await pendingWorkspaceFiles(ws)).length) throw new Error("Version was not saved");
+          if (manual.length && !(await snapshotNow(ws, [...new Set(manual)].join("；"))))
+            saved &&= !(await pendingWorkspaceFiles(ws)).length;
+          if (!saved) throw new Error("Version was not saved");
         } catch (error) {
           await notifyVersionFailure(error);
         }
