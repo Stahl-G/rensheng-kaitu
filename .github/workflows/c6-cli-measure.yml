@@ -17,6 +17,11 @@ jobs:
           ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
           path: before
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 53dfebf384d518b7f6630653e3821bc234f3150a
+          path: after
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: before/package.json
@@ -211,6 +216,9 @@ jobs:
               ('  appendLine(rel: string, line: string): void {\n    performance.mark("c5:append-start");\n    const abs = this.resolve(rel);\n    this.protectWrite(rel);',
                '  appendLine(rel: string, line: string): void {\n    performance.mark("c5:append-start");\n    performance.mark("c5:append-policy-start");\n    const abs = this.resolve(rel);\n    this.protectWrite(rel);\n    performance.mark("c5:append-policy-end");'),
               ('    if (options.maintain === false) return;\n    try {\n      const state', '    if (options.maintain === false) return;\n    try {\n      performance.mark("c5:binding-start");\n      const state'),
+              ('      const tz = parseFrontmatter<{ timezone?: unknown }>(this.readText("me/rules.md")).data.timezone;',
+               '      performance.mark("c5:rule-file-start");\n      const rulesText = this.readText("me/rules.md");\n      performance.mark("c5:rule-file-end");\n      const tz = parseFrontmatter<{ timezone?: unknown }>(rulesText).data.timezone;'),
+              ('        assertTimeZone(tz);', '        performance.mark("c5:rule-zone-start");\n        assertTimeZone(tz);\n        performance.mark("c5:rule-zone-end");'),
               ('      migrateHistory(this.root, this.icloud);', '      migrateHistory(this.root, this.icloud);\n      performance.mark("c5:binding-end");'),
               ('          maintain(this);', '          performance.mark("c5:" + maintain.name + "-start");\n          maintain(this);\n          performance.mark("c5:" + maintain.name + "-end");'),
           ])
@@ -242,13 +250,14 @@ jobs:
           cat > "$work/bench.mjs" <<'JAVASCRIPT'
           import assert from 'node:assert/strict';
           import { spawnSync } from 'node:child_process';
-          import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+          import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
           import { join, resolve } from 'node:path';
           import { pathToFileURL } from 'node:url';
           
           const [workArg, beforeArg, afterArg] = process.argv.slice(2);
           const diagnosing = !afterArg;
           const off = diagnosing ? 'after' : '';
+          const suite = diagnosing ? 'cache-trial' : 'revision-pair';
           const work = resolve(workArg);
           const repos = { before: resolve(beforeArg), after: resolve(afterArg ?? beforeArg) };
           const preload = pathToFileURL(join(work, 'preload.mjs')).href;
@@ -256,6 +265,7 @@ jobs:
           const results = { before: [], after: [] };
           const rounds = Number(process.env.C5_ROUNDS || 10);
           let identical = 0;
+          console.log('C6_SUITE', suite);
           
           function invoke(root, args, env) {
             const entry = join(root, args.source ? 'packages/cli/dist/main.js' : 'c6-payload/kaitu/dist/cli.mjs');
@@ -302,6 +312,8 @@ jobs:
               quarantine: span('quarantineBankNotes'),
               ignore: span('maintainHistoryIgnore'),
               rules: span('rules'),
+              ruleRead: span('rule-file'),
+              ruleZone: span('rule-zone'),
               config: span('config'),
               path: span('path'),
               appendPolicy: span('append-policy'),
@@ -330,7 +342,7 @@ jobs:
                   const env = {
                     ...process.env, KAITU_LOCAL_STATE_DIR: join(home, 'local-kaitu'), HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
                     XDG_CACHE_HOME: join(home, 'cache'), XDG_CONFIG_HOME: join(home, 'config'),
-                    XDG_DATA_HOME: join(home, 'data'), NODE_COMPILE_CACHE: join(work, 'local-kaitu', parity ? 'parity-cache' : arm),
+                    XDG_DATA_HOME: join(home, 'data'), NODE_COMPILE_CACHE: join(work, 'local-kaitu', suite, parity ? 'parity-cache' : arm),
                     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
                   };
                   cpSync(join(work, 'seed'), ws, {recursive:true, preserveTimestamps:true});
@@ -340,9 +352,17 @@ jobs:
                     session_id:'synthetic-' + round, ts: new Date(Date.UTC(2026,11,4,11,round)).toISOString()};
                   const isProfile = format.endsWith('profile');
                   const flags = isProfile ? ['--import', preload, '--import', pathToFileURL(join(work, 'profile.mjs')).href] : ['--import', preload];
+                  const subprocessEnv = { ...env, C5_PARITY: parity ? '1' : '0' };
+                  if (arm === off || isProfile) subprocessEnv.NODE_DISABLE_COMPILE_CACHE = '1';
+                  else delete subprocessEnv.NODE_DISABLE_COMPILE_CACHE;
+                  if (format === 'timing' && round === 0) assert.ok(!existsSync(env.NODE_COMPILE_CACHE));
                   const run = invoke(repos[arm], {flags, source: format === 'source-profile',
                     cli: ['record', 'add', 'workout', '--json', JSON.stringify(payload), '--dir', ws, ...(format === 'text' ? [] : ['--json-out'])]},
-                    {...env, NODE_DISABLE_COMPILE_CACHE: arm === off || isProfile ? '1' : '0', C5_PARITY: parity ? '1' : '0'});
+                    subprocessEnv);
+                  if (format === 'timing' && round === 0) {
+                    if (arm === off) assert.ok(!existsSync(env.NODE_COMPILE_CACHE), 'disabled cache appeared');
+                    else assert.ok(readdirSync(env.NODE_COMPILE_CACHE, { recursive: true }).length > 1, 'no persistent cached bytecode');
+                  }
                   if (isProfile) {
                     for (const line of run.stdout.toString().split(/\r?\n/)) if (line.startsWith('C6_MODULE ')) console.log('C6_PROFILE', arm, format, line.slice(10));
                     continue;
@@ -438,10 +458,11 @@ jobs:
           export XDG_CACHE_HOME="$work/build-home/cache" XDG_CONFIG_HOME="$work/build-home/config" XDG_DATA_HOME="$work/build-home/data"
           python "$work/seed.py" "$PWD/before"
           cd "$GITHUB_WORKSPACE"
-          for revision in before; do
+          for revision in before after; do
             python "$work/instrument.py" "$revision"
             (cd "$revision" && pnpm install --frozen-lockfile && pnpm build)
             node "$work/stage.mjs" "$revision"
           done
           node "$work/bench.mjs" "$work" "$PWD/before"
-          rm -rf "$work" before
+          node "$work/bench.mjs" "$work" "$PWD/before" "$PWD/after"
+          rm -rf "$work" before after
