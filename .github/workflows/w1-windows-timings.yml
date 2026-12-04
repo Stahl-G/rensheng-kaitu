@@ -17,12 +17,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: packages/core/test/navigation.test.ts
+          - file: packages/core/test/experience-imports.test.ts
             ref: 4153a93db1a6323c643d7c7f10a6b55de54b6694
-            group: fine-main-navigation
-          - file: packages/core/test/navigation.test.ts
+            group: fine-main-experience
+          - file: packages/core/test/experience-imports.test.ts
             ref: e2c4c507ca76f356a213588ec39ac7719ea01bac
-            group: baseline-navigation
+            group: baseline-experience
     runs-on: windows-latest
     timeout-minutes: 55
     steps:
