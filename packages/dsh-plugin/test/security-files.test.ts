@@ -7,6 +7,7 @@ import {
   createProject,
   initWorkspace,
   parseFrontmatter,
+  pendingWorkspaceFiles,
   readRecords,
   saveOnboardingMatter,
   setFinanceAccess,
@@ -166,6 +167,89 @@ it("Agent 文档、项目和首次整理入口只存建议，用户已有决定�
         (item) => item.status === "proposed",
       ),
     ).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("文档写入只收录本批文件，关联记录校验失败时回退整批", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kaitu-write-scope-"));
+  try {
+    const ws = await initWorkspace(root);
+    ws.writeText("learning/pending.md", "其他改动");
+    const result = await writeFiles(ws, [{ path: "learning/test/notes.md", content: "合成笔记" }], false);
+    expect(result.version).toEqual(expect.any(String));
+    expect(await pendingWorkspaceFiles(ws)).toContain("learning/pending.md");
+    expect(await pendingWorkspaceFiles(ws)).not.toContain("learning/test/notes.md");
+    ws.writeText("books/data/2026-10.jsonl", "{}\n");
+    await expect(
+      writeFiles(
+        ws,
+        [
+          { path: "learning/test/notes.md", content: "整批退回" },
+          {
+            path: "books/module.json",
+            content: JSON.stringify({
+              id: "books",
+              name: "合成",
+              visibility: "agent",
+              version: 1,
+              records: { book: { path: "data/{YYYY-MM}.jsonl", schema: "workout.schema.json" } },
+            }),
+          },
+        ],
+        false,
+      ),
+    ).rejects.toThrow(/books\/data/);
+    expect(ws.exists("books/module.json")).toBe(false);
+    expect(ws.readText("learning/test/notes.md")).toBe("合成笔记");
+    const rules = ws.readText("me/rules.md");
+    const prior = parseFrontmatter(rules);
+    const row = {
+      id: "01J9Z8Y7X6W5V4T3S2R1Q0P9N8",
+      ts: "2026-11-01T01:00:00+08:00",
+      by: "agent",
+      exercise: "合成",
+      modality: "cardio",
+      duration_min: 10,
+    };
+    const recordFile = "health/data/workouts/2026-11.jsonl";
+    ws.writeText(recordFile, `bad-json\n${JSON.stringify(row)}\n`);
+    const manifest = ws.readJson<{ name: string; records: Record<string, { schema: string }> }>(
+      "health/module.json",
+    );
+    manifest.name = "合成健康";
+    const renamed = JSON.stringify(manifest);
+    await writeFiles(ws, [{ path: "health/module.json", content: renamed }], false);
+    expect(ws.readText("health/module.json")).toBe(renamed);
+    const workout = manifest.records.workout;
+    if (!workout) throw new Error("缺少 workout 测试定义");
+    workout.schema = "task.schema.json";
+    await expect(
+      writeFiles(
+        ws,
+        [
+          { path: "learning/test/notes.md", content: "整批退回" },
+          { path: "health/module.json", content: JSON.stringify(manifest) },
+        ],
+        false,
+      ),
+    ).rejects.toThrow(/"line":2/);
+    expect(ws.readText("health/module.json")).toBe(renamed);
+    expect(ws.readText("learning/test/notes.md")).toBe("合成笔记");
+    await expect(
+      writeFiles(
+        ws,
+        [
+          {
+            path: "me/rules.md",
+            content: stringifyFrontmatter({ ...prior.data, timezone: "America/New_York" }, prior.body),
+          },
+        ],
+        true,
+      ),
+    ).rejects.toThrow(/2026-10/);
+    expect(ws.readText("me/rules.md")).toBe(rules);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

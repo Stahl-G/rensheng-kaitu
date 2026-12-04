@@ -130,15 +130,11 @@ function document<T>(ws: Workspace, file: string, fallback: T): Frontmatter<T> {
   );
 }
 
-export function readWorkbench(
+export function readWorkbenchInputs(
   ws: Workspace,
-  now = new Date(),
-  remote: boolean | AgentConnection = false,
-  summary = false,
+  selected?: ReadonlySet<string>,
+  connection?: AgentConnection,
 ) {
-  const connection = remote === true ? "remote-mcp" : remote || undefined;
-  const canRead = connection ? agentReadFilter(ws, connection) : undefined;
-  const today = localDate(now, ws.timeZone());
   const warnings: ReadWarning[] = [];
   if (historyNeedsRetry(ws))
     warnings.push(
@@ -148,7 +144,14 @@ export function readWorkbench(
         "Your files are saved; version history could not be saved. Please retry later.",
       ),
     );
-  if (templateOutdated(ws)) warnings.push("内置模板有更新，运行 kaitu upgrade。");
+  if (templateOutdated(ws))
+    warnings.push(
+      pick(
+        normalizeLocale(readPreferences().locale),
+        "内置模板有更新，运行 kaitu upgrade。",
+        "A built-in template update is available. Run kaitu upgrade.",
+      ),
+    );
   function read<T>(label: string, fn: () => T, fallback: T): T {
     try {
       return fn();
@@ -164,37 +167,58 @@ export function readWorkbench(
       return fallback;
     }
   }
-  const modules = listModules(ws);
   const recordTypes = listRecordTypes(ws);
   const records = Object.fromEntries(
-    recordTypes.map(({ type }) => [
-      type,
-      read(
+    recordTypes
+      .filter(({ type }) => !selected || selected.has(type))
+      .map(({ type }) => [
         type,
-        () => {
-          const rows = readRecords(
-            ws,
-            type,
-            { onError: (error) => warnings.push(readWarning(error)) },
-            recordTypes,
-          );
-          return connection ? publicRecords(ws, type, rows, connection) : rows;
-        },
-
-        [],
-      ),
-    ]),
+        read(
+          type,
+          () => {
+            const rows = readRecords(
+              ws,
+              type,
+              { onError: (error) => warnings.push(readWarning(error)) },
+              recordTypes,
+            );
+            return connection ? publicRecords(ws, type, rows, connection) : rows;
+          },
+          [],
+        ),
+      ]),
   );
+  function readDocument<T>(file: string, fallback: T, label = file): Frontmatter<T> {
+    return read(label, () => document(ws, file, fallback), { data: fallback, body: "" });
+  }
+  const rules = readDocument<Rules>("me/rules.md", { timezone: ws.timeZone() }, "作息规则");
+  const goals = read("目标", () => ws.readJson<Goal[]>("me/goals.json"), []);
+  const allWarnings = () => [...warnings, ...ws.pendingDownloads().map((file) => `还没从云盘下载：${file}`)];
+  return { records, rules, goals, warnings, allWarnings, read, readDocument };
+}
+
+export function readWorkbench(
+  ws: Workspace,
+  now = new Date(),
+  remote: boolean | AgentConnection = false,
+  summary = false,
+) {
+  const connection = remote === true ? "remote-mcp" : remote || undefined;
+  const canRead = connection ? agentReadFilter(ws, connection) : undefined;
+  const today = localDate(now, ws.timeZone());
+  const { records, rules, goals, warnings, allWarnings, read, readDocument } = readWorkbenchInputs(
+    ws,
+    undefined,
+    connection,
+  );
+  const modules = listModules(ws);
   const docs = (dir: string) => files(ws, dir, ".md").map((file) => ({ file, body: ws.readText(file) }));
   return {
     root: ws.root,
     today,
     inboxNotes: countInboxNotes(ws),
     timeZone: ws.timeZone(),
-    now: read("今天的计划", () => document<TodayPlan>(ws, "NOW.md", { date: null, blocks: [] }), {
-      data: { date: null, blocks: [] } as TodayPlan,
-      body: "",
-    }),
+    now: readDocument<TodayPlan>("NOW.md", { date: null, blocks: [] }, "今天的计划"),
     projects: read(
       "项目",
       () =>
@@ -218,11 +242,8 @@ export function readWorkbench(
     records,
     tasks: read("待办", () => tasksForToday(records.task ?? [], ws.timeZone(), now), []),
     profile: !summary && ws.exists("me/profile.md") ? (ws.scanText("me/profile.md") ?? "") : "",
-    rules: read("作息规则", () => document<Rules>(ws, "me/rules.md", { timezone: ws.timeZone() }), {
-      data: { timezone: ws.timeZone() } as Rules,
-      body: "",
-    }),
-    goals: read("目标", () => ws.readJson<Goal[]>("me/goals.json"), []),
+    rules,
+    goals,
     feeds: read("订阅源", () => ws.readJson<{ feeds: unknown[]; keywords: string[] }>("feed/feeds.json"), {
       feeds: [],
       keywords: [],
@@ -245,7 +266,7 @@ export function readWorkbench(
           () => listMemories(ws).filter((memory) => !canRead || canRead(`memory/${memory.file}`)),
           [],
         ),
-    warnings: [...warnings, ...ws.pendingDownloads().map((file) => `还没从云盘下载：${file}`)],
+    warnings: allWarnings(),
   };
 }
 export type WorkbenchData = ReturnType<typeof readWorkbench>;

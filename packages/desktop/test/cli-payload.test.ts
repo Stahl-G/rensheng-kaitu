@@ -1,0 +1,98 @@
+import { execFile } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { stageCli } from "./stage-cli.mjs";
+
+const root = mkdtempSync(join(tmpdir(), "kaitu-cli-payload-"));
+const home = join(root, "home");
+const source = resolve("packages/cli/dist/main.js");
+const probe = join(root, "inputs.mjs");
+const seed = join(root, "seed");
+const ws = join(root, "fixture");
+let staged: string;
+const exec = promisify(execFile);
+
+async function run(cli: string, args: string[], trace: string) {
+  const { stdout, stderr } = await exec(
+    process.execPath,
+    ["--disable-warning=ExperimentalWarning", "--import", pathToFileURL(probe).href, cli, ...args],
+    {
+      cwd: root,
+      encoding: "buffer",
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        LOCALAPPDATA: home,
+        APPDATA: home,
+        TZ: "UTC",
+        KAITU_DIR: ws,
+        KAITU_TEST_BRIDGES: trace,
+      },
+    },
+  );
+  // execFile rejects on every nonzero exit. Compare both output streams as raw bytes.
+  return { stdout, stderr };
+}
+
+beforeAll(async () => {
+  mkdirSync(home);
+  writeFileSync(
+    probe,
+    `
+import crypto from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { mock } from "node:test";
+mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,2,8)});
+const random = crypto.randomBytes;
+crypto.randomBytes = (n,...args) => n===16 && !args.length ? Buffer.alloc(16,7) : random(n,...args);
+syncBuiltinESMExports();
+registerHooks({load(url,ctx,next){
+  const result=next(url,ctx);
+  if(url.includes("/node_modules/@deepseek-ai/") && /\\/bridge-\\d+\\.js$/.test(url))
+    appendFileSync(process.env.KAITU_TEST_BRIDGES,url+"\\n");
+  return result;
+}});
+`,
+  );
+  [staged] = await Promise.all([
+    stageCli(root),
+    run(source, ["init", seed, "--timezone", "UTC"], join(root, "init.log")),
+  ]);
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const commands = [
+  ["--version"],
+  ["--help"],
+  ["record", "list", "workout", "--from", "2026-12-02"],
+  ["record", "add", "workout", "--json", '{"exercise":"合成慢跑","modality":"cardio","duration_min":25}'],
+  ["task", "add", "--title", "合成待办"],
+  ["status"],
+];
+
+for (const args of commands) {
+  it(`staged CLI matches source for ${args.slice(0, 2).join(" ")}`, async () => {
+    async function fromSeed(cli: string, trace: string) {
+      cpSync(seed, ws, { recursive: true });
+      try {
+        return await run(cli, args, trace);
+      } finally {
+        rmSync(ws, { recursive: true, force: true });
+      }
+    }
+    const baseline = await fromSeed(source, join(root, "source.log"));
+    const trace = join(root, `staged-${args[0]}.log`);
+    const actual = await fromSeed(staged, trace);
+    expect(actual).toEqual(baseline);
+    if (args[0] === "--version") {
+      const { version } = JSON.parse(readFileSync("packages/cli/package.json", "utf8"));
+      expect(actual.stdout.toString()).toBe(`${version}\n`);
+    }
+    if (args[0] === "status") expect(readFileSync(trace, "utf8")).toContain("/node_modules/@deepseek-ai/");
+  });
+}

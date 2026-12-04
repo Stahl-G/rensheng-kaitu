@@ -5,7 +5,7 @@ import type {
   OrganizerStatus,
   SyncProvider,
 } from "@kaitu/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AutomationKey, AutomationSettings, SettingsData } from "../types.js";
 import { AiSettings } from "./AiSettings.js";
 import { CalendarPushResult, type CalendarPushServices } from "./CalendarPush.js";
@@ -25,6 +25,79 @@ import { WorkspaceBackup, type WorkspaceBackupRequest } from "./WorkspaceBackup.
 import { aiHandover } from "./connections.js";
 import dshBadge from "./dsh-badge.png";
 import { type Locale, providerDisplayName, useT, versionText } from "./i18n.js";
+import { call as readAiConnection } from "./useAiConnection.js";
+
+function VersionList(props: {
+  versions: SettingsData["versions"];
+  locale: Locale;
+  onRestore: (oid: string) => void;
+  onMore: () => void;
+}) {
+  const t = useT();
+  const rowHeight = 108;
+  const viewport = useRef<HTMLElement>(null);
+  const [start, setStart] = useState(0);
+  const [height, setHeight] = useState(540);
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setHeight(element.clientHeight));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const count = Math.ceil(height / rowHeight) + 2;
+  const first = Math.min(start, Math.max(0, props.versions.length - count));
+  return (
+    <section
+      ref={viewport}
+      aria-label={t("版本历史", "Version history")}
+      style={{ maxHeight: "min(60vh, 540px)", overflowY: "auto" }}
+      onScroll={(event) => {
+        const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+        setStart(Math.max(0, Math.floor(scrollTop / rowHeight) - 1));
+        if (scrollHeight - scrollTop - clientHeight < rowHeight * 3) props.onMore();
+      }}
+    >
+      <div
+        style={{
+          paddingTop: first * rowHeight,
+          paddingBottom: Math.max(0, props.versions.length - first - count) * rowHeight,
+        }}
+      >
+        {props.versions.slice(first, first + count).map((version) => {
+          const title = versionText(version.message, props.locale);
+          return (
+            <div
+              className={css.card}
+              key={version.oid}
+              style={{
+                height: rowHeight,
+                boxSizing: "border-box",
+                padding: "10px 18px",
+                display: "grid",
+                alignContent: "center",
+                gap: 4,
+              }}
+            >
+              <b title={title} style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {title}
+              </b>
+              <time className={css.small}>{version.time}</time>
+              <button
+                type="button"
+                className={css.link}
+                style={{ justifySelf: "start" }}
+                onClick={() => props.onRestore(version.oid)}
+              >
+                {t("恢复这个版本", "Restore this version")}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
 export interface PersonalServices
   extends CalendarPushServices,
@@ -36,7 +109,7 @@ export interface PersonalServices
   plugins?: PluginRequest;
   pluginOpenLabel?: readonly [string, string];
   phoneChannels?: boolean;
-  loadSettings: () => Promise<SettingsData>;
+  loadSettings: (limit?: number, before?: string) => Promise<SettingsData>;
   selectPhoneConsumer?: (deviceId: string) => Promise<OrganizerStatus>;
   organizerSeen?: () => Promise<OrganizerStatus>;
   workspaceBackup?: WorkspaceBackupRequest;
@@ -109,8 +182,25 @@ export function PersonalPages(
   const [moving, setMoving] = useState(props.openMoveForm ?? false);
   const [opening, setOpening] = useState<"activate" | "initialize" | null>(null);
   const [workspacePath, setWorkspacePath] = useState("");
+  const section = props.view === "profile" ? "profile" : props.section;
   const [ai, setAi] = useState<SettingsData["ai"]>(null);
+  const [aiError, setAiError] = useState(false);
+  useEffect(() => {
+    if (!props.builtinAi || section !== "overview") return;
+    const request = new AbortController();
+    setAiError(false);
+    void readAiConnection<SettingsData["ai"]>(t, "askSettings", [], request.signal)
+      .then((value) => {
+        if (!request.signal.aborted) setAi(value);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setAiError(true);
+      });
+    return () => request.abort();
+  }, [props.builtinAi, section, t]);
   const [calendarError, setCalendarError] = useState("");
+  const pendingPage = useRef<string>();
+  const lastPage = useRef<string>();
   const loadAttempt = useRef(0);
   const refresh = useCallback(async () => {
     const attempt = ++loadAttempt.current;
@@ -134,9 +224,16 @@ export function PersonalPages(
     const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
     setError("");
     setCalendarError("");
-    const base = read(props.loadSettings())
+    const base = read(props.loadSettings(40))
       .then((settings) => {
-        if (current()) setData(settings);
+        if (!current()) return;
+        setData((previous) =>
+          previous &&
+          previous.versions.length > settings.versions.length &&
+          previous.versions[0]?.oid === settings.versions[0]?.oid
+            ? { ...settings, versions: previous.versions }
+            : settings,
+        );
       })
       .catch((err) => {
         if (current()) setError(message(err));
@@ -156,6 +253,26 @@ export function PersonalPages(
     void refresh();
   }, [refresh]);
   useEffect(() => props.subscribe?.(() => void refresh()), [props.subscribe, refresh]);
+  const loadMoreVersions = async () => {
+    if (!data || data.versions.length < 40) return;
+    const before = data.versions.at(-1)?.oid;
+    if (!before || pendingPage.current === before || lastPage.current === before) return;
+    pendingPage.current = before;
+    try {
+      const { versions } = await props.loadSettings(256, before);
+      if (versions.length < 256) lastPage.current = versions.at(-1)?.oid ?? before;
+      if (versions.length)
+        setData((current) =>
+          current && current.versions.at(-1)?.oid === before
+            ? { ...current, versions: [...current.versions, ...versions] }
+            : current,
+        );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (pendingPage.current === before) pendingPage.current = undefined;
+    }
+  };
   const run = async (operation: () => Promise<unknown>, message = t("已保存", "Saved")) => {
     setBusy(true);
     setError("");
@@ -216,7 +333,12 @@ export function PersonalPages(
         ? t("已移除 Key，下一次搜索生效", "Key removed. Applies to the next search.")
         : t("搜索设置已保存，下一次搜索生效", "Search settings saved. Applies to the next search."),
     );
-  const section = props.view === "profile" ? "profile" : props.section;
+  const restoredMessage = t("已恢复版本", "Version restored");
+  const showRestoreReceipt = section === "backup" && history && receipt === restoredMessage;
+  const restoreReceipt = useRef<HTMLOutputElement>(null);
+  useLayoutEffect(() => {
+    if (showRestoreReceipt) restoreReceipt.current?.scrollIntoView({ block: "nearest" });
+  }, [showRestoreReceipt]);
   const select = (id: SettingsSection) => {
     setConfirmCalendarRemoval(false);
     props.selectSection(id);
@@ -323,7 +445,7 @@ export function PersonalPages(
             </button>
           </p>
         )}
-        {receipt && <output className={css.small}>{receipt}</output>}
+        {receipt && !showRestoreReceipt && <output className={css.small}>{receipt}</output>}
         {section === "profile" ? (
           <MePage {...props} />
         ) : !data ? (
@@ -360,7 +482,9 @@ export function PersonalPages(
                             ? `${providerDisplayName(ai.providerName ?? "AI", t)} · ${ai.model}`
                             : t("还没连接", "Not connected")
                           : props.builtinAi
-                            ? t("尚未读取", "Status unknown")
+                            ? aiError
+                              ? t("状态读取失败", "Could not read status")
+                              : t("正在读取…", "Checking connection…")
                             : t("由 DSH 管理", "Managed by DSH"),
                       ],
                       [
@@ -653,16 +777,18 @@ export function PersonalPages(
                 {history && (
                   <section className={css.sec}>
                     <h2 className={css.eyebrow}>{t("版本历史", "Version history")}</h2>
-                    {data.versions.map((version) => (
-                      <div className={`${css.card} ${css.sum}`} key={version.oid}>
-                        <b>{versionText(version.message, props.locale)}</b>
-                        <time className={css.small}>{version.time}</time>
-                        <button type="button" className={css.link} onClick={() => setRestore(version.oid)}>
-                          {t("恢复这个版本", "Restore this version")}
-                        </button>
-                      </div>
-                    ))}
+                    <VersionList
+                      versions={data.versions}
+                      locale={props.locale}
+                      onRestore={setRestore}
+                      onMore={loadMoreVersions}
+                    />
                   </section>
+                )}
+                {showRestoreReceipt && (
+                  <output ref={restoreReceipt} className={css.small}>
+                    {receipt}
+                  </output>
                 )}
                 {restore && (
                   <section className={css.ask}>
@@ -672,19 +798,23 @@ export function PersonalPages(
                       className={`${css.btn} ${css["btn-primary"]}`}
                       disabled={busy}
                       onClick={() =>
-                        void run(
-                          async () => {
-                            await props.restoreVersion(restore);
-                            setRestore(null);
-                            await props.refreshWorkspace();
-                          },
-                          t("已恢复版本", "Version restored"),
-                        )
+                        void run(async () => {
+                          await props.restoreVersion(restore);
+                          setRestore(null);
+                          void props
+                            .refreshWorkspace()
+                            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                        }, restoredMessage)
                       }
                     >
-                      {t("确认恢复", "Restore")}
+                      {busy ? t("正在恢复…", "Restoring…") : t("确认恢复", "Restore")}
                     </button>
-                    <button type="button" className={css.link} onClick={() => setRestore(null)}>
+                    <button
+                      type="button"
+                      className={css.link}
+                      disabled={busy}
+                      onClick={() => setRestore(null)}
+                    >
                       {t("取消", "Cancel")}
                     </button>
                   </section>

@@ -50,6 +50,10 @@ describe("init / doctor / validate", () => {
       ]),
     );
     expect(issues).toHaveLength(3);
+    for (const path of ["health", "health/STATUS.md", "health/data/workouts/2026-10.jsonl"])
+      expect(validateWorkspace(ws, path)).toEqual(
+        issues.filter((issue) => issue.file === path || issue.file.startsWith(`${path}/`)),
+      );
     expect(validateWorkspace(ws, "me")).toEqual([]);
     expect((await doctor(ws)).find((c) => c.name === "数据格式校验")?.ok).toBe(false);
   });
@@ -86,7 +90,7 @@ describe("init / doctor / validate", () => {
     const ws = await freshWorkspace();
     expect(renderAgentsMd(ws).length).toBeLessThanOrEqual(4000);
     expect(ws.exists("SKILL.md")).toBe(false);
-    ws.writeText("AGENTS.md", `${ws.readText("AGENTS.md")}我喜欢简短的回答。\n`);
-    expect(renderAgentsMd(ws)).toMatch(/我喜欢简短的回答。\n$/);
+    ws.writeText("AGENTS.md", `${ws.readText("AGENTS.md")}\n\n我喜欢简短的回答。\n`);
+    expect(renderAgentsMd(ws)).toMatch(/重新生成时保留 -->\n\n\n我喜欢简短的回答。\n$/);
   });
 });
