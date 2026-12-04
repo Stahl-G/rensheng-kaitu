@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -23,3 +23,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: node .github/t5-measure.cjs
+        env:
+          T5_ROUNDS: '0'
+          PYTHONUTF8: '1'

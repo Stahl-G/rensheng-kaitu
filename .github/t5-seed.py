@@ -106,11 +106,11 @@ for n in range(158):
 for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
     (seed/path).mkdir(parents=True,exist_ok=True)
 settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
-(seed/".kaitu/config.json").write_text(j(settings)+"\n")
-(seed/".kaitu/secrets.json").write_text("{}\n")
+(seed/".kaitu/config.json").write_text(j(settings)+"\n", encoding="utf-8", newline="\n")
+(seed/".kaitu/secrets.json").write_text("{}\n", encoding="utf-8", newline="\n")
 (seed/".kaitu/secrets.json").chmod(0o600)
 hist=seed/".kaitu/history.git"
-history_source=(repo/"packages/core/src/history.ts").read_text()
+history_source=(repo/"packages/core/src/history.ts").read_text(encoding="utf-8")
 (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0])
 def git(*args):
     return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
