@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import cp from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";
-import { createRequire, syncBuiltinESMExports } from "node:module";
+import { createRequire, registerHooks, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -62,6 +62,21 @@ cp.spawn = function (executable, args, options, ...rest) {
   return spawn.call(this, executable, args, options, ...rest);
 };
 syncBuiltinESMExports();
+
+registerHooks({load(url,context,nextLoad) {
+  const loaded=nextLoad(url,context);
+  if (!url.endsWith("/packages/cli/dist/ui/server.js") || !loaded.source) return loaded;
+  const source=loaded.source.toString();
+  const portable=/(\}\s*catch\s*\(error\)\s*\{\s+)(const locale = resolvePreferences\(ws, options\.systemLocale)/;
+  let found=false;
+  const instrumented=source.replace(portable,(match,open,body)=>{
+    found=true;
+    return open + 'if (req.url?.includes("/api/product/onboardingMatter")) console.error("T6 server error", JSON.stringify({name:error?.name, code:error?.code, syscall:error?.syscall, stack:error?.stack?.split("\\n").slice(0,7)}));\n' + body;
+  });
+  if(!found) throw Error("Could not locate T6 response diagnostic");
+  return {...loaded,source:instrumented};
+}});
+
 const file = (relative) => pathToFileURL(path.resolve(relative)).href;
 const { Workspace, readOnboardingMatter } = await import(file("packages/core/dist/index.js"));
 const { createSdkRuntime } = await import(file("packages/desktop/sdk-runtime.mjs"));
@@ -165,6 +180,9 @@ try {
   assert.equal(children.length,1);
   const output = traced === "yes" ? JSON.parse(fs.readFileSync(trace,"utf8")) : {};
   fs.writeFileSync(path.join(sampleDir,"result.json"),JSON.stringify({marks,trace:output}));
+} catch (error) {
+  console.error("T6 terminal marks", JSON.stringify(marks));
+  throw error;
 } finally {
   await prepared?.close();
   if (ui) await ui.close();

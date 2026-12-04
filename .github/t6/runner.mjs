@@ -26,6 +26,7 @@ const run = (cmd,args,childEnv=env) => {
   if (r.error || r.status!==0) throw Error("Process failed: "+path.basename(cmd)+" status="+r.status,{cause:r.error});
 };
 const rows=[];
+const failures=[];
 const delta=(last,first)=>{
   if (!Number.isFinite(first)||!Number.isFinite(last)) return null;
   return +(last-first).toFixed(2);
@@ -84,6 +85,10 @@ const sample=(round,size,mode,cacheDir,prewarm,traced="yes")=>{
     assert.ok(row.clickToProvider>0);
     rows.push(row);
     console.log("T6 sample",JSON.stringify(row));
+  } catch(error) {
+    const failure={round,size,mode,prewarm,traced,reason:String(error.message)};
+    failures.push(failure);
+    console.log("T6 failure",JSON.stringify(failure));
   } finally {
     fs.rmSync(own,{recursive:true,force:true});
   }
@@ -116,7 +121,8 @@ try {
       if(!smoke && round===1)sample(round,size,"off",cacheDir,"no","no");
     }
   }
-  console.log("T6 complete",JSON.stringify({samples:rows.length,platform:process.platform,node:process.versions.node,head:process.env.GITHUB_SHA??null}));
+  console.log("T6 complete",JSON.stringify({samples:rows.length,failures:failures.length,platform:process.platform,node:process.versions.node,head:process.env.GITHUB_SHA??null}));
+  if(failures.length) process.exitCode=1;
 } finally {
   fs.rmSync(base,{recursive:true,force:true});
 }
