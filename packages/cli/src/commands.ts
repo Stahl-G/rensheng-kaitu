@@ -149,6 +149,10 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     return 0;
   }
 
+  const movingStorage =
+    (cmd === "sync" || cmd === "drive") && (args[0] === "enable" || args[0] === "disable");
+  if (movingStorage) console.error("正在迁移资料…");
+
   const { Workspace, defaultRoot } = await import("@kaitu/core/workspace");
   function workspace(values: Values, options: ConstructorParameters<typeof Workspace>[1] = {}) {
     const ws = new Workspace(values.dir ? resolve(values.dir) : defaultRoot(), options);
@@ -204,19 +208,20 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     return 0;
   }
   if (cmd === "record") {
-    const { findRecordType, listRecordTypes } = await import("@kaitu/core/modules");
+    const { recordReference, recordReferences, recordTypeSummary, renderRecordReference } = await import(
+      "@kaitu/core/record-reference"
+    );
+    const { findRecordType } = await import("@kaitu/core/modules");
     const { readRecords, addRecord, deleteRecord, updateRecord } = await import("@kaitu/core/records");
     const { snapshot, withSnapshotWrites } = await import("@kaitu/core/history");
     const [sub, type, id] = args;
     const ws = workspace(values, { skipInitialOverview: true });
     if (sub === "types") {
-      const { recordReferences, recordTypeSummary } = await import("@kaitu/core/record-reference");
       out(values, recordReferences(ws), recordTypeSummary(ws));
       return 0;
     }
     const t = need(type, "类型");
     if (sub === "schema") {
-      const { recordReference, renderRecordReference } = await import("@kaitu/core/record-reference");
       out(values, recordReference(ws, t), renderRecordReference(ws, t));
       return 0;
     }
@@ -226,13 +231,12 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return 0;
     }
     const by = parseBy(values.by);
-    const types = sub === "add" ? listRecordTypes(ws) : undefined;
-    const ref = findRecordType(ws, t, types);
+    const ref = findRecordType(ws, t);
     const label = ref.def.label ?? t;
     if (sub === "add") {
       const message = `${who(by)}在${ref.module.def.name}模块记录了 1 条${label}`;
       const result = await withSnapshotWrites(ws, async () => {
-        const entry = addRecord(ws, t, parseJson(values.json), { by }, types);
+        const entry = addRecord(ws, t, parseJson(values.json), { by });
         return { ...entry, version: await snapshot(ws, message) };
       });
       out(values, result, `${message}（${result.file}）\nid: ${result.record.id}`);
@@ -491,10 +495,11 @@ export async function run(cmd: string | undefined, args: string[], values: Value
           ? await enableSync(ws, mode === "icloud" ? "icloud" : "drive", {
               dir: cmd === "drive" ? values["drive-dir"] : values.dir,
               name: values.name,
+              progress: (stage) => console.error(stage),
               ...(mode === "nutstore" ? { provider: "nutstore" as const } : {}),
             })
           : action === "disable"
-            ? await disableSync(ws, { to: values.to })
+            ? await disableSync(ws, { to: values.to, progress: (stage) => console.error(stage) })
             : action === "status"
               ? syncStatus(ws)
               : undefined;

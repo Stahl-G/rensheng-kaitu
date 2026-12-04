@@ -1,5 +1,5 @@
 import { directionText } from "@kaitu/core/direction-copy";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Direction,
   DirectionNote,
@@ -276,6 +276,7 @@ export function DirectionsPage(props: DirectionsPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [generation, setGeneration] = useState<{ status: string; stage: string; error?: string }>();
   const sequence = useRef(0);
   const refresh = useCallback(async () => {
@@ -285,10 +286,12 @@ export function DirectionsPage(props: DirectionsPageProps) {
       if (seq === sequence.current) {
         setData(result);
         setError(null);
+        return true;
       }
     } catch (error) {
       if (seq === sequence.current) setError(error instanceof Error ? error.message : String(error));
     }
+    return false;
   }, [props.loadExploration]);
   useEffect(() => {
     void refresh();
@@ -339,10 +342,21 @@ export function DirectionsPage(props: DirectionsPageProps) {
       } else setError(message);
     }
   };
+  const nextExperiments = useMemo(() => {
+    const next = new Map<string, ExplorationExperiment>();
+    for (const experiment of data?.experiments ?? []) {
+      const id = experiment.direction_id;
+      if (!id || (experiment.status !== "active" && experiment.status !== "planned")) continue;
+      const previous = next.get(id);
+      if (!previous || (previous.status === "planned" && experiment.status === "active"))
+        next.set(id, experiment);
+    }
+    return next;
+  }, [data?.experiments]);
   const direction = data?.directions.find((d) => d.id === selected);
-  const experiments = data?.experiments.filter((e) => e.direction_id === selected) ?? [];
-  const notes = data?.notes.filter((n) => n.direction_id === selected) ?? [];
-  const timeline = data?.timeline.filter((e) => e.direction_id === selected) ?? [];
+  const experiments = (selected && data?.experiments.filter((e) => e.direction_id === selected)) || [];
+  const notes = (selected && data?.notes.filter((n) => n.direction_id === selected)) || [];
+  const timeline = (selected && data?.timeline.filter((e) => e.direction_id === selected)) || [];
   const listedDirections =
     data?.directions
       .filter((d) =>
@@ -360,9 +374,19 @@ export function DirectionsPage(props: DirectionsPageProps) {
   const closeForm = () => {
     setForm(null);
     setEditing(null);
+    setConflict(false);
   };
   const save = async (command: ExplorationCommand) => {
-    const result = await props.writeExploration(command);
+    const result = await props.writeExploration(command).catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        (("code" in error && error.code === "CONFLICT") || error.message.includes("请读取最新版"))
+      ) {
+        setConflict(true);
+        setReceipt(null);
+      }
+      throw error;
+    });
     if (command.operation === "create_direction") {
       setSelected(result.id);
       setTab("overview");
@@ -392,6 +416,7 @@ export function DirectionsPage(props: DirectionsPageProps) {
     kind: "direction" | "experiment" | "note",
     item?: Direction | ExplorationExperiment | DirectionNote,
   ) => {
+    setConflict(false);
     setEditing(item ?? null);
     setSeed(undefined);
     setForm(kind);
@@ -487,7 +512,20 @@ export function DirectionsPage(props: DirectionsPageProps) {
           {generation.status === "running" ? "…" : ""}
         </output>
       )}
-      {(error || generation?.error) && props.onConnect && (
+      {conflict && (
+        <button
+          type="button"
+          className={base.link}
+          onClick={async () => {
+            if (await refresh()) closeForm();
+          }}
+        >
+          {form
+            ? t("放弃本次编辑，读取最新版", "Discard draft and reload")
+            : t("读取最新版", "Reload latest version")}
+        </button>
+      )}
+      {(generation?.error || (error && /连接 AI|AI_CONNECTION/.test(error))) && props.onConnect && (
         <button type="button" className={base.link} onClick={props.onConnect}>
           {t("AI 与连接", "AI & connections")}
         </button>
@@ -830,10 +868,7 @@ export function DirectionsPage(props: DirectionsPageProps) {
           )}
           <div className={css.directionList}>
             {listedDirections.map((d) => {
-              const ownAttempts = data.experiments.filter((e) => e.direction_id === d.id);
-              const attempt =
-                ownAttempts.find((e) => e.status === "active") ??
-                ownAttempts.find((e) => e.status === "planned");
+              const attempt = nextExperiments.get(d.id);
               const summary = directionText(d.motivation, 110).split(/(?<=[。！？!?])\s*/)[0];
               const hypothesis = directionText(d.hypothesis, 160);
               const budget = directionText(attempt?.budget, 100);

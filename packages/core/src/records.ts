@@ -51,7 +51,6 @@ function validateRecord(
   record: StoredRecord,
   previous?: StoredRecord,
   expectedRevision?: number,
-  validator?: ReturnType<typeof validatorFor>,
 ): void {
   if (
     ref.type === "task" &&
@@ -87,7 +86,7 @@ function validateRecord(
     throw new KaituError("AI 只能新增方向建议，方向状态由用户决定", "USER_DECISION");
   }
   const reg = schemas();
-  const fn = record.deleted ? reg.builtin("tombstone.schema.json") : (validator ?? validatorFor(ws, ref));
+  const fn = record.deleted ? reg.builtin("tombstone.schema.json") : validatorFor(ws, ref);
   if (!fn(record)) {
     const issues = formatErrors(fn.errors)
       .map((i) => `${i.path} ${i.message}`)
@@ -157,9 +156,8 @@ export function addRecord(
   type: string,
   data: Record<string, unknown>,
   opts: WriteOptions = {},
-  types?: readonly RecordTypeRef[],
 ): WriteResult {
-  return addRecords(ws, type, [data], opts, types)[0] as WriteResult;
+  return addRecords(ws, type, [data], opts)[0] as WriteResult;
 }
 
 export function addRecords(
@@ -167,19 +165,18 @@ export function addRecords(
   type: string,
   data: Record<string, unknown>[],
   opts: WriteOptions & { dryRun?: boolean } = {},
-  types?: readonly RecordTypeRef[],
 ): WriteResult[] {
-  const ref = findRecordType(ws, type, types);
+  const ref = findRecordType(ws, type);
   const tz = ws.timeZone();
   const news = type === "news_item" || type === "trend";
   if (news && !opts.dryRun) ws.assertDownloaded(recordFilePattern(ref).dir);
-  const existing = news ? readRecords(ws, type, {}, [ref]) : [];
+  const existing = news ? readRecords(ws, type) : [];
   const pending: WriteResult[] = [];
-  const validator = validatorFor(ws, ref);
+  const schema = validatorFor(ws, ref).schema;
   const results = data.map((raw) => {
-    const item = normalizeRecordInput(validator.schema, raw, tz, opts.now ?? new Date());
+    const item = normalizeRecordInput(schema, raw, tz, opts.now ?? new Date());
     const ts = typeof item.ts === "string" ? item.ts : isoInZone(opts.now ?? new Date(), tz);
-    const instant = parseTs(ts);
+    parseTs(ts);
     const { ts: _ts, ...rest } = stripReserved(item);
     let record: StoredRecord = {
       id: ulid(),
@@ -192,13 +189,13 @@ export function addRecords(
         ? { kind: rest.kind ?? "article", status: "new", source: rest.source ?? publisher(rest.url) }
         : {}),
     };
-    validateRecord(ws, ref, record, undefined, undefined, validator);
+    validateRecord(ws, ref, record);
     if (news) {
       record = mergeNewsRecord(type, record, existing, tz);
-      validateRecord(ws, ref, record, undefined, undefined, validator);
+      validateRecord(ws, ref, record);
     }
     const changed = !existing.includes(record);
-    const file = recordFileFor(ref, localMonth(record.ts === ts ? instant : parseTs(record.ts), tz));
+    const file = recordFileFor(ref, localMonth(parseTs(record.ts), tz));
     const result = {
       type,
       module: ref.module.dir,
