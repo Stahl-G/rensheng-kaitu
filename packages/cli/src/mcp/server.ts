@@ -1,6 +1,5 @@
 import {
   type AgentConnectionId,
-  type DeferredSnapshot,
   KaituError,
   type OnboardingAi,
   type Workspace,
@@ -120,13 +119,15 @@ export function createMcpServer(
     console.error(message, error);
     await server.sendLoggingMessage({ level: "error", data: message }).catch(() => {});
   };
-  // 回执只等文件写完。版本只收这次写过的文件（和 CLI 的 record add 一样），
-  // 回执交给客户端后在同一写队列里保存，下一次写入不用等全工作区盘点。
+  // 回执只等文件写完。版本只收这次写过的文件和随之刷新的 OVERVIEW.md（和 CLI 的 record add 一样），
+  // 回执交给客户端后、下一次写入开始前在同一写队列里保存，不用盘点全工作区。
   const recordWrite = (operation: () => unknown | Promise<unknown>) => {
-    const messages: (string | DeferredSnapshot)[] = [];
+    const versions: { message: string; files?: readonly string[] }[] = [];
     return write(
       async () => {
-        const resume = deferSnapshots(ws, (message, snapshot) => messages.push(snapshot ?? message));
+        const resume = deferSnapshots(ws, (message, snapshot) =>
+          versions.push({ message, files: snapshot?.writtenFiles }),
+        );
         try {
           return await withSnapshotWrites(ws, operation);
         } finally {
@@ -134,11 +135,12 @@ export function createMcpServer(
         }
       },
       async () => {
-        if (!messages.length) return;
+        if (!versions.length) return;
         await new Promise<void>((resolve) => setImmediate(resolve));
         try {
-          for (const entry of messages) if (typeof entry !== "string") await entry.save();
-          const manual = messages.filter((entry): entry is string => typeof entry === "string");
+          for (const { message, files } of versions)
+            if (files) await snapshotNow(ws, message, new Date(), { writtenFiles: files });
+          const manual = versions.filter((entry) => !entry.files).map((entry) => entry.message);
           if (!manual.length) return;
           const version = await snapshotNow(ws, [...new Set(manual)].join("；"));
           if (!version && (await pendingWorkspaceFiles(ws)).length) throw new Error("Version was not saved");
