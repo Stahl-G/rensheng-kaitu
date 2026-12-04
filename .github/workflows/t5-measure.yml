@@ -2,7 +2,7 @@ name: T5 first-use measurement
 on:
   push:
     branches: [codex/1203b30-t5-measure]
-    paths: [.github/workflows/t5-measure.yml, .github/t5-measure.cjs]
+    paths: [.github/workflows/t5-measure.yml, .github/t5-measure.cjs, .github/t5-seed.py]
   workflow_dispatch:
 jobs:
   compare:
@@ -13,6 +13,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
