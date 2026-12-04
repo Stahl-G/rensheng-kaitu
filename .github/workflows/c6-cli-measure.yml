@@ -210,7 +210,7 @@ jobs:
           inject("packages/core/src/workspace.ts", [
               ('  appendLine(rel: string, line: string): void {\n    performance.mark("c5:append-start");\n    const abs = this.resolve(rel);\n    this.protectWrite(rel);',
                '  appendLine(rel: string, line: string): void {\n    performance.mark("c5:append-start");\n    performance.mark("c5:append-policy-start");\n    const abs = this.resolve(rel);\n    this.protectWrite(rel);\n    performance.mark("c5:append-policy-end");'),
-              ('      const state = stateDirectory(this.root, this.icloud);', '      performance.mark("c5:binding-start");\n      const state = stateDirectory(this.root, this.icloud);'),
+              ('    if (options.maintain === false) return;\n    try {\n      const state', '    if (options.maintain === false) return;\n    try {\n      performance.mark("c5:binding-start");\n      const state'),
               ('      migrateHistory(this.root, this.icloud);', '      migrateHistory(this.root, this.icloud);\n      performance.mark("c5:binding-end");'),
               ('          maintain(this);', '          performance.mark("c5:" + maintain.name + "-start");\n          maintain(this);\n          performance.mark("c5:" + maintain.name + "-end");'),
           ])
@@ -258,7 +258,7 @@ jobs:
           let identical = 0;
           
           function invoke(root, args, env) {
-            const entry = join(root, 'packages/cli/dist/main.js');
+            const entry = join(root, args.source ? 'packages/cli/dist/main.js' : 'c6-payload/kaitu/dist/cli.mjs');
             const started = now();
             const result = spawnSync(process.execPath, [...args.flags, entry, ...args.cli], { cwd: root, env });
             const ended = now();
@@ -317,11 +317,11 @@ jobs:
             };
           }
           
-          for (const format of diagnosing ? ['timing', 'profile'] : ['timing', 'json', 'text', 'profile']) {
+          for (const format of diagnosing ? ['timing', 'profile', 'source-profile'] : ['timing', 'json', 'text', 'profile', 'source-profile']) {
             const parity = format === 'json' || format === 'text';
-            for (let round = 0; round < (format === 'text' || format === 'profile' ? 1 : rounds); round++) {
+            for (let round = 0; round < (format === 'text' || format.endsWith('profile') ? 1 : rounds); round++) {
               let first;
-              for (const arm of diagnosing && format === 'profile' ? ['before'] : round % 2 ? ['after', 'before'] : ['before', 'after']) {
+              for (const arm of diagnosing && format.endsWith('profile') ? ['before'] : round % 2 ? ['after', 'before'] : ['before', 'after']) {
                 const temp = join(work, 'case');
                 const ws = join(temp, 'workspace');
                 const home = join(temp, 'home');
@@ -338,13 +338,13 @@ jobs:
                     {...env, NODE_COMPILE_CACHE: join(work, 'registration-cache')});
                   const payload = {exercise:'Synthetic squat', sets:3, reps:12, weight_kg:60,
                     session_id:'synthetic-' + round, ts: new Date(Date.UTC(2026,11,4,11,round)).toISOString()};
-                  const isProfile = format === 'profile';
+                  const isProfile = format.endsWith('profile');
                   const flags = isProfile ? ['--import', preload, '--import', pathToFileURL(join(work, 'profile.mjs')).href] : ['--import', preload];
-                  const run = invoke(repos[arm], {flags,
+                  const run = invoke(repos[arm], {flags, source: format === 'source-profile',
                     cli: ['record', 'add', 'workout', '--json', JSON.stringify(payload), '--dir', ws, ...(format === 'text' ? [] : ['--json-out'])]},
                     {...env, NODE_DISABLE_COMPILE_CACHE: arm === off || isProfile ? '1' : '0', C5_PARITY: parity ? '1' : '0'});
                   if (isProfile) {
-                    for (const line of run.stdout.toString().split(/\r?\n/)) if (line.startsWith('C6_MODULE ')) console.log('C6_PROFILE', arm, line.slice(10));
+                    for (const line of run.stdout.toString().split(/\r?\n/)) if (line.startsWith('C6_MODULE ')) console.log('C6_PROFILE', arm, format, line.slice(10));
                     continue;
                   }
                   const receipt = format === 'text'
@@ -427,6 +427,13 @@ jobs:
             for (const row of stages.sort((a, b) => b[2] - a[2])) console.log('C6_MODULE', JSON.stringify(row));
           });
           JAVASCRIPT
+          cat > "$work/stage.mjs" <<'JAVASCRIPT'
+          import { join, resolve } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const source = resolve(process.argv[2]);
+          const { stageCli } = await import(pathToFileURL(join(source, 'packages/desktop/test/stage-cli.mjs')).href);
+          console.log(await stageCli(join(source, 'c6-payload')));
+          JAVASCRIPT
           export HOME="$work/build-home" USERPROFILE="$work/build-home" APPDATA="$work/build-home" LOCALAPPDATA="$work/build-home"
           export XDG_CACHE_HOME="$work/build-home/cache" XDG_CONFIG_HOME="$work/build-home/config" XDG_DATA_HOME="$work/build-home/data"
           python "$work/seed.py" "$PWD/before"
@@ -434,6 +441,7 @@ jobs:
           for revision in before; do
             python "$work/instrument.py" "$revision"
             (cd "$revision" && pnpm install --frozen-lockfile && pnpm build)
+            node "$work/stage.mjs" "$revision"
           done
           node "$work/bench.mjs" "$work" "$PWD/before"
           rm -rf "$work" before
