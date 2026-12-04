@@ -40,11 +40,11 @@ test("typing waits once while refreshed notes supersede older results in the sam
     await act(async () => {
       app = create(render("a", data));
     });
-    await act(async () => vi.advanceTimersByTime(60));
+    await act(async () => vi.advanceTimersByTime(8));
     await act(async () => app.update(render("ab", data)));
-    await act(async () => vi.advanceTimersByTime(70));
+    await act(async () => vi.advanceTimersByTime(7));
     await act(async () => app.update(render("ab", { ...data })));
-    await act(async () => vi.advanceTimersByTime(29));
+    await act(async () => vi.advanceTimersByTime(8));
     expect(searchLibraryNotes).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTime(1));
     expect(searchLibraryNotes.mock.calls).toEqual([["ab"]]);
@@ -62,7 +62,7 @@ test("typing waits once while refreshed notes supersede older results in the sam
     await act(async () => app.update(render("ab", data, "second")));
     await act(async () => requests[2]?.([note("other workspace")]));
     expect(JSON.stringify(app.toJSON())).not.toContain("other workspace");
-    await act(async () => vi.advanceTimersByTime(100));
+    await act(async () => vi.advanceTimersByTime(16));
     await act(async () => requests[3]?.([note("new workspace")]));
     expect(JSON.stringify(app.toJSON())).toContain("new workspace");
   } finally {

@@ -8,6 +8,7 @@ import {
   readAgentFile,
   snapshot,
   validateWorkspace,
+  withSnapshotWrites,
   writeAgentsMd,
 } from "@kaitu/core";
 
@@ -43,20 +44,62 @@ export async function writeFiles(
     if (previous.has(path)) throw new Error("一次写入不能包含重复路径");
     previous.set(path, ws.exists(path) ? readAgentFile(ws, path) : undefined);
   }
-  try {
-    for (const { path, content } of files)
-      ws.writeText(path, proposeAgentDocument(path, content, previous.get(path)));
-    const issues = validateWorkspace(ws).filter((issue) => files.some((file) => issue.file === file.path));
-    if (issues.length) throw new Error(JSON.stringify(issues));
-  } catch (error) {
-    for (const [path, content] of previous) {
-      if (content === undefined) rmSync(ws.resolve(path), { force: true });
-      else ws.writeText(path, content);
+  let previousTimeZone: string | undefined;
+  if (previous.has("me/rules.md")) {
+    try {
+      previousTimeZone = ws.timeZone();
+    } catch {
+      // A corrected rules file can restore a previously invalid time zone.
+      previousTimeZone = "";
     }
-    throw error;
   }
-  if (files.some((file) => file.path.endsWith("/module.json"))) writeAgentsMd(ws);
-  return { files: files.map((file) => file.path), version: await snapshot(ws, "DeepSeek 更新了工作区文档") };
+  // Several inputs can reach the same dependent file. Count each diagnostic's
+  // multiplicity within one scope, without adding it again for overlapping scopes.
+  const existing = new Map<string, number>();
+  for (const { path } of files) {
+    if (path !== "me/rules.md" && !/^[^/]+\/module\.json$/.test(path) && !path.endsWith(".schema.json"))
+      continue;
+    const counts = new Map<string, number>();
+    for (const issue of validateWorkspace(ws, path, {
+      includeDependents: true,
+      checkTimeZoneDependents: true,
+    })) {
+      if (previous.has(issue.file)) continue;
+      const key = JSON.stringify([issue.file, issue.line, issue.message]);
+      const count = (counts.get(key) ?? 0) + 1;
+      counts.set(key, count);
+      existing.set(key, Math.max(existing.get(key) ?? 0, count));
+    }
+  }
+  return withSnapshotWrites(ws, async () => {
+    try {
+      for (const { path, content } of files)
+        ws.writeText(path, proposeAgentDocument(path, content, previous.get(path)));
+      const issues = files.flatMap(({ path }) => {
+        const remaining = new Map(existing);
+        return validateWorkspace(ws, path, { includeDependents: true, previousTimeZone }).filter((issue) => {
+          if (previous.has(issue.file)) return true;
+          const key = JSON.stringify([issue.file, issue.line, issue.message]);
+          const count = remaining.get(key) ?? 0;
+          if (!count) return true;
+          remaining.set(key, count - 1);
+          return false;
+        });
+      });
+      if (issues.length) throw new Error(JSON.stringify(issues));
+    } catch (error) {
+      for (const [path, content] of previous) {
+        if (content === undefined) rmSync(ws.resolve(path), { force: true });
+        else ws.writeText(path, content);
+      }
+      throw error;
+    }
+    if (files.some((file) => file.path.endsWith("/module.json"))) writeAgentsMd(ws);
+    return {
+      files: files.map((file) => file.path),
+      version: await snapshot(ws, "DeepSeek 更新了工作区文档"),
+    };
+  });
 }
 
 export async function archiveHandoffs(ws: Workspace, files: string[], date: string) {

@@ -1,105 +1,24 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import {
-  type By,
-  type FileImportSource,
-  KaituError,
-  type MemoryInput,
-  type MemoryPatch,
-  type OnboardingAi,
-  type OnboardingChoices,
-  type OnboardingMatterSuggestion,
-  type OnboardingSetupInput,
-  type Pose,
-  type ProjectLink,
-  type ProjectStatus,
-  Workspace,
-  addMemory,
-  addPhoto,
-  addRecord,
-  addTask,
-  agentReadingPack,
-  bindGithub,
-  cancelOnboardingPreview,
-  cancelTask,
-  completeTask,
-  confirmOnboardingMemory,
-  confirmOnboardingSetup,
-  createProject,
-  defaultRoot,
-  deleteRecord,
-  disableSync,
-  doctor,
-  draftOnboardingMatter,
-  enableSync,
-  fileImportSources,
-  findRecordType,
-  githubCliStatus,
-  history,
-  importMemoryFile,
-  importSources,
-  inboxNoteDone,
-  inboxNotes,
-  initWorkspace,
-  installProjectMemory,
-  linkProject,
-  listInvestments,
-  listLearning,
-  listMemories,
-  listProjects,
-  listTasks,
-  logProject,
-  mcpToken,
-  memoryStatement,
-  normalizeLocale,
-  onboardingStatus,
-  previewOnboardingMemory,
-  previewOnboardingSetup,
-  processInbox,
-  projectMemoryContext,
-  readLearning,
-  readOnboardingMatter,
-  readProject,
-  readRecords,
-  readStatus,
-  recordReference,
-  recordReferences,
-  recordTypeSummary,
-  reindexChats,
-  removeMemory,
-  removePhoto,
-  renderRecordReference,
-  resetOnboarding,
-  restore,
-  restoreWorkspaceBackup,
-  runPhone,
-  saveLearningCheckin,
-  saveOnboardingChoices,
-  saveProjectArchitecture,
-  searchChats,
-  searchMemories,
-  setGithubToken,
-  setProject,
-  snapshot,
-  startLearning,
-  syncProject,
-  syncProjects,
-  syncStatus,
-  syncWorkspaceBackup,
-  updateMemory,
-  updateRecord,
-  upgradeWorkspace,
-  validateWorkspace,
-  workspaceBackupRequest,
-  workspaceBackupStatus,
-  writeAgentsMd,
+import type {
+  By,
+  FileImportSource,
+  MemoryInput,
+  MemoryPatch,
+  OnboardingAi,
+  OnboardingChoices,
+  OnboardingMatterSuggestion,
+  OnboardingSetupInput,
+  Pose,
+  ProjectLink,
+  ProjectStatus,
 } from "@kaitu/core";
+import { KaituError } from "@kaitu/core/errors";
 
-import { dshCommand, installDsh } from "./dsh.js";
-import { importFeishuFolder } from "./feishu.js";
 import type { Values } from "./main.js";
 
-const HELP = `开图 kaitu
+function help(fileImportSources: readonly string[]): string {
+  return `开图 kaitu
 
 用法：
   kaitu init [目录] [--timezone Asia/Shanghai] [--sample]   创建工作区（默认 ~/kaitu-ai-memory）
@@ -182,6 +101,7 @@ const HELP = `开图 kaitu
   --by <来源>      user | agent | import:<来源>，默认 agent
   --json-out       以 JSON 输出结果
 `;
+}
 
 function who(by: By): string {
   if (by === "user") return "你";
@@ -222,19 +142,192 @@ function out(values: Values, data: unknown, text: string): void {
   else console.log(text);
 }
 
-function workspace(values: Values, maintain = true, deferOverview = false): Workspace {
-  const ws = new Workspace(values.dir ? resolve(values.dir) : defaultRoot(), { maintain, deferOverview });
-  if (!ws.exists(".kaitu/config.json"))
-    throw new KaituError(`${ws.root} 还不是开图工作区，先运行 kaitu init`, "NOT_INITIALIZED");
-  return ws;
-}
-
 export async function run(cmd: string | undefined, args: string[], values: Values): Promise<number> {
   if (!cmd || values.help) {
-    console.log(HELP);
+    const { fileImportSources } = await import("@kaitu/core");
+    console.log(help(fileImportSources));
     return 0;
   }
 
+  const { Workspace, defaultRoot } = await import("@kaitu/core/workspace");
+  function workspace(values: Values, options: ConstructorParameters<typeof Workspace>[1] = {}) {
+    const ws = new Workspace(values.dir ? resolve(values.dir) : defaultRoot(), options);
+    if (!ws.exists(".kaitu/config.json"))
+      throw new KaituError(`${ws.root} 还不是开图工作区，先运行 kaitu init`, "NOT_INITIALIZED");
+    return ws;
+  }
+
+  if (cmd === "task") {
+    const { addTask, cancelTask, completeTask, listTasks } = await import("@kaitu/core/tasks");
+    const { withSnapshotWrites } = await import("@kaitu/core/history");
+    const [action, id] = args;
+    const ws = workspace(values, { skipInitialOverview: true });
+    if (action === "list") {
+      const tasks = listTasks(ws, { status: values.all ? "all" : "open" });
+      out(
+        values,
+        tasks,
+        tasks
+          .map(
+            (task) =>
+              `${task.id} ${task.title}（${task.status}）${task.due ? ` 截止：${task.due}` : ""}${task.remind_at ? ` 提醒：${task.remind_at}` : ""}`,
+          )
+          .join("\n") || "（没有待办）",
+      );
+      return 0;
+    }
+    const by = parseBy(values.by);
+    const options = { by, actor: who(by) };
+    const result =
+      action === "add"
+        ? await withSnapshotWrites(ws, () =>
+            addTask(
+              ws,
+              {
+                title: need(values.title, "--title"),
+                due: values.due,
+                remind_at: values["remind-at"],
+                project: values.project,
+                investment: values.investment,
+              },
+              options,
+            ),
+          )
+        : action === "done"
+          ? await completeTask(ws, need(id, "id"), options)
+          : action === "cancel"
+            ? await cancelTask(ws, need(id, "id"), options)
+            : undefined;
+    if (!result) throw new KaituError("使用 task add / list / done / cancel", "BAD_ARGS");
+    const actionLabel = action === "add" ? "记下" : action === "done" ? "完成" : "取消";
+    out(values, result, `${who(by)}${actionLabel}了待办：${result.record.title}\nid: ${result.record.id}`);
+    return 0;
+  }
+  if (cmd === "record") {
+    const { recordReference, recordReferences, recordTypeSummary, renderRecordReference } = await import(
+      "@kaitu/core/record-reference"
+    );
+    const { findRecordType } = await import("@kaitu/core/modules");
+    const { readRecords, addRecord, deleteRecord, updateRecord } = await import("@kaitu/core/records");
+    const { snapshot, withSnapshotWrites } = await import("@kaitu/core/history");
+    const [sub, type, id] = args;
+    const ws = workspace(values, { skipInitialOverview: true });
+    if (sub === "types") {
+      out(values, recordReferences(ws), recordTypeSummary(ws));
+      return 0;
+    }
+    const t = need(type, "类型");
+    if (sub === "schema") {
+      out(values, recordReference(ws, t), renderRecordReference(ws, t));
+      return 0;
+    }
+    if (sub === "list") {
+      const records = readRecords(ws, t, { from: values.from, to: values.to });
+      out(values, records, records.map((r) => JSON.stringify(r)).join("\n") || "（没有记录）");
+      return 0;
+    }
+    const by = parseBy(values.by);
+    const ref = findRecordType(ws, t);
+    const label = ref.def.label ?? t;
+    if (sub === "add") {
+      const message = `${who(by)}在${ref.module.def.name}模块记录了 1 条${label}`;
+      const result = await withSnapshotWrites(ws, async () => {
+        const entry = addRecord(ws, t, parseJson(values.json), { by });
+        return { ...entry, version: await snapshot(ws, message) };
+      });
+      out(values, result, `${message}（${result.file}）\nid: ${result.record.id}`);
+      return 0;
+    }
+    let result: Awaited<ReturnType<typeof addRecord>>;
+    let message: string;
+    if (sub === "update") {
+      result = updateRecord(ws, t, need(id, "id"), parseJson(values.json), {
+        by,
+        expected_revision: values["expected-revision"] ? Number(values["expected-revision"]) : undefined,
+      });
+      message = `${who(by)}修改了${ref.module.def.name}模块的 1 条${label}`;
+    } else if (sub === "rm") {
+      result = deleteRecord(ws, t, need(id, "id"), {
+        by,
+        expected_revision: values["expected-revision"] ? Number(values["expected-revision"]) : undefined,
+      });
+      message = `${who(by)}删除了${ref.module.def.name}模块的 1 条${label}`;
+    } else {
+      throw new KaituError(`未知子命令：record ${sub ?? ""}`, "BAD_ARGS");
+    }
+    const version = await snapshot(ws, message);
+    out(values, { ...result, version }, `${message}（${result.file}）\nid: ${result.record.id}`);
+    return 0;
+  }
+  const {
+    addMemory,
+    addPhoto,
+    agentReadingPack,
+    bindGithub,
+    cancelOnboardingPreview,
+    confirmOnboardingMemory,
+    confirmOnboardingSetup,
+    createProject,
+    disableSync,
+    doctor,
+    draftOnboardingMatter,
+    enableSync,
+    fileImportSources,
+    githubCliStatus,
+    history,
+    importMemoryFile,
+    importSources,
+    inboxNoteDone,
+    inboxNotes,
+    initWorkspace,
+    installProjectMemory,
+    linkProject,
+    listInvestments,
+    listLearning,
+    listMemories,
+    listProjects,
+    logProject,
+    mcpToken,
+    memoryStatement,
+    normalizeLocale,
+    onboardingStatus,
+    previewOnboardingMemory,
+    previewOnboardingSetup,
+    processInbox,
+    projectMemoryContext,
+    readLearning,
+    readOnboardingMatter,
+    readProject,
+    readRecords,
+    readStatus,
+    reindexChats,
+    removeMemory,
+    removePhoto,
+    resetOnboarding,
+    restore,
+    restoreWorkspaceBackup,
+    runPhone,
+    saveLearningCheckin,
+    saveOnboardingChoices,
+    saveProjectArchitecture,
+    searchChats,
+    searchMemories,
+    setGithubToken,
+    setProject,
+    snapshot,
+    startLearning,
+    syncProject,
+    syncProjects,
+    syncStatus,
+    syncWorkspaceBackup,
+    updateMemory,
+    upgradeWorkspace,
+    validateWorkspace,
+    withSnapshotWrites,
+    workspaceBackupRequest,
+    workspaceBackupStatus,
+    writeAgentsMd,
+  } = await import("@kaitu/core");
   switch (cmd) {
     case "backup": {
       const action = args[0];
@@ -281,6 +374,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return 0;
     }
     case "dsh": {
+      const { dshCommand, installDsh } = await import("./dsh.js");
       let ws = new Workspace(values.dir ?? defaultRoot());
       if (!values.install && !ws.exists(".kaitu/config.json")) {
         ws = await initWorkspace(ws.root, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -429,6 +523,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     case "feishu": {
       if (args[0] !== "import" || !values.folder)
         throw new KaituError("使用 feishu import --folder <文件夹 token>", "BAD_ARGS");
+      const { importFeishuFolder } = await import("./feishu.js");
       const result = await importFeishuFolder(workspace(values), values.folder, values.cli);
       out(
         values,
@@ -479,7 +574,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     case "ui": {
       const { startUi } = await import("./ui/server.js");
       const { installShutdown } = await import("./channels.js");
-      const ws = workspace(values, true, true);
+      const ws = workspace(values, { deferOverview: true });
       const ui = await startUi(ws, {
         port: values.port === undefined ? undefined : Number(values.port),
         open: !values["no-open"],
@@ -554,7 +649,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return ok ? 0 : 1;
     }
     case "validate": {
-      const ws = workspace(values, false);
+      const ws = workspace(values, { maintain: false });
       const issues = validateWorkspace(ws, args[0]);
       out(
         values,
@@ -566,7 +661,11 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return issues.length === 0 ? 0 : 1;
     }
     case "reading-pack": {
-      const pack = agentReadingPack(workspace(values, false), "local-mcp", normalizeLocale(values.locale));
+      const pack = agentReadingPack(
+        workspace(values, { maintain: false }),
+        "local-mcp",
+        normalizeLocale(values.locale),
+      );
       out(values, pack, pack.text);
       return 0;
     }
@@ -634,7 +733,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return 0;
     }
     case "status": {
-      const result = readStatus(workspace(values));
+      const result = readStatus(workspace(values, { skipInitialOverview: true }));
       const recent = result.recent7;
       const moduleLines = result.modules.flatMap((module) => {
         const progress = module.progress;
@@ -679,48 +778,6 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       );
       return 0;
     }
-    case "task": {
-      const [action, id] = args;
-      const ws = workspace(values);
-      if (action === "list") {
-        const tasks = listTasks(ws, { status: values.all ? "all" : "open" });
-        out(
-          values,
-          tasks,
-          tasks
-            .map(
-              (task) =>
-                `${task.id} ${task.title}（${task.status}）${task.due ? ` 截止：${task.due}` : ""}${task.remind_at ? ` 提醒：${task.remind_at}` : ""}`,
-            )
-            .join("\n") || "（没有待办）",
-        );
-        return 0;
-      }
-      const by = parseBy(values.by);
-      const options = { by, actor: who(by) };
-      const result =
-        action === "add"
-          ? await addTask(
-              ws,
-              {
-                title: need(values.title, "--title"),
-                due: values.due,
-                remind_at: values["remind-at"],
-                project: values.project,
-                investment: values.investment,
-              },
-              options,
-            )
-          : action === "done"
-            ? await completeTask(ws, need(id, "id"), options)
-            : action === "cancel"
-              ? await cancelTask(ws, need(id, "id"), options)
-              : undefined;
-      if (!result) throw new KaituError("使用 task add / list / done / cancel", "BAD_ARGS");
-      const actionLabel = action === "add" ? "记下" : action === "done" ? "完成" : "取消";
-      out(values, result, `${who(by)}${actionLabel}了待办：${result.record.title}\nid: ${result.record.id}`);
-      return 0;
-    }
     case "photo": {
       const [sub, arg] = args;
       const ws = workspace(values);
@@ -741,53 +798,9 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       } else throw new KaituError("未知 photo 子命令", "BAD_ARGS");
       return 0;
     }
-    case "record": {
-      const [sub, type, id] = args;
-      const ws = workspace(values);
-      if (sub === "types") {
-        out(values, recordReferences(ws), recordTypeSummary(ws));
-        return 0;
-      }
-      const t = need(type, "类型");
-      if (sub === "schema") {
-        out(values, recordReference(ws, t), renderRecordReference(ws, t));
-        return 0;
-      }
-      if (sub === "list") {
-        const records = readRecords(ws, t, { from: values.from, to: values.to });
-        out(values, records, records.map((r) => JSON.stringify(r)).join("\n") || "（没有记录）");
-        return 0;
-      }
-      const by = parseBy(values.by);
-      const ref = findRecordType(ws, t);
-      const label = ref.def.label ?? t;
-      let result: Awaited<ReturnType<typeof addRecord>>;
-      let message: string;
-      if (sub === "add") {
-        result = addRecord(ws, t, parseJson(values.json), { by });
-        message = `${who(by)}在${ref.module.def.name}模块记录了 1 条${label}`;
-      } else if (sub === "update") {
-        result = updateRecord(ws, t, need(id, "id"), parseJson(values.json), {
-          by,
-          expected_revision: values["expected-revision"] ? Number(values["expected-revision"]) : undefined,
-        });
-        message = `${who(by)}修改了${ref.module.def.name}模块的 1 条${label}`;
-      } else if (sub === "rm") {
-        result = deleteRecord(ws, t, need(id, "id"), {
-          by,
-          expected_revision: values["expected-revision"] ? Number(values["expected-revision"]) : undefined,
-        });
-        message = `${who(by)}删除了${ref.module.def.name}模块的 1 条${label}`;
-      } else {
-        throw new KaituError(`未知子命令：record ${sub ?? ""}`, "BAD_ARGS");
-      }
-      const version = await snapshot(ws, message);
-      out(values, { ...result, version }, `${message}（${result.file}）\nid: ${result.record.id}`);
-      return 0;
-    }
     case "memory": {
       const [sub, arg] = args;
-      const ws = workspace(values);
+      const ws = workspace(values, { skipInitialOverview: sub === "add" });
       if (sub === "import") {
         const result = await importMemoryFile(ws, need(values.file, "--file"), {
           dryRun: values["dry-run"],
@@ -810,16 +823,18 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       }
       const opts = { by: values.by ? parseBy(values.by) : undefined };
       if (sub === "add") {
-        const entry = await addMemory(
-          ws,
-          {
-            type: need(values.type, "--type") as MemoryInput["type"],
-            name: need(values.name, "--name"),
-            text: need(values.text, "--text"),
-            source: values.source,
-            sensitive: values.sensitive,
-          },
-          opts,
+        const entry = await withSnapshotWrites(ws, () =>
+          addMemory(
+            ws,
+            {
+              type: need(values.type, "--type") as MemoryInput["type"],
+              name: need(values.name, "--name"),
+              text: need(values.text, "--text"),
+              source: values.source,
+              sensitive: values.sensitive,
+            },
+            opts,
+          ),
         );
         out(values, entry, `已记住：${entry.name}（memory/${entry.file}）`);
       } else if (sub === "update") {
@@ -897,7 +912,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "chats": {
       const [sub, query] = args;
-      const ws = workspace(values);
+      const ws = workspace(values, { skipInitialOverview: sub === "search" });
       if (sub === "reindex") {
         const count = reindexChats(ws);
         out(values, { count }, `已重建 ${count} 段对话的索引。`);
@@ -948,6 +963,6 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       return 0;
     }
     default:
-      throw new KaituError(`未知命令：${cmd}\n\n${HELP}`, "BAD_ARGS");
+      throw new KaituError(`未知命令：${cmd}\n\n${help(fileImportSources)}`, "BAD_ARGS");
   }
 }
