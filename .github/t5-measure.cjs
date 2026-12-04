@@ -54,6 +54,7 @@ const launchEnv = {
     USERPROFILE: isolated, APPDATA: path.join(isolated,"roaming"), LOCALAPPDATA: path.join(isolated,"local")
   } : {}),
   NODE_COMPILE_CACHE: path.join(dir, "runner-compile-cache"),
+  FORCE_COLOR: "0",
   GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
   NODE_OPTIONS: '--require "' + probe.replaceAll("\\", "/") + '"'
 };
@@ -66,7 +67,44 @@ function run(kind, round, largeWorkspace) {
   }
   if (largeWorkspace) {
     test = test.replace("type OnboardingMatter, initWorkspace", "type OnboardingMatter, Workspace, initWorkspace");
-    test = test.replace('await initWorkspace(join(root, "workspace"))', 'new Workspace(process.env.T5_LARGE_WORKSPACE!)');
+    test = test.replace('await initWorkspace(join(root, "workspace"))', 'new Workspace(process.env.T5_LARGE_WORKSPACE!, { deferOverview: true })');
+  }
+
+  if (largeWorkspace) {
+  test = test.replace('import { productRequest } from "../../cli/src/ui/product.js";',
+    'import { startUi } from "../../cli/src/ui/server.js";');
+  test = test.replace(
+    '  let ask: ReturnType<typeof createAskService> | undefined;',
+    `  let ask: ReturnType<typeof createAskService> | undefined;
+  let ui: Awaited<ReturnType<typeof startUi>> | undefined;
+  const localFetch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.hostname !== "127.0.0.1" || url.protocol !== "http:") {
+      return Promise.reject(new Error("Synthetic benchmark allows loopback only"));
+    }
+    return localFetch(input, { ...init, redirect: "error" });
+  };
+  const call = async (method: string, args: unknown[]) => {
+    if (!ui) throw new Error("Local UI must be listening");
+    const res = await fetch(ui.url + "/api/product/" + method, {
+      method: "POST",
+      headers: { Origin: ui.url, "X-Kaitu": "1", "Content-Type": "application/json" },
+      body: JSON.stringify(args),
+    });
+    expect(res.ok).toBe(true);
+    return res.json();
+  };`
+  );
+  test = test.replace('    const credential = ', `    stamp("ui.start");
+    ui = await startUi(ws, { port: 0, open: false, ask });
+    stamp("ui.listening");
+    const credential = `);
+  test = test.replace('productRequest(ws, "onboardingMatterSave", [original], ask)', 'call("onboardingMatterSave", [original])');
+  test = test.replace(/productRequest\(\s*ws,\s*"onboardingMatterOrganize",\s*\[row.source, "zh-CN"\],\s*ask,\s*\)/,
+    'call("onboardingMatterOrganize", [row.source, "zh-CN"])');
+  if (test.includes("productRequest(")) throw new Error("Direct product call remains");
+  test = test.replace('await ask?.close();', 'try { if (ui) await ui.close(); else await ask?.close(); } finally { globalThis.fetch = localFetch; }');
   }
   fs.writeFileSync(file, test);
   fs.writeFileSync(setup, sources[1].replace("afterAll(() => {", 'afterAll(() => {\nconsole.log("T5 home begin", Date.now());').replace(/\n\}\);\s*$/, '\nconsole.log("T5 home end", Date.now());\n});\n'));
@@ -79,18 +117,21 @@ function run(kind, round, largeWorkspace) {
     env: {...launchEnv, T5_LARGE_WORKSPACE: largeWorkspace ?? ""}, encoding:"utf8", maxBuffer: 4*1024*1024
   });
   if (child.error) throw child.error;
-  const times = Object.fromEntries([...child.stdout.matchAll(/T5 stage (\S+) (\d+)/g)].map(match=>[match[1],Number(match[2])]));
-  const home = Object.fromEntries([...child.stdout.matchAll(/T5 home (\S+) (\d+)/g)].map(match=>[match[1],Number(match[2])]));
-  const children = [...child.stdout.matchAll(/T5 child (\S+) exit (\d+) ([\d.]+) (\S+)/g)]
+  const clean = child.stdout.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  const times = Object.fromEntries([...clean.matchAll(/T5 stage (\S+) (\d+)/g)].map(match=>[match[1],Number(match[2])]));
+  const home = Object.fromEntries([...clean.matchAll(/T5 home (\S+) (\d+)/g)].map(match=>[match[1],Number(match[2])]));
+  const children = [...clean.matchAll(/T5 child (\S+) exit (\d+) ([\d.]+) (\S+)/g)]
     .map(match => ({name:match[1],end:Number(match[2]),ms:Number(match[3]),exit:match[4]}));
-  const sdk = Number(child.stdout.match(/T5 child kaitu-sdk-\S+-text\.patch\.json start (\d+)/)?.[1]);
+  const sdk = Number(clean.match(/T5 child kaitu-sdk-\S+-text\.patch\.json start (\d+)/)?.[1]);
   const delta = (last, first) => Number.isFinite(last-first) ? last-first : null;
   const testResult = fs.existsSync(report) ? JSON.parse(fs.readFileSync(report,"utf8")).testResults?.[0]?.assertionResults?.[0] : undefined;
   const row = {kind, round, fixture:largeWorkspace ? "large" : "standard",
+    missingStages:!Number.isFinite(times.setup),
     status:child.status === 0 ? "pass" : testResult?.status ?? "missing", exit:child.status,
     vitest:testResult?.duration ?? delta(times["cleanup.end"], times["setup"]),
     wall:Math.round(performance.now()-wall),
     workspace:delta(times["workspace.ready"],times.setup),
+    uiStartup:delta(times["ui.listening"],times["ui.start"]),
     settings:delta(times["configuration.saved"],times["configure.begin"]),
     save:delta(times["original.saved"],times["configuration.saved"]),
     organize:delta(times["draft.received"],times["organize.begin"]),
@@ -140,4 +181,4 @@ for (const kind of ["before","after"]) {
   }
   console.log("T5 summary", JSON.stringify({kind,pass:group.filter(row=>row.status==="pass").length,total:group.length,stats}));
 }
-if (rows.some(row => row.status !== "pass")) process.exitCode = 1;
+if (rows.some(row => row.status !== "pass" || row.missingStages)) process.exitCode = 1;
