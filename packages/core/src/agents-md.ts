@@ -114,7 +114,7 @@ export function workspaceAgentGuide(): string {
 
 ## 先读什么
 
-只读这次要用的。问今天读 NOW.md；问近况读 USER.md，它缺失或日期早于昨天时改读 me/profile.md、me/goals.json 和 memory/MEMORY.md。有 reading_pack 工具或 kaitu reading-pack 命令时用它取近况。健康和财务的明细只用开图的工具取。
+只读这次要用的。问今天读 NOW.md；问近况读 USER.md。它缺失、没有 organizer 和 date，或日期早于昨天时，先看 handoffs/daily/ 最新一份开头的「用户近况」；仍没有近况，或 AGENT-README.md 写着 USER.md 没通过核对，再读 me/profile.md、me/goals.json 和 memory/MEMORY.md。有 reading_pack 工具或 kaitu reading-pack 命令时用它取近况。健康和财务的明细只用开图的工具取。
 
 - me/：档案、目标、规则；NOW.md：最近的计划。
 - memory/：记忆；带 ended 或已被别的条目替换的是旧事实。
@@ -133,7 +133,7 @@ ${routes.map((route) => `| ${route.request} | ${route.use} | ${route.read} | ${r
 
 ## 规矩
 
-1. 只写这个文件夹里的东西；.kaitu/、版本库和密钥由程序管。记录用开图的工具写，不直接改数据 JSONL；USER.md 和本文件由开图生成，不要改；项目链接的文件夹只读。
+1. 只写这个文件夹里的东西；.kaitu/、版本库和密钥由程序管。记录用开图的工具写，不直接改数据 JSONL；本文件由开图生成，不要改；USER.md 只由整理员按 ORGANIZER.md 写；项目链接的文件夹只读。
 2. 用户说出的事实、偏好和决定直接记，不逐条问；纠正时关联原来那条，不覆盖。你的估算和建议标明是估算，不当成用户说过的话。敏感内容标 sensitive。用户说暂停就停。
 3. 改目标或规则、写外部日历、批量导入、删模块或一次删 10 条以上，先问用户；批量导入先给预览。AI 提的待办和建议保持待采纳，用户采纳才生效。
 4. 工具返回成功才说记好了。只往收件箱放了文件时，告诉用户已经放进收件箱，开图处理后才会记上。直接改了文档就校验并保存一个版本；对用户说版本、历史、恢复。
