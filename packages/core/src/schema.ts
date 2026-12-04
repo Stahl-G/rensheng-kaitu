@@ -3,14 +3,11 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import addFormatsModule from "ajv-formats";
-import { Ajv2020, type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
+import type { Ajv2020, ErrorObject, ValidateFunction } from "ajv/dist/2020.js";
 import { schemasDir } from "./assets.js";
 import { assertCloudDownloaded } from "./sync-files.js";
 import { isICloudPath } from "./sync-location.js";
 
-// ajv-formats 是 CommonJS，NodeNext 下 default 导入拿到的是整个 exports 对象
-const addFormats = addFormatsModule.default;
 const requireValidator = createRequire(import.meta.url);
 
 export const SCHEMA_BASE = "https://kaitu.local/schemas/";
@@ -50,6 +47,13 @@ export class SchemaRegistry {
 
   private get ajv() {
     if (!this.registry) {
+      // Keep the fallback available to the desktop bundle and to unbundled Node.
+      const { Ajv2020 } = (
+        typeof require === "function" ? require("ajv/dist/2020.js") : requireValidator("ajv/dist/2020.js")
+      ) as typeof import("ajv/dist/2020.js");
+      const { default: addFormats } = (
+        typeof require === "function" ? require("ajv-formats") : requireValidator("ajv-formats")
+      ) as typeof import("ajv-formats");
       const ajv = new Ajv2020({ allErrors: true, strict: false });
       addFormats(ajv);
       for (const schema of this.definitions.values()) ajv.addSchema(schema);

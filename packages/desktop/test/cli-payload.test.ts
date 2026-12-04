@@ -129,3 +129,29 @@ it("reports each relocation phase on stderr while JSON stdout remains parseable"
     rmSync(cloud, { recursive: true, force: true });
   }
 });
+
+it("staged CLI validates a workspace workout schema through the runtime compiler", async () => {
+  cpSync(seed, ws, { recursive: true });
+  try {
+    const schema = JSON.parse(readFileSync("schemas/workout.schema.json", "utf8"));
+    schema.required.push("equipment");
+    schema.properties.equipment = { const: "synthetic" };
+    mkdirSync(join(ws, "health/schemas"), { recursive: true });
+    writeFileSync(join(ws, "health/schemas/workout.schema.json"), JSON.stringify(schema));
+    const workout = { exercise: "合成慢跑", modality: "cardio", duration_min: 25 };
+    const add = (record: object) =>
+      run(
+        staged,
+        ["record", "add", "workout", "--json-out", "--json", JSON.stringify(record)],
+        join(root, "custom.log"),
+      );
+    await expect(add(workout)).rejects.toMatchObject({ code: 2 });
+    const { stdout } = await add({ ...workout, equipment: "synthetic" });
+    expect(JSON.parse(stdout.toString())).toMatchObject({
+      record: { equipment: "synthetic" },
+      version: expect.stringMatching(/^[0-9a-f]{40}$/),
+    });
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
