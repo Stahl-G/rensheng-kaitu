@@ -800,7 +800,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "memory": {
       const [sub, arg] = args;
-      const ws = workspace(values, { skipInitialOverview: sub === "add" });
+      const ws = workspace(values, { skipInitialOverview: true });
       if (sub === "import") {
         const result = await importMemoryFile(ws, need(values.file, "--file"), {
           dryRun: values["dry-run"],
@@ -912,7 +912,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "chats": {
       const [sub, query] = args;
-      const ws = workspace(values, { skipInitialOverview: sub === "search" });
+      const ws = workspace(values, { skipInitialOverview: true });
       if (sub === "reindex") {
         const count = reindexChats(ws);
         out(values, { count }, `已重建 ${count} 段对话的索引。`);
