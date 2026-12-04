@@ -149,6 +149,10 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     return 0;
   }
 
+  const movingStorage =
+    (cmd === "sync" || cmd === "drive") && (args[0] === "enable" || args[0] === "disable");
+  if (movingStorage) console.error("正在迁移资料…");
+
   const { Workspace, defaultRoot } = await import("@kaitu/core/workspace");
   function workspace(values: Values, options: ConstructorParameters<typeof Workspace>[1] = {}) {
     const ws = new Workspace(values.dir ? resolve(values.dir) : defaultRoot(), options);
@@ -491,10 +495,11 @@ export async function run(cmd: string | undefined, args: string[], values: Value
           ? await enableSync(ws, mode === "icloud" ? "icloud" : "drive", {
               dir: cmd === "drive" ? values["drive-dir"] : values.dir,
               name: values.name,
+              progress: (stage) => console.error(stage),
               ...(mode === "nutstore" ? { provider: "nutstore" as const } : {}),
             })
           : action === "disable"
-            ? await disableSync(ws, { to: values.to })
+            ? await disableSync(ws, { to: values.to, progress: (stage) => console.error(stage) })
             : action === "status"
               ? syncStatus(ws)
               : undefined;
