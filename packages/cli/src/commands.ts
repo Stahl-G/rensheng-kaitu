@@ -13,7 +13,7 @@ import type {
   ProjectLink,
   ProjectStatus,
 } from "@kaitu/core";
-import { KaituError } from "../../core/dist/errors.js";
+import { KaituError } from "@kaitu/core/errors";
 
 import type { Values } from "./main.js";
 
@@ -149,7 +149,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     return 0;
   }
 
-  const { Workspace, defaultRoot } = await import("../../core/dist/workspace.js");
+  const { Workspace, defaultRoot } = await import("@kaitu/core/workspace");
   function workspace(values: Values, options: ConstructorParameters<typeof Workspace>[1] = {}) {
     const ws = new Workspace(values.dir ? resolve(values.dir) : defaultRoot(), options);
     if (!ws.exists(".kaitu/config.json"))
@@ -158,8 +158,8 @@ export async function run(cmd: string | undefined, args: string[], values: Value
   }
 
   if (cmd === "task") {
-    const { addTask, cancelTask, completeTask, listTasks } = await import("../../core/dist/tasks.js");
-    const { withSnapshotWrites } = await import("../../core/dist/history.js");
+    const { addTask, cancelTask, completeTask, listTasks } = await import("@kaitu/core/tasks");
+    const { withSnapshotWrites } = await import("@kaitu/core/history");
     const [action, id] = args;
     const ws = workspace(values, { skipInitialOverview: true });
     if (action === "list") {
@@ -205,11 +205,11 @@ export async function run(cmd: string | undefined, args: string[], values: Value
   }
   if (cmd === "record") {
     const { recordReference, recordReferences, recordTypeSummary, renderRecordReference } = await import(
-      "../../core/dist/record-reference.js"
+      "@kaitu/core/record-reference"
     );
-    const { findRecordType } = await import("../../core/dist/modules.js");
-    const { readRecords, addRecord, deleteRecord, updateRecord } = await import("../../core/dist/records.js");
-    const { snapshot, withSnapshotWrites } = await import("../../core/dist/history.js");
+    const { findRecordType } = await import("@kaitu/core/modules");
+    const { readRecords, addRecord, deleteRecord, updateRecord } = await import("@kaitu/core/records");
+    const { snapshot, withSnapshotWrites } = await import("@kaitu/core/history");
     const [sub, type, id] = args;
     const ws = workspace(values, { skipInitialOverview: true });
     if (sub === "types") {
@@ -800,7 +800,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "memory": {
       const [sub, arg] = args;
-      const ws = workspace(values, { skipInitialOverview: sub === "add" });
+      const ws = workspace(values, { skipInitialOverview: true });
       if (sub === "import") {
         const result = await importMemoryFile(ws, need(values.file, "--file"), {
           dryRun: values["dry-run"],
@@ -912,7 +912,7 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     }
     case "chats": {
       const [sub, query] = args;
-      const ws = workspace(values, { skipInitialOverview: sub === "search" });
+      const ws = workspace(values, { skipInitialOverview: true });
       if (sub === "reindex") {
         const count = reindexChats(ws);
         out(values, { count }, `已重建 ${count} 段对话的索引。`);
