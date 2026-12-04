@@ -20,7 +20,7 @@ import { proposeBlock, writeDigest } from "./agent-tools.js";
 import { KaituError } from "./errors.js";
 import { hasFrontmatter, parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { parseHealthInWorker } from "./health-import.js";
-import { batchSnapshot, invalidateHistoryFile } from "./history.js";
+import { batchSnapshot, invalidateHistoryFile, withSnapshotWrites } from "./history.js";
 import { importBatch } from "./importers/batch.js";
 import { INBOX_FORMATS } from "./inbox-formats.js";
 import { availableInboxPath, findInboxNote, moveInboxFile, noteAgent, noteMetadata } from "./inbox-notes.js";
@@ -376,6 +376,7 @@ function saveNote(ws: Workspace, file: string, errors: string[] = [], agent?: st
       const existing = findInboxNote(ws, basename(file));
       if (existing) {
         rmSync(ws.resolve(file));
+        invalidateHistoryFile(ws, file);
         return existing;
       }
       const date = noteMetadata(bytes.toString("utf8")).date;
@@ -413,7 +414,10 @@ function saveNote(ws: Workspace, file: string, errors: string[] = [], agent?: st
       ].join("\n\n"),
     ),
   );
-  if (text !== null) rmSync(ws.resolve(file));
+  if (text !== null) {
+    rmSync(ws.resolve(file));
+    invalidateHistoryFile(ws, file);
+  }
   return target;
 }
 
@@ -665,6 +669,21 @@ async function withInboxLock(ws: Workspace, operation: () => Promise<void>) {
   }
 }
 
+function snapshotInboxFile(
+  ws: Workspace,
+  file: string,
+  message: string | (() => string),
+  operation: () => Promise<void>,
+) {
+  return withSnapshotWrites(ws, () =>
+    batchSnapshot(
+      ws,
+      () => `${typeof message === "function" ? message() : message}：${basename(file)}`,
+      operation,
+    ),
+  );
+}
+
 async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string>, result: InboxResult) {
   const ledger = inboxReceipts(ws);
   // 每份文件的 CLI 快照都会重建现状，批内不再为同一份文件额外重建一次。
@@ -702,8 +721,9 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
           continue;
         }
         let count = 0;
-        await batchSnapshot(
+        await snapshotInboxFile(
           ws,
+          file,
           () =>
             errors.length
               ? "Apple 健康文件转为待整理笔记"
@@ -732,7 +752,7 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
       const text = ws.readText(file);
       const phone = phoneInboxName.test(basename(file));
       if (phone && file.endsWith(".actions.jsonl")) {
-        await batchSnapshot(ws, "你在 iPhone 上处理了待办", async () => {
+        await snapshotInboxFile(ws, file, "你在 iPhone 上处理了待办", async () => {
           await applyPhoneActions(ws, file, text);
           moveInboxFile(ws, file, `inbox/processed/${localDate(new Date(), ws.timeZone())}`);
           result.processed.push(file);
@@ -777,8 +797,9 @@ async function applyObserved(ws: Workspace, observed: ReadonlyMap<string, string
         metadata = Array.isArray(raw) ? (raw.find((row) => row?.agent) ?? metadata) : (raw ?? metadata);
       } catch {}
       const agent = prepared && "agent" in prepared ? prepared.agent : metadata.agent;
-      await batchSnapshot(
+      await snapshotInboxFile(
         ws,
+        file,
         () =>
           errors.length || !prepared
             ? `Agent（Drive 收件箱：${sourceAgent(agent)}）留了一条待整理笔记`

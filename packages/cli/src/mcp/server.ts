@@ -1,5 +1,6 @@
 import {
   type AgentConnectionId,
+  type DeferredSnapshot,
   KaituError,
   type OnboardingAi,
   type Workspace,
@@ -224,12 +225,14 @@ export function createMcpServer(
           if (response.action !== "accept") return { action: response.action };
           const selected = z.array(z.string()).parse(response.content?.selected);
           if (!selected.length) return { action: "cancel" };
-          const messages: string[] = [];
+          const messages: (string | DeferredSnapshot)[] = [];
           // 等用户时不占写队列；到真正写入时再核对取消、预览期限与选择范围。
           return await write(
             async () => {
               signal.throwIfAborted();
-              const resumeSnapshots = deferSnapshots(ws, (message) => messages.push(message));
+              const resumeSnapshots = deferSnapshots(ws, (message, snapshot) =>
+                messages.push(snapshot ?? message),
+              );
               try {
                 const result = await confirmOnboardingMemory(ws, preview.token, selected);
                 saved = result.entries.length > 0;
@@ -243,7 +246,10 @@ export function createMcpServer(
               // 先把回执交给客户端，再在同一写队列中保存版本。
               await new Promise<void>((resolve) => setImmediate(resolve));
               try {
-                const version = await snapshotNow(ws, [...new Set(messages)].join("；"));
+                for (const entry of messages) if (typeof entry !== "string") await entry.save();
+                const manual = messages.filter((entry): entry is string => typeof entry === "string");
+                if (!manual.length) return;
+                const version = await snapshotNow(ws, [...new Set(manual)].join("；"));
                 if (!version && (await pendingWorkspaceFiles(ws)).length)
                   throw new Error("Version was not saved");
               } catch (error) {
