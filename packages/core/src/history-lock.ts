@@ -49,7 +49,7 @@ const writeFile: typeof fs.promises.writeFile = async (path, data, options) => {
 };
 
 /** Only isomorphic-git receives this object; other history code uses Node's fs. */
-export const historyGitFs = { ...fs, promises: { ...fs.promises, writeFile } };
+export const historyGitFs: typeof fs = { ...fs, promises: { ...fs.promises, writeFile } };
 
 function inside(root: string, path: string): boolean {
   const rel = relative(root, path);
