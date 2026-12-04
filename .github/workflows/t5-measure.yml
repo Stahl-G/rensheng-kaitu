@@ -1,0 +1,23 @@
+name: T5 first-use measurement
+on:
+  push:
+    branches: [codex/1203b30-t5-measure]
+    paths: [.github/workflows/t5-measure.yml, .github/t5-measure.cjs]
+  workflow_dispatch:
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node .github/t5-measure.cjs
