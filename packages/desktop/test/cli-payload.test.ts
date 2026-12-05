@@ -80,7 +80,9 @@ for (const args of commands) {
     async function fromSeed(cli: string, trace: string) {
       cpSync(seed, ws, { recursive: true });
       try {
-        return await run(cli, args, trace);
+        const result = await run(cli, args, trace);
+        if (args[0] === "record" && args[1] === "add") await run(cli, ["internal-record-versions"], trace);
+        return result;
       } finally {
         rmSync(ws, { recursive: true, force: true });
       }

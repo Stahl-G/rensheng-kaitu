@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type {
@@ -16,6 +17,25 @@ import type {
 import { KaituError } from "@kaitu/core/errors";
 
 import type { Values } from "./main.js";
+
+const versionWorker = "internal-record-versions";
+
+function startRecordVersionWorker(root: string): void {
+  const cli = process.argv[1];
+  if (!cli) return;
+  // The durable queue remains available to a later write if the OS rejects spawn.
+  try {
+    const child = spawn(process.execPath, [cli, versionWorker, "--dir", root], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // A synchronous spawn error also leaves the queued version intact.
+  }
+}
 
 function help(fileImportSources: readonly string[]): string {
   return `开图 kaitu
@@ -161,6 +181,12 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     return ws;
   }
 
+  if (cmd === versionWorker) {
+    const { DeferredSnapshot } = await import("@kaitu/core/history");
+    await DeferredSnapshot.drainRecordVersions(workspace(values, { maintain: false }));
+    return 0;
+  }
+
   if (cmd === "task") {
     const { addTask, cancelTask, completeTask, listTasks } = await import("@kaitu/core/tasks");
     const { withSnapshotWrites } = await import("@kaitu/core/history");
@@ -213,9 +239,9 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     );
     const { findRecordType } = await import("@kaitu/core/modules");
     const { readRecords, addRecord, deleteRecord, updateRecord } = await import("@kaitu/core/records");
-    const { snapshot, withSnapshotWrites } = await import("@kaitu/core/history");
+    const { snapshot, hasPendingRecordVersions, queueRecordVersion } = await import("@kaitu/core/history");
     const [sub, type, id] = args;
-    const ws = workspace(values, { skipInitialOverview: true });
+    const ws = workspace(values, { skipInitialOverview: true, deferOverview: sub === "add" });
     if (sub === "types") {
       out(values, recordReferences(ws), recordTypeSummary(ws));
       return 0;
@@ -235,11 +261,15 @@ export async function run(cmd: string | undefined, args: string[], values: Value
     const label = ref.def.label ?? t;
     if (sub === "add") {
       const message = `${who(by)}在${ref.module.def.name}模块记录了 1 条${label}`;
-      const result = await withSnapshotWrites(ws, async () => {
-        const entry = addRecord(ws, t, parseJson(values.json), { by });
-        return { ...entry, version: await snapshot(ws, message) };
-      });
-      out(values, result, `${message}（${result.file}）\nid: ${result.record.id}`);
+      const data = parseJson(values.json);
+      const { entry, queued } = await queueRecordVersion(ws, message, () => addRecord(ws, t, data, { by }));
+      if (queued || hasPendingRecordVersions(ws)) startRecordVersionWorker(ws.root);
+      const receipt = queued ? "已保存，正在存版本。" : "";
+      out(
+        values,
+        { ...entry, version: null, ...(receipt ? { message: receipt } : {}) },
+        `${message}（${entry.file}）\nid: ${entry.record.id}${receipt ? `\n${receipt}` : ""}`,
+      );
       return 0;
     }
     let result: Awaited<ReturnType<typeof addRecord>>;
@@ -580,6 +610,8 @@ export async function run(cmd: string | undefined, args: string[], values: Value
       const { startUi } = await import("./ui/server.js");
       const { installShutdown } = await import("./channels.js");
       const ws = workspace(values, { deferOverview: true });
+      const { hasPendingRecordVersions } = await import("@kaitu/core/history");
+      if (hasPendingRecordVersions(ws)) startRecordVersionWorker(ws.root);
       const ui = await startUi(ws, {
         port: values.port === undefined ? undefined : Number(values.port),
         open: !values["no-open"],

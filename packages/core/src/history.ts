@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -43,6 +43,7 @@ export const NEVER_TRACK = [
   ".kaitu/index.sqlite",
   ".kaitu/cache/",
   ".kaitu/history.git/",
+  ".kaitu/pending-versions/",
   ".kaitu/inbox-state.json",
   ".kaitu/finance-notifications.json",
   ".kaitu/channels/",
@@ -75,6 +76,7 @@ phone/
 .kaitu/index.sqlite-*
 .kaitu/cache/
 .kaitu/history.git/
+.kaitu/pending-versions/
 .kaitu/inbox-state.json
 .kaitu/finance-notifications.json
 .kaitu/channels/
@@ -415,6 +417,85 @@ class SnapshotObjects {
   }
 }
 
+type PendingRecordVersion = {
+  file: string;
+  line: string;
+  bytes: string;
+  mode: number;
+  message: string;
+  time: number;
+};
+
+function pendingRecordDirectory(ws: Workspace): string {
+  return ws.resolve(".kaitu/pending-versions", { internal: true });
+}
+
+function pendingRecordFiles(directory: string): string[] {
+  try {
+    return fs
+      .readdirSync(directory)
+      .filter((name) => /^\d{16}-[a-f0-9-]+\.json$/.test(name))
+      .sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+export function hasPendingRecordVersions(ws: Workspace): boolean {
+  return pendingRecordFiles(pendingRecordDirectory(ws)).length > 0;
+}
+
+function syncPath(path: string, directory = false): void {
+  // Windows does not support opening an ordinary directory for fsync.
+  if (directory && process.platform === "win32") return;
+  const fd = fs.openSync(path, directory ? "r" : "r+");
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Capture immutable per-command bytes while the short append lock is held. */
+export async function queueRecordVersion<T extends { file: string; record: object }>(
+  ws: Workspace,
+  message: string,
+  write: () => T,
+): Promise<{ entry: T; queued: boolean }> {
+  const directory = pendingRecordDirectory(ws);
+  return withHistoryLock(directory, ws.root, async () =>
+    withSnapshotWrites(ws, () => {
+      const entry = write();
+      if (!writeScope.getStore()?.files.has(entry.file)) return { entry, queued: false };
+      try {
+        const path = ws.resolve(entry.file);
+        syncPath(path);
+        syncPath(dirname(path), true);
+        const last = pendingRecordFiles(directory).at(-1);
+        const time = Date.now();
+        const sequence = Math.max(time, Number(last?.slice(0, 16) ?? 0) + 1);
+        const name = join(directory, `${String(sequence).padStart(16, "0")}-${randomUUID()}.json`);
+        const job: PendingRecordVersion = {
+          file: entry.file,
+          line: `${JSON.stringify(entry.record)}\n`,
+          bytes: ws.readBytes(entry.file).toString("base64"),
+          mode: fs.statSync(path).mode,
+          message,
+          time,
+        };
+        fs.writeFileSync(`${name}.tmp`, JSON.stringify(job), { flag: "wx", mode: 0o600, flush: true });
+        fs.renameSync(`${name}.tmp`, name);
+        syncPath(directory, true);
+        syncPath(dirname(directory), true);
+        return { entry, queued: true };
+      } catch {
+        throw new KaituError("记录已写入，无法登记待存版本，请运行 kaitu snapshot", "VERSION_SAVE_FAILED");
+      }
+    }),
+  );
+}
+
 export class DeferredSnapshot {
   private readonly dir: string;
   private readonly files = new Map<string, SnapshotFile | undefined>();
@@ -425,6 +506,7 @@ export class DeferredSnapshot {
     private readonly message: string,
     private readonly now: Date,
     writtenFiles: readonly string[],
+    captured?: ReadonlyMap<string, SnapshotFile>,
   ) {
     const dir = ws.root;
     this.dir = dir;
@@ -439,9 +521,10 @@ export class DeferredSnapshot {
       const path = ws.resolve(file, { internal: true });
       // Keep device-local state outside the workspace history, as in saveSnapshot.
       if (path !== join(dir, file)) continue;
+      const saved = captured?.get(file);
       const stat = fs.lstatSync(path, { throwIfNoEntry: false });
       if (stat && !stat.isFile()) throw new KaituError("版本路径必须是文件", "BAD_ARGS");
-      this.files.set(file, stat ? { bytes: ws.readBytes(file), stat } : undefined);
+      this.files.set(file, saved ?? (stat ? { bytes: ws.readBytes(file), stat } : undefined));
       const token = invalidated.get(ws)?.get(file);
       if (token) this.tokens.set(file, token);
     }
@@ -465,12 +548,81 @@ export class DeferredSnapshot {
   ): Promise<(string | null)[]> {
     if (!snapshots.length) return [];
     try {
-      return await lockHistory(ws, () => DeferredSnapshot.saveLocked(ws, snapshots, limit));
+      return await lockHistory(ws, async () => {
+        await DeferredSnapshot.drainRecordVersions(ws);
+        return DeferredSnapshot.saveLocked(ws, snapshots, limit);
+      });
     } catch (error) {
       // The lock itself can fail before the batch starts.
       failedSnapshots.add(ws);
       throw error;
     }
+  }
+
+  /** Resume CLI deliveries under the same lock that publishes Git index and refs. */
+  static async drainRecordVersions(ws: Workspace): Promise<void> {
+    if (!hasPendingRecordVersions(ws)) return;
+    await lockHistory(ws, async () => {
+      const directory = pendingRecordDirectory(ws);
+      for (let names = pendingRecordFiles(directory); names.length; names = pendingRecordFiles(directory)) {
+        const repo = { fs: gitFs, dir: ws.root, gitdir: historyDirectory(ws), cache: {} };
+        const head = await headOid(ws);
+        const headBytes = new Map<string, Buffer>();
+        const paths: string[] = [];
+        const snapshots: DeferredSnapshot[] = [];
+        for (const name of names) {
+          const path = join(directory, name);
+          const job = JSON.parse(fs.readFileSync(path, "utf8")) as PendingRecordVersion;
+          const bytes = Buffer.from(job.bytes, "base64");
+          const line = Buffer.from(job.line);
+          if (!line.length || !bytes.includes(line) || !Number.isFinite(job.time))
+            throw new KaituError("待存记录的内容无效", "INVALID_RECORD");
+          const stat = Object.assign(fs.statSync(path), {
+            mode: job.mode,
+            size: bytes.length,
+            mtime: new Date(0),
+            ctime: new Date(0),
+            mtimeMs: 0,
+            ctimeMs: 0,
+          });
+          const captured = new Map([[job.file, { bytes, stat }]]);
+          const snapshot = new DeferredSnapshot(ws, job.message, new Date(job.time), [job.file], captured);
+          if (!snapshot.writtenFiles.length) return;
+          if (head && !headBytes.has(job.file)) {
+            try {
+              headBytes.set(
+                job.file,
+                Buffer.from((await git.readBlob({ ...repo, oid: head, filepath: job.file })).blob),
+              );
+            } catch (error) {
+              if (!(error instanceof git.Errors.NotFoundError)) throw error;
+              headBytes.set(job.file, Buffer.alloc(0));
+            }
+          }
+          // A crash can happen after publishing HEAD and before removing the pending file.
+          if (headBytes.get(job.file)?.includes(line)) {
+            fs.unlinkSync(path);
+            continue;
+          }
+          snapshots.push(snapshot);
+          paths.push(path);
+        }
+        if (!snapshots.length) continue;
+        refreshOverview(ws);
+        const tail = snapshots.at(-1);
+        if (tail && ws.exists("OVERVIEW.md")) {
+          const overview = new DeferredSnapshot(ws, "", new Date(), ["OVERVIEW.md"]);
+          const data = overview.files.get("OVERVIEW.md");
+          if (data) tail.files.set("OVERVIEW.md", data);
+        }
+        const versions = await DeferredSnapshot.saveLocked(ws, snapshots, snapshots.length);
+        for (let i = 0; i < paths.length; i++) {
+          const path = paths[i];
+          if (path && versions[i]) fs.unlinkSync(path);
+        }
+        if (versions.some((version) => !version)) return;
+      }
+    });
   }
 
   private static async saveLocked(
@@ -948,7 +1100,10 @@ async function saveSnapshot(
   now: Date,
   options: SnapshotOptions = {},
 ): Promise<string | null> {
-  return lockHistory(ws, () => saveSnapshotLocked(ws, message, now, options));
+  return lockHistory(ws, async () => {
+    await DeferredSnapshot.drainRecordVersions(ws);
+    return saveSnapshotLocked(ws, message, now, options);
+  });
 }
 
 async function saveSnapshotLocked(
