@@ -1,4 +1,4 @@
-name: W2 default Windows timing
+name: W2 Windows initial snapshot pair
 
 on:
   push:
@@ -9,338 +9,512 @@ permissions:
   contents: read
 
 jobs:
-  timing:
+  snapshot:
     runs-on: windows-latest
-    name: Default / ${{ matrix.file }}
-    strategy:
-      fail-fast: false
-      matrix:
-        file: [navigation, experience-imports, history, note-search]
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: w2-checkout
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           ref: 934b173be5bd139c42cbe802876185f7dd98336a
-          path: w2-checkout
+          path: w2-before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 934b173be5bd139c42cbe802876185f7dd98336a
+          path: w2-after
           persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
-          package_json_file: w2-checkout/package.json
+          package_json_file: w2-before/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: w2-checkout/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm --filter @kaitu/dsh-plugin build:testsite
-      - name: Record the existing protection and run 20 samples
-        env:
-          W2_FILE: ${{ matrix.file }}
+          cache-dependency-path: w2-before/pnpm-lock.yaml
+      - name: Stage the candidate only in its temporary checkout
+        shell: pwsh
+        run: |
+          $patch = Join-Path $env:RUNNER_TEMP 'w2-candidate.patch'
+          @'
+          --- a/packages/core/src/history-lock.ts
+          +++ b/packages/core/src/history-lock.ts
+          @@ -136,3 +136,48 @@
+               db.close();
+             }
+           }
+          +
+          +// Keep a Windows cold snapshot from queuing every object write at once. Wait for
+          +// all accepted writes before leaving the history lock, including on a failed add.
+          +export async function withInitialHistoryObjectWrites<T>(
+          +  io: typeof fs,
+          +  directory: string,
+          +  operation: (objectFs: typeof fs) => Promise<T>,
+          +): Promise<T> {
+          +  if (process.platform !== "win32") return operation(io);
+          +  const waiting: (() => void)[] = [];
+          +  const pending = new Set<Promise<void>>();
+          +  let active = 0;
+          +  let closing = false;
+          +  const limit = 8;
+          +  const writeFile: typeof fs.promises.writeFile = (...args) => {
+          +    if (typeof args[0] !== "string" || !looseObject.test(relative(directory, args[0]))) {
+          +      return io.promises.writeFile(...args);
+          +    }
+          +    if (closing) return Promise.reject(new Error("Initial history object writes have already closed"));
+          +    const writing = (async () => {
+          +      if (active >= limit) await new Promise<void>((ready) => waiting.push(ready));
+          +      else active++;
+          +      try {
+          +        await io.promises.writeFile(...args);
+          +      } finally {
+          +        const next = waiting.shift();
+          +        if (next) next();
+          +        else active--;
+          +      }
+          +    })();
+          +    const settled = writing.then(
+          +      () => {},
+          +      () => {},
+          +    );
+          +    pending.add(settled);
+          +    void settled.then(() => pending.delete(settled));
+          +    return writing;
+          +  };
+          +  try {
+          +    return await operation({ ...io, promises: { ...io.promises, writeFile } });
+          +  } finally {
+          +    closing = true;
+          +    await Promise.all(pending);
+          +  }
+          +}
+          --- a/packages/core/src/history.ts
+          +++ b/packages/core/src/history.ts
+          @@ -7,7 +7,7 @@
+           import git, { type TreeEntry } from "isomorphic-git";
+           import { quarantineBankContent } from "./bank-mail.js";
+           import { KaituError } from "./errors.js";
+          -import { historyGitFs as gitFs, withHistoryLock } from "./history-lock.js";
+          +import { historyGitFs as gitFs, withHistoryLock, withInitialHistoryObjectWrites } from "./history-lock.js";
+           import { HISTORY_MARKER } from "./history-ownership.js";
+           import { batchOverview, refreshOverview } from "./overview.js";
+           import {
+          @@ -675,7 +675,12 @@
+           >();
+           
+           /** Git 树对象不可变；完整读取当前索引，只让变化的目录重新生成对象。 */
+          -async function indexTree(ws: Workspace, cache: object, checkpointHead?: string): Promise<string> {
+          +async function indexTree(
+          +  ws: Workspace,
+          +  cache: object,
+          +  checkpointHead?: string,
+          +  objectFs = gitFs,
+          +): Promise<string> {
+             const previous = indexTrees.get(ws);
+             const entries = new Map<string, { content: string; oid: string }>();
+             const dir = ws.root;
+          @@ -726,7 +731,7 @@
+                     ? cached.oid
+                     : sameHeadTree
+                       ? parent.priorOid
+          -            : await git.writeTree({ fs: gitFs, dir, gitdir, tree });
+          +            : await git.writeTree({ fs: objectFs, dir, gitdir, tree });
+                 entries.set(parent.file, { content, oid });
+                 return { ...parent, oid };
+               },
+          @@ -1093,44 +1098,51 @@
+             }
+             if (removals.length)
+               await git.remove({ fs: gitFs, dir, gitdir: historyDirectory(ws), filepath: removals, cache });
+          -  // Each add rewrites the complete index. A fresh index can group more small files,
+          -  // while large attachments keep their own batch and open file counts stay bounded.
+          -  const stageFs = sizes ? firstSnapshotFs(io) : io;
+          -  const maxFiles = sizes ? 128 : 32;
+          -  const maxBytes = 8 * 1024 * 1024;
+          -  for (let start = 0; start < additions.length; ) {
+          -    let end = start;
+          -    let bytes = 0;
+          -    while (end < additions.length && end - start < maxFiles) {
+          -      const size = sizes ? (sizes.get(resolve(dir, additions[end] as string)) ?? maxBytes) : 0;
+          -      if (end > start && bytes + size > maxBytes) break;
+          -      bytes += size;
+          -      end++;
+          +  const publish = async (objectFs = gitFs) => {
+          +    // Each add rewrites the complete index. A fresh index can group more small files,
+          +    // while large attachments keep their own batch and open file counts stay bounded.
+          +    const stageFs = sizes
+          +      ? firstSnapshotFs({ ...io, promises: { ...io.promises, writeFile: objectFs.promises.writeFile } })
+          +      : io;
+          +    const maxFiles = sizes ? 128 : 32;
+          +    const maxBytes = 8 * 1024 * 1024;
+          +    for (let start = 0; start < additions.length; ) {
+          +      let end = start;
+          +      let bytes = 0;
+          +      while (end < additions.length && end - start < maxFiles) {
+          +        const size = sizes ? (sizes.get(resolve(dir, additions[end] as string)) ?? maxBytes) : 0;
+          +        if (end > start && bytes + size > maxBytes) break;
+          +        bytes += size;
+          +        end++;
+          +      }
+          +      await git.add({
+          +        fs: stageFs,
+          +        dir,
+          +        gitdir: historyDirectory(ws),
+          +        filepath: additions.slice(start, end),
+          +        cache,
+          +      });
+          +      start = end;
+               }
+          -    await git.add({
+          -      fs: stageFs,
+          +    const timestamp = Math.floor(now.getTime() / 1000);
+          +    return git.commit({
+          +      cache,
+          +      fs: gitFs,
+                 dir,
+                 gitdir: historyDirectory(ws),
+          -      filepath: additions.slice(start, end),
+          -      cache,
+          +      tree:
+          +        unchanged && head
+          +          ? (await git.readCommit({ fs, dir, gitdir: historyDirectory(ws), oid: head, cache })).commit.tree
+          +          : written
+          +            ? await writtenTree(ws, head, [...additions, ...removals], cache)
+          +            : await indexTree(ws, cache, options.checkpoint ? (head ?? undefined) : undefined, objectFs),
+          +      message: description,
+          +      author: { ...AUTHOR, timestamp, timezoneOffset: now.getTimezoneOffset() },
+               });
+          -    start = end;
+          -  }
+          -  const timestamp = Math.floor(now.getTime() / 1000);
+          -  const oid = await git.commit({
+          -    cache,
+          -    fs: gitFs,
+          -    dir,
+          -    gitdir: historyDirectory(ws),
+          -    tree:
+          -      unchanged && head
+          -        ? (await git.readCommit({ fs, dir, gitdir: historyDirectory(ws), oid: head, cache })).commit.tree
+          -        : written
+          -          ? await writtenTree(ws, head, [...additions, ...removals], cache)
+          -          : await indexTree(ws, cache, options.checkpoint ? (head ?? undefined) : undefined),
+          -    message: description,
+          -    author: { ...AUTHOR, timestamp, timezoneOffset: now.getTimezoneOffset() },
+          -  });
+          +  };
+          +  const oid = sizes
+          +    ? await withInitialHistoryObjectWrites(gitFs, historyDirectory(ws), publish)
+          +    : await publish();
+             if (rename?.source === dir) markCheckpoint(rename, ws, oid);
+             if (written) {
+               savedRoots.delete(ws);
+          --- a/packages/cli/test/ui-write-order.test.ts
+          +++ b/packages/cli/test/ui-write-order.test.ts
+          @@ -180,7 +180,8 @@
+             } finally {
+               resume.resolve();
+             }
+          -  expect((await moving).status).toBe(200);
+          +  const moved = await moving;
+          +  expect(moved.status, moved.status === 200 ? undefined : await moved.text()).toBe(200);
+             expect(ws.root).toBe(target);
+             const response = await saving;
+             expect(response.status).toBe(200);
+          @@ -493,7 +494,8 @@
+             }
+             expect((await pending).status).toBe(409);
+             expect(readOnboardingMatter(ws, source).draft).toBeNull();
+          -  expect((await post("product/onboardingMatterOrganize", [source])).status).toBe(200);
+          +  const organized = await post("product/onboardingMatterOrganize", [source]);
+          +  expect(organized.status, organized.status === 200 ? undefined : await organized.text()).toBe(200);
+             expect(readOnboardingMatter(ws, source).draft).toMatchObject(answer);
+             expect(background).toHaveBeenCalledTimes(2);
+             expect(background).toHaveBeenNthCalledWith(1, undefined, { textOnly: true });
+          '@ | Set-Content -Encoding utf8 $patch
+          git -C w2-after apply --ignore-space-change $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C w2-after diff --check
+          exit $LASTEXITCODE
+      - name: Build baseline
+        working-directory: w2-before
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Build and check candidate
+        working-directory: w2-after
+        run: pnpm install --frozen-lockfile && pnpm lint && pnpm build && pnpm --filter @kaitu/dsh-plugin build:testsite
+      - name: Run paired template and A1 fixture initial snapshots
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $false
-          $root = Join-Path $env:RUNNER_TEMP ('w2-default-' + $env:W2_FILE)
-          $fixture = Join-Path $env:TEMP ('kaitu-w2-' + $env:GITHUB_RUN_ID)
-          New-Item -ItemType Directory -Force $root,$fixture | Out-Null
-          try {
-            $status = Get-MpComputerStatus
-            $preferences = Get-MpPreference
-            $exclusions = @($preferences.ExclusionPath | Where-Object { $_ })
-            function Is-Covered([string]$path) {
-              foreach ($exclusion in $exclusions) {
-                $prefix = [Environment]::ExpandEnvironmentVariables($exclusion).TrimEnd([char]92,[char]47)
-                if ($path.Equals($prefix, [StringComparison]::OrdinalIgnoreCase) -or $path.StartsWith($prefix + [char]92, [StringComparison]::OrdinalIgnoreCase)) { return $true }
-              }
-              return $false
-            }
-            @{ realTime = $status.RealTimeProtectionEnabled; exclusionCount = $exclusions.Count; checkoutCovered = Is-Covered (Get-Location).Path; workspaceCovered = Is-Covered $fixture; image = $env:ImageVersion } |
-              ConvertTo-Json -Compress | Tee-Object -FilePath (Join-Path $root 'runner.json')
-          } catch { Write-Warning $_.Exception.Message }
+          $root = Join-Path $env:TEMP ('kaitu-w2-snapshot-' + $env:GITHUB_RUN_ID)
+          $output = Join-Path $env:RUNNER_TEMP 'w2-snapshot-results'
+          New-Item -ItemType Directory -Force $root,$output | Out-Null
+          (Get-MpComputerStatus | Select-Object AMRunningMode,AntivirusEnabled,RealTimeProtectionEnabled) |
+            ConvertTo-Json -Compress | Set-Content -Encoding utf8 (Join-Path $output 'defender.json')
+          @'
+          from collections import Counter, defaultdict
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess, os, sys
+          
+          bench = Path(sys.argv[1]).resolve()
+          repo = Path.cwd()
+          seed = bench / "seed"
+          home = bench / "seed-builder-home"
+          home.mkdir(exist_ok=True)
+          env = {"PATH": os.environ["PATH"], "HOME": str(home), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+          if os.name == "nt":
+              env.update({k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP") if k in os.environ})
+              env.update(USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home))
+          start = date(2023, 12, 3)
+          days = 1096
+          last = start + timedelta(days=days-1)
+          assert last == date(2026,12,2)
+          if seed.exists():
+              raise SystemExit("refusing to overwrite existing seed")
+          shutil.copytree(repo / "templates/kaitu", seed)
+          files = {}
+          counts = Counter()
+          tables = defaultdict(list)
+          def day(i):
+              return (start + timedelta(days=i)).isoformat()
+          def save(rel, content):
+              path = seed / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(content, encoding="utf-8", newline="\n")
+              files[rel] = path.stat().st_size
+          def j(data):
+              return json.dumps(data, ensure_ascii=False, separators=(",",":"))
+          def doc(fm, title, body):
+              return "---\n"+"".join(f"{key}: {j(value)}\n" for key,value in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def ulid(ts_millis, index):
+              chars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+              n=(ts_millis << 80) | index
+              return "".join(chars[(n >> offset) & 31] for offset in range(125, -1, -5))
+          serial = 0
+          def record(label, directory, d, data):
+              global serial
+              serial += 1
+              dd=day(d)
+              ts=dd+"T12:00:00+08:00"
+              epoch_days=(start+timedelta(days=d)-date(1970,1,1)).days
+              oid=ulid((epoch_days*24+4)*3600*1000,serial)
+              row={"id":oid,"ts":ts,"by":"user",**data}
+              tables[directory+"/"+dd[:7]+".jsonl"].append(j(row))
+              counts[label]+=1
+          for i in range(days):
+              dd=day(i)
+              record("health", "health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+              record("health", "health/data/metrics",i,dict(kind="weight",value=60+i%7, unit="kg",source="synthetic"))
+              record("health", "health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+              record("health", "health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+              if i%2==0:
+                  record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+              for n in range(30):
+                  record("finance", "finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+              for n in range(4):
+                  record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+              for n in range(2):
+                  record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+                  record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):
+              record("tasks","me/data/tasks",days-1,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):
+              record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+              i=(days-1)*n//36
+              record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+              record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          for path, rows in tables.items():
+              save(path, "\n".join(rows)+"\n")
+          for n in range(2000):
+              dd=day((days-1)*n//1999)
+              name=f"合成记忆 {n}"
+              kind="person" if n%7==0 else "fact"
+              save(f"memory/item-{n:04}.md",doc(dict(type=kind,name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"))
+              counts["memories"]+=1
+          for n in range(500):
+              dd=day((days-1)*n//499)
+              save(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"))
+              counts["handoffs"]+=1
+          for n in range(400):
+              dd=day((days-1)*n//399)
+              save(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n")
+              counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+              for n in range(count):
+                  slug=("project" if area=="projects" else "topic")+f"-{n}"
+                  title=f"合成{area} {n}"
+                  save(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(days-1)+"T12:00:00+08:00",next=[]),title,"合成内容。"))
+                  save(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+                  if area=="projects":
+                      save(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+                  counts[area]+=1
+          for n in range(36):
+              save(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n")
+              counts["decisions"]+=1
+          for n in range(158):
+              dd=day((days-1)*n//157)
+              save(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n")
+              counts["reviews"]+=1
+          for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
+              (seed/path).mkdir(parents=True,exist_ok=True)
+          settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
+          (seed/".kaitu/config.json").write_text(j(settings)+"\n")
+          (seed/".kaitu/secrets.json").write_text("{}\n")
+          (seed/".kaitu/secrets.json").chmod(0o600)
+          hist=seed/".kaitu/history.git"
+          history_source=(repo/"packages/core/src/history.ts").read_text(encoding="utf-8")
+          (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0])
+          def git(*args):
+              return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
+          git("init","-q","-b","main")
+          git("config","core.autocrlf","false")
+          (hist/"kaitu-internal-history").write_text("kaitu\n")
+          git("add","--all")
+          env.update(GIT_AUTHOR_DATE=day(days-1)+"T12:00:00+08:00",GIT_COMMITTER_DATE=day(days-1)+"T12:00:00+08:00")
+          git("-c","user.name=Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","Synthetic three-year workspace")
+          h=hashlib.sha256()
+          for rel in sorted(tables):
+              h.update(rel.encode()+b"\0"+(seed/rel).read_bytes()+b"\0")
+          out={"kind":"substitute per batch7 D category counts; different fixture hash","counts":counts,"start":day(0),"end":day(days-1),"generated_files":len(files),"generated_bytes":sum(files.values()),"jsonl_sha256_path_nul_bytes_nul":h.hexdigest(),"seed_head":git("rev-parse","HEAD")}
+          (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n")
+          print(json.dumps(out,ensure_ascii=False))
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'seed.py')
           @'
           const fs = require('node:fs');
-          const child = require('node:child_process');
           const { syncBuiltinESMExports } = require('node:module');
-          const http = require('node:http');
-          
-          const trace = process.env.W1_TRACE;
-          const append = fs.appendFileSync;
-          const now = () => performance.now();
-          const events = [];
-          const role = process.argv.some(arg => /[\\/]workers[\\/]/.test(arg)) ? 'worker' :
-            process.argv.some(arg => /[\\/]vitest[\\/]/.test(arg)) ? 'vitest' : 'node';
-          function flush() {
-            if (!trace) return;
-            summarizeFs();
-            if (!events.length) return;
-            const batch = events.splice(0);
-            try {
-              append(trace + '.' + process.pid + '.ndjson',
-                batch.map(event => JSON.stringify({ ...event, pid: process.pid, role: process.env.VITEST_WORKER_ID ? 'worker' : role })).join('\n') + '\n');
-            } catch (error) {
-              process.stderr.write('W1 trace flush: ' + status(error) + '\n');
-            }
-          }
-          if (trace) events.push({ stage: 'probe.start', startMs: Date.now(), ms: 0 });
-          function record(stage, begin, fields = {}) {
-            const file = String(globalThis.__vitest_worker__?.filepath || '').replaceAll('\\', '/').match(/packages\/[^/]+\/test\/.*\.test\.ts$/)?.[0];
-            events.push({ stage, file, startMs: Math.round(performance.timeOrigin + begin), ms: +(now() - begin).toFixed(2), ...fields });
-            if (events.length >= 64 || (trace && (stage === 'watch.error' || stage === 'http.moveStorage' || fields.code === 'EPERM' || fields.code === 'BUSY'))) flush();
-          }
-          function wrap(object, name, patch) {
-            const original = object[name];
-            object[name] = function (...args) { return patch.call(this, original, args); };
-          }
-          function status(error) {
-            if (!error) return 'ok';
-            return error.code || error.name || 'error';
-          }
-          const recentFs = new Map();
-          function summarizeFs() {
-            for (const [name, data] of recentFs) {
-              events.push({ stage: 'fs.aggregate', api: name, file: data.file, startMs: data.startMs,
-                ms: +data.sum.toFixed(2), count: data.count, maxMs: +data.max.toFixed(2) });
-            }
-            recentFs.clear();
-          }
-          if (trace) {
-            setInterval(flush, 100).unref();
-            process.on('exit', flush);
-          }
-          let fsDepth = 0;
-          function measureSyncFs(object, name) {
-            wrap(object, name, function (original, args) {
-              if (!process.env.VITEST_WORKER_ID || fsDepth) return original.apply(this, args);
-              fsDepth++;
-              const begin = now();
-              try {
-                return original.apply(this, args);
-              } finally {
-                fsDepth--;
-                const ms = now() - begin;
-                const file = String(globalThis.__vitest_worker__?.filepath || '').replaceAll('\\', '/').match(/packages\/[^/]+\/test\/.*\.test\.ts$/)?.[0];
-                let data = recentFs.get(name);
-                if (!data) {
-                  data = { file, startMs: Math.round(performance.timeOrigin + begin), sum: 0, max: 0, count: 0 };
-                  recentFs.set(name, data);
-                }
-                data.sum += ms;
-                data.count++;
-                data.max = Math.max(data.max, ms);
-                if (ms >= 100) record('fs.slow', begin, { api: name });
-              }
-            });
-          }
-          const realpathNative = fs.realpathSync.native;
-          for (const name of ['openSync', 'closeSync', 'lstatSync', 'statSync', 'readFileSync',
-            'writeFileSync', 'mkdirSync', 'readdirSync', 'realpathSync', 'existsSync', 'copyFileSync'])
-            measureSyncFs(fs, name);
-          if (realpathNative) {
-            fs.realpathSync.native = realpathNative;
-            measureSyncFs(fs.realpathSync, 'native');
-          }
-          for (const name of ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'lstat',
-            'realpath', 'mkdir', 'rmdir', 'unlink', 'link', 'open', 'access']) {
-            wrap(fs.promises, name, function (original, args) {
-              if (!process.env.VITEST_WORKER_ID) return original.apply(this, args);
-              const start = now();
-              const path = String(args[0] || '').replaceAll('\\', '/');
-              const area = /(?:\/\.git\/|\/history\/|\/objects\/|\/refs\/|\/\.kaitu\/git\/)/i.test(path)
-                ? 'history' : 'workspace';
-              function finished(error) {
-                record('fs.async', start, { api: name, area, code: status(error) });
-              }
-              try {
-                return original.apply(this, args).then(
-                  value => { finished(); return value; },
-                  error => { finished(error); throw error; },
-                );
-              } catch (error) {
-                finished(error);
-                throw error;
-              }
-            });
-          }
-          for (const [object, name] of [[fs, 'rmSync'], [fs.promises, 'rm'], [fs, 'renameSync'], [fs.promises, 'rename'], [fs.promises, 'cp'], [fs, 'cpSync']]) {
-            wrap(object, name, function (original, args) {
-              const begin = now();
-              const operation = 'fs.' + name;
-              const scope = String(args[0]).toLowerCase().includes('kaitu-node-compile-cache') ? 'compile-cache' :
-                String(args[0]).toLowerCase().includes('kaitu-w1-test-') ? 'test-temp' : 'other';
-              const fields = { scope, maxRetries: args[1]?.maxRetries, retryDelay: args[1]?.retryDelay };
-              try {
-                const result = original.apply(this, args);
-                if (result && typeof result.then === 'function')
-                  return result.then(value => { record(operation, begin, { ...fields, code: 'ok' }); return value; },
-                    error => { record(operation, begin, { ...fields, code: status(error) }); throw error; });
-                record(operation, begin, { ...fields, code: 'ok' });
-                return result;
-              } catch (error) {
-                record(operation, begin, { ...fields, code: status(error) });
-                throw error;
-              }
-            });
-          }
-          for (const name of ['watch', 'watchFile', 'unwatchFile']) {
-            wrap(fs, name, function (original, args) {
-              const begin = now();
-              try {
-                const result = original.apply(this, args);
-                record('fs.' + name, begin, { code: 'ok', interval: args[1]?.interval });
-                if (name === 'watch') {
-                  wrap(result, 'close', function (close, values) {
-                    const started = now();
-                    try { return close.apply(this, values); }
-                    finally { record('watch.close', started); }
-                  });
-                  wrap(result, 'emit', function (emit, values) {
-                    if (values[0] === 'error') record('watch.error', now(), { code: status(values[1]) });
-                    return emit.apply(this, values);
-                  });
-                }
-                return result;
-              } catch (error) {
-                record('fs.' + name, begin, { code: status(error) });
-                throw error;
-              }
-            });
-          }
-          wrap(child.ChildProcess.prototype, 'spawn', function (original, args) {
-            const begin = now();
-            const executable = String(args[0]?.file || '').split(/[\\/]/).pop();
-            try {
-              const result = original.apply(this, args);
-              record('child.spawnCall', begin, { executable });
-              wrap(this, 'emit', function (emit, values) {
-                if (['spawn', 'error', 'exit', 'close'].includes(values[0]))
-                  record('child.' + values[0], begin, { executable, code: values[0] === 'error' ? status(values[1]) : values[1] });
-                return emit.apply(this, values);
-              });
-              return result;
-            } catch (error) {
-              record('child.spawnCall', begin, { executable, code: status(error) });
-              throw error;
-            }
-          });
-          for (const name of ['spawnSync', 'execFileSync', 'execSync']) {
-            wrap(child, name, function (original, args) {
-              const begin = now();
-              try {
-                const result = original.apply(this, args);
-                record('child.' + name, begin, { code: result?.status, error: result?.error?.code });
-                return result;
-              } catch (error) {
-                record('child.' + name, begin, { code: status(error), exit: error.status });
-                throw error;
-              }
-            });
-          }
-          try {
-            const { DatabaseSync } = require('node:sqlite');
-            const waiting = new WeakMap();
-            const acquired = new WeakMap();
-            wrap(DatabaseSync.prototype, 'exec', function (original, args) {
-              if (args[0] !== 'BEGIN IMMEDIATE') return original.apply(this, args);
-              let lock = waiting.get(this);
-          if (!lock) lock = { begin: now(), attempts: 0, kind: this.location?.()?.includes('relocation-lock') ? 'relocation' : 'history' };
-              waiting.set(this, lock);
-              lock.attempts++;
-              try {
-                const result = original.apply(this, args);
-                record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, kind: lock.kind, code: 'ok' });
-                waiting.delete(this);
-                acquired.set(this, { begin: now(), kind: lock.kind });
-                return result;
-              } catch (error) {
-                if ((error.errcode & 255) !== 5) {
-                  record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, kind: lock.kind, code: error.errcode });
-                  waiting.delete(this);
-                }
-                throw error;
-              }
-            });
-            wrap(DatabaseSync.prototype, 'close', function (original, args) {
-              const held = acquired.get(this);
-              if (held) record('sqlite.lockHeld', held.begin, { kind: held.kind });
-              const lock = waiting.get(this);
-              if (lock) record('sqlite.beginImmediate', lock.begin, { attempts: lock.attempts, kind: lock.kind, code: 'BUSY' });
-              return original.apply(this, args);
-            });
-          } catch (error) {
-            record('sqlite.traceSetup', now(), { code: status(error) });
-          }
-          const originalSetTimeout = globalThis.setTimeout;
-          const tracedSetTimeout = function (callback, delay, ...args) {
-            if (typeof callback !== 'function' || !Function.prototype.toString.call(callback).includes('pollPending = poll()'))
-              return originalSetTimeout(callback, delay, ...args);
-            const begin = now();
-            record('workspace.pollScheduled', begin, { delay });
-            return originalSetTimeout(function (...values) {
-              record('workspace.pollFired', begin, { delay });
-              return callback.apply(this, values);
-            }, delay, ...args);
+          const { DatabaseSync } = require('node:sqlite');
+          const locks = [];
+          const activeLocks = new WeakMap();
+          const writes = [];
+          let active = 0;
+          let maxActive = 0;
+          const exec = DatabaseSync.prototype.exec;
+          DatabaseSync.prototype.exec = function (sql) {
+            if (sql !== 'BEGIN IMMEDIATE') return exec.call(this, sql);
+            const start = performance.now();
+            const result = exec.call(this, sql);
+            activeLocks.set(this, { start: performance.now(), acquireMs: performance.now() - start });
+            return result;
           };
-          const promisifyKey = require('node:util').promisify.custom;
-          const promisifyDescriptor = Object.getOwnPropertyDescriptor(originalSetTimeout, promisifyKey);
-          if (promisifyDescriptor) Object.defineProperty(tracedSetTimeout, promisifyKey, promisifyDescriptor);
-          if (/packages\/cli\/test\/ui-/.test(process.env.W1_FILE || '')) globalThis.setTimeout = tracedSetTimeout;
-          const requestBegin = new WeakMap();
-          wrap(http.Server.prototype, 'emit', function (original, args) {
-            if (args[0] === 'request' && args[1]?.url === '/api/product/moveStorage')
-              requestBegin.set(args[2], now());
-            return original.apply(this, args);
-          });
-          wrap(http.ServerResponse.prototype, 'end', function (original, args) {
-            const begin = requestBegin.get(this);
-            if (begin !== undefined) {
-              let errorClass;
-              if (this.statusCode !== 200) {
-                const body = String(args[0] || '');
-                errorClass = /迁移前的版本未保存|version before/i.test(body) ? 'source-checkpoint' :
-                  /新位置的版本未保存|version at the new/i.test(body) ? 'destination-checkpoint' :
-                  /RELOCATION_BLOCKED/.test(body) ? 'rename-blocked' :
-                  /正在进行|in progress/i.test(body) ? 'relocation-conflict' : 'other';
-              }
-              record('http.moveStorage', begin, { code: this.statusCode, errorClass });
+          const close = DatabaseSync.prototype.close;
+          DatabaseSync.prototype.close = function (...args) {
+            const lock = activeLocks.get(this);
+            if (lock) {
+              locks.push({ acquireMs: lock.acquireMs, heldMs: performance.now() - lock.start });
+              activeLocks.delete(this);
             }
-            return original.apply(this, args);
-          });
+            return close.apply(this, args);
+          };
+          const write = fs.promises.writeFile;
+          fs.promises.writeFile = async function (path, ...args) {
+            if (typeof path !== 'string' || !/[\\/](?:history\.git)[\\/]objects[\\/][0-9a-f]{2}[\\/][0-9a-f]{38}(?:\.[^\\/]+\.tmp)?$/i.test(path)) {
+              return write.call(this, path, ...args);
+            }
+            active++;
+            maxActive = Math.max(maxActive, active);
+            const start = performance.now();
+            try { return await write.call(this, path, ...args); }
+            finally {
+              writes.push(performance.now() - start);
+              active--;
+            }
+          };
           syncBuiltinESMExports();
-          flush();
-          '@ | Set-Content -Encoding utf8 (Join-Path $root 'trace.cjs')
-          $probe = (Join-Path $root 'trace.cjs').Replace([char]92,[char]47)
-          $env:NODE_OPTIONS = '--require="' + $probe + '"'
-          node -e "if (!process.argv) process.exit(1)"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:TEMP = $fixture
-          $env:TMP = $fixture
-          $env:NODE_COMPILE_CACHE = Join-Path $env:RUNNER_TEMP 'kaitu-node-compile-cache'
-          $env:KAITU_CI_DIAGNOSTICS = '1'
-          $fail = $false
-          foreach ($i in 1..20) {
-            $name = Join-Path $root ('round-{0:d2}' -f $i)
-            $env:W1_TRACE = $name
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            pnpm test "packages/core/test/$env:W2_FILE.test.ts" --maxWorkers=1 --reporter=default --reporter=json "--outputFile=$name.json" 2>&1 | Tee-Object -FilePath "$name.log"
-            $code = $LASTEXITCODE
-            $watch.Stop()
-            if ($code -ne 0) { $fail = $true }
-            @{ round = $i; ms = $watch.ElapsedMilliseconds; exit = $code } |
-              ConvertTo-Json -Compress | Tee-Object -FilePath (Join-Path $root 'rounds.ndjson') -Append
+          process.on('exit', () => {
+            if (!process.env.W2_SNAPSHOT_TRACE) return;
+            fs.writeFileSync(process.env.W2_SNAPSHOT_TRACE, JSON.stringify({
+              locks, writes: writes.length, maxActive, maxWriteMs: Math.max(0, ...writes),
+            }));
+          });
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'probe.cjs')
+          @'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { execFileSync } from 'node:child_process';
+          const [root, probe, basePath, afterPath, seedPath, output] = process.argv.slice(2);
+          const repo = { before: path.resolve(basePath), after: path.resolve(afterPath) };
+          const lockOnly = '/.kaitu/history.git';
+          function run(code, args, options) {
+            try { return execFileSync(code, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options }); }
+            catch (error) { throw new Error(String(error.stderr || error.stdout || error.message), { cause: error }); }
           }
-          if ($fail) { exit 1 }
+          function sample(round, size, arm) {
+            const scope = path.join(root, 'run-' + round + '-' + size + '-' + arm);
+            const home = path.join(scope, 'home');
+            const target = path.join(scope, 'workspace');
+            const trace = path.join(scope, 'snapshot.json');
+            fs.mkdirSync(home, {recursive:true});
+            const env = {...process.env, HOME:home, USERPROFILE:home, APPDATA:path.join(home,'roaming'),
+              LOCALAPPDATA:path.join(home,'local'), XDG_STATE_HOME:path.join(home,'state'),
+              XDG_CACHE_HOME:path.join(home,'cache'), KAITU_LOCAL_STATE_DIR:path.join(home,'kaitu-state'),
+              KAITU_APP_HOME:path.join(home,'app'), TEMP:scope, TMP:scope, GIT_CONFIG_NOSYSTEM:'1',
+              GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+              NODE_OPTIONS: '--require="' + path.resolve(probe).replaceAll('\\','/') + '"', W2_SNAPSHOT_TRACE:trace};
+            delete env.KAITU_DIR;
+            delete env.NODE_COMPILE_CACHE;
+            try {
+              if (size === 'large') {
+                fs.cpSync(seedPath, target, {recursive:true, filter: p => !p.replaceAll('\\','/').endsWith(lockOnly)});
+                if (fs.existsSync(path.join(target, '.kaitu','history.git'))) throw new Error('copied existing history');
+              }
+              const cli = path.join(repo[arm], 'packages','cli','dist','main.js');
+              const command = size === 'template'
+                ? ['init', target, '--json', '--timezone', 'Asia/Shanghai']
+                : ['snapshot', '--dir', target, '-m', 'W2 synthetic first snapshot', '--json'];
+              const start = performance.now();
+              run(process.execPath,[cli,...command],{cwd:repo[arm], env});
+              const commandMs = performance.now() - start;
+              const history = path.join(target,'.kaitu','history.git');
+              const tree = run('git', ['--git-dir',history,'rev-parse','HEAD^{tree}'], {cwd:target,env}).trim();
+              if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error('invalid tree');
+              if (round === 1)
+                run('git',['--git-dir',history,'fsck','--connectivity-only','--no-reflogs'],{cwd:target,env});
+              const p = JSON.parse(fs.readFileSync(trace,'utf8'));
+              if (!p.locks.length || !p.writes) throw new Error('first history lock or object writes not observed');
+              const snapshot = p.locks.at(-1);
+              const row = {round,size,arm,commandMs,tree,snapshotMs:snapshot.heldMs, lockAcquireMs:snapshot.acquireMs,
+                lockCount:p.locks.length,writes:p.writes,maxActive:p.maxActive,maxWriteMs:p.maxWriteMs};
+              fs.appendFileSync(output, JSON.stringify(row) + '\n');
+              console.log('W2 sample ' + JSON.stringify(row));
+              return row;
+            } finally {
+              fs.rmSync(scope,{recursive:true,force:true});
+            }
+          }
+          for (let round=1;round<=20;round++) {
+            const sizes = round%2 ? ['template','large'] : ['large','template'];
+            for (const size of sizes) {
+              const order = (round + Number(size === 'large'))%2 ? ['before','after'] : ['after','before'];
+              const rows = order.map(arm => sample(round,size,arm));
+              if (rows[0].tree !== rows[1].tree) throw new Error('tree mismatch ' + JSON.stringify(rows));
+            }
+          }
+          '@ | Set-Content -Encoding utf8 (Join-Path $root 'snapshot.mjs')
+          Push-Location w2-before
+          try {
+            python (Join-Path $root 'seed.py') $root
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          $manifest = Get-Content (Join-Path $root 'seed-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.jsonl_sha256_path_nul_bytes_nul -ne '9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f') {
+            throw 'A1 JSONL digest differs'
+          }
+          Copy-Item (Join-Path $root 'seed-manifest.json') $output
+          node (Join-Path $root 'snapshot.mjs') $root (Join-Path $root 'probe.cjs') w2-before w2-after (Join-Path $root 'seed') (Join-Path $output 'rounds.ndjson')
+          exit $LASTEXITCODE
+      - name: Run relevant tests with their original limits
+        if: always()
+        working-directory: w2-after
+        run: pnpm test packages/core/test/history.test.ts packages/core/test/navigation.test.ts packages/cli/test/ui-write-order.test.ts --maxWorkers=3
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: default-${{ matrix.file }}
-          path: ${{ runner.temp }}/w2-default-${{ matrix.file }}/
+          name: w2-snapshot-pairs
+          path: ${{ runner.temp }}/w2-snapshot-results/
           retention-days: 5
       - if: always()
-        name: Remove temporary fixtures and checkout
-        working-directory: .
+        name: Remove W2 fixture and worktrees
+        shell: pwsh
         run: |
-          Remove-Item (Join-Path $env:TEMP ('kaitu-w2-' + $env:GITHUB_RUN_ID)) -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item w2-checkout -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $env:TEMP ('kaitu-w2-snapshot-' + $env:GITHUB_RUN_ID)) -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item w2-before,w2-after -Recurse -Force -ErrorAction SilentlyContinue
