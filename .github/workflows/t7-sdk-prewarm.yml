@@ -1,0 +1,26 @@
+name: T7 Windows process lifecycle evidence
+on:
+  push:
+    branches: [codex/1205b32-t7-sdk-prewarm-measure]
+    paths: [.github/t7/**, .github/workflows/t7-sdk-prewarm.yml]
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Inspect Windows SDK processes with a fresh HTTP connection per request
+        run: node .github/t7/runner.mjs
+        env:
+          T7_LIFE_ONLY: '1'
