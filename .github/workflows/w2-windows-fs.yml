@@ -442,16 +442,14 @@ jobs:
           import { execFileSync } from 'node:child_process';
           const [root, probe, basePath, afterPath, seedPath, output] = process.argv.slice(2);
           const repo = { before: path.resolve(basePath), after: path.resolve(afterPath) };
+          const templateSeed = path.join(root, 'template-seed');
           const lockOnly = '/.kaitu/history.git';
           function run(code, args, options) {
             try { return execFileSync(code, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options }); }
             catch (error) { throw new Error(String(error.stderr || error.stdout || error.message), { cause: error }); }
           }
-          function sample(round, size, arm) {
-            const scope = path.join(root, 'run-' + round + '-' + size + '-' + arm);
+          function isolatedEnv(scope,trace) {
             const home = path.join(scope, 'home');
-            const target = path.join(scope, 'workspace');
-            const trace = path.join(scope, 'snapshot.json');
             fs.mkdirSync(home, {recursive:true});
             const env = {...process.env, HOME:home, USERPROFILE:home, APPDATA:path.join(home,'roaming'),
               LOCALAPPDATA:path.join(home,'local'), XDG_STATE_HOME:path.join(home,'state'),
@@ -461,21 +459,32 @@ jobs:
               NODE_OPTIONS: '--require="' + path.resolve(probe).replaceAll('\\','/') + '"', W2_SNAPSHOT_TRACE:trace};
             delete env.KAITU_DIR;
             delete env.NODE_COMPILE_CACHE;
+            return env;
+          }
+          const templateEnv = isolatedEnv(path.join(root, 'template-setup'), '');
+          run(process.execPath,[path.join(repo.before,'packages','cli','dist','main.js'),
+            'init',templateSeed,'--timezone','Asia/Shanghai','--json-out'],{cwd:repo.before,env:templateEnv});
+          const manifests = new Map();
+          function sample(round, size, arm) {
+            const scope = path.join(root, 'run-' + round + '-' + size + '-' + arm);
+            const target = path.join(scope, 'workspace');
+            const trace = path.join(scope, 'snapshot.json');
+            const env = isolatedEnv(scope,trace);
             try {
-              if (size === 'large') {
-                fs.cpSync(seedPath, target, {recursive:true, filter: p => !p.replaceAll('\\','/').endsWith(lockOnly)});
-                if (fs.existsSync(path.join(target, '.kaitu','history.git'))) throw new Error('copied existing history');
-              }
+              const source = size === 'large' ? seedPath : templateSeed;
+              fs.cpSync(source, target, {recursive:true, preserveTimestamps:true,
+                filter: p => !p.replaceAll('\\','/').endsWith(lockOnly)});
+              if (fs.existsSync(path.join(target, '.kaitu','history.git'))) throw new Error('copied existing history');
               const cli = path.join(repo[arm], 'packages','cli','dist','main.js');
-              const command = size === 'template'
-                ? ['init', target, '--json-out', '--timezone', 'Asia/Shanghai']
-                : ['snapshot', '--dir', target, '-m', 'W2 synthetic first snapshot', '--json-out'];
+              const command = ['snapshot', '--dir', target, '-m', 'W2 synthetic first snapshot', '--json-out'];
               const start = performance.now();
               run(process.execPath,[cli,...command],{cwd:repo[arm], env});
               const commandMs = performance.now() - start;
               const history = path.join(target,'.kaitu','history.git');
               const tree = run('git', ['--git-dir',history,'rev-parse','HEAD^{tree}'], {cwd:target,env}).trim();
               if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error('invalid tree');
+              if (!manifests.has(tree))
+                manifests.set(tree, run('git',['--git-dir',history,'ls-tree','-r',tree],{cwd:target,env}).trim().split('\n'));
               if (round === 1)
                 run('git',['--git-dir',history,'fsck','--connectivity-only','--no-reflogs'],{cwd:target,env});
               const p = JSON.parse(fs.readFileSync(trace,'utf8'));
@@ -495,7 +504,15 @@ jobs:
             for (const size of sizes) {
               const order = (round + Number(size === 'large'))%2 ? ['before','after'] : ['after','before'];
               const rows = order.map(arm => sample(round,size,arm));
-              if (rows[0].tree !== rows[1].tree) throw new Error('tree mismatch ' + JSON.stringify(rows));
+              if (rows[0].tree !== rows[1].tree) {
+                const left = new Set(manifests.get(rows[0].tree));
+                const right = new Set(manifests.get(rows[1].tree));
+                console.error('W2 differing tree entries',JSON.stringify({
+                  left:[...left].filter(x=>!right.has(x)).slice(0,20),
+                  right:[...right].filter(x=>!left.has(x)).slice(0,20),
+                }));
+                throw new Error('tree mismatch ' + JSON.stringify(rows));
+              }
             }
           }
           '@ | Set-Content -Encoding utf8 (Join-Path $root 'snapshot.mjs')
