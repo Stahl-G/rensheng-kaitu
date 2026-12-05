@@ -1,0 +1,46 @@
+name: W2 Windows Defender preflight
+
+on:
+  push:
+    branches: [codex/1205b32-w2-windows-fs]
+    paths: [.github/workflows/w2-windows-fs.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  defender-preflight:
+    runs-on: windows-latest
+    steps:
+      - name: Read Defender status and permissions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $status = $null
+          $preference = $null
+          try { $status = Get-MpComputerStatus }
+          catch { Write-Warning ('Get-MpComputerStatus: ' + $_.Exception.Message) }
+          try { $preference = Get-MpPreference }
+          catch { Write-Warning ('Get-MpPreference: ' + $_.Exception.Message) }
+          $paths = @($preference.ExclusionPath | Where-Object { $_ })
+          $checkout = Join-Path $env:GITHUB_WORKSPACE 'w2-checkout'
+          $fixture = Join-Path $env:TEMP ('kaitu-w2-' + $env:GITHUB_RUN_ID)
+          $covering = @($paths | Where-Object {
+            $entry = [Environment]::ExpandEnvironmentVariables($_).TrimEnd([char]92, [char]47)
+            $checkout -like "$entry*" -or $fixture -like "$entry*"
+          })
+          [ordered]@{
+            image = $env:ImageVersion; hosted = $env:RUNNER_ENVIRONMENT; adminToken = $admin
+            statusReadable = $null -ne $status; preferenceReadable = $null -ne $preference
+            service = (Get-Service WinDefend -ErrorAction SilentlyContinue).Status
+            mode = $status.AMRunningMode; enabled = $status.AntivirusEnabled
+            realTime = $status.RealTimeProtectionEnabled; tamperProtected = $status.IsTamperProtected
+            realTimeDisabledPreference = $preference.DisableRealtimeMonitoring
+            localAdminMergeDisabled = $preference.DisableLocalAdminMerge
+            pathExclusionCount = $paths.Count; coveringPathExclusionCount = $covering.Count
+            processExclusionCount = @($preference.ExclusionProcess | Where-Object { $_ }).Count
+            extensionExclusionCount = @($preference.ExclusionExtension | Where-Object { $_ }).Count
+            canRecordDefenderPerformance = $null -ne (Get-Command New-MpPerformanceRecording -ErrorAction SilentlyContinue)
+          } | ConvertTo-Json -Compress
