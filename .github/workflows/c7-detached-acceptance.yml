@@ -1,4 +1,4 @@
-name: C7 detached CLI acceptance
+name: C7 Windows concurrent worker diagnostic
 on:
   push:
     branches: ['codex/1205b32-c7-record-add-detached-version-measure']
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -238,6 +238,12 @@ jobs:
           const trace = process.env.C7_TRACE;
           if (trace && worker) {
             fs.writeFileSync(join(trace, 'started-' + process.pid), '');
+            const errors = [];
+            const report = console.error;
+            console.error = (...args) => {
+              errors.push(args.map(arg => arg instanceof Error ? arg.stack : String(arg)).join(' '));
+              report(...args);
+            };
             if (process.env.C7_HOLD === 'index') {
               const rename = fs.promises.rename;
               fs.promises.rename = async (from, to) => {
@@ -251,7 +257,7 @@ jobs:
             process.on('exit', code => {
               const marks = performance.getEntriesByType('mark').filter(({name}) => name.startsWith('c5:'))
                 .map(({name, startTime}) => [name.slice(3), startTime]);
-              fs.writeFileSync(join(trace, 'done-' + process.pid), JSON.stringify({pid:process.pid, code, marks, ms:performance.now()}));
+              fs.writeFileSync(join(trace, 'done-' + process.pid), JSON.stringify({pid:process.pid, code, marks, ms:performance.now(), errors}));
             });
           }
           JAVASCRIPT
@@ -357,7 +363,7 @@ jobs:
               const ids=readdirSync(f.trace).filter(n=>n.startsWith('started-')).map(n=>+n.slice(8));
               return ids.length===count && ids.every(pid=>!live(pid)) && !pending(f).length ? ids:false;
             },'all detached workers exit and queue is clear');
-            pids.forEach(pid=>assert.equal(JSON.parse(readFileSync(join(f.trace,'done-'+pid),'utf8')).code,0));
+            for(const pid of pids){ const data=JSON.parse(readFileSync(join(f.trace,'done-'+pid),'utf8')); if(data.code) console.log('C7_WORKER_ERROR',JSON.stringify(data)); }
             return pids;
           }
           function processList(parent, worker) {
@@ -377,6 +383,7 @@ jobs:
           }
           const results={before:[],after:[]},background=[];
           let equal=0;
+          if (process.env.C7_CONTROL_ONLY !== '1') {
           for (const parity of [false,true]) {
             for (let n=0;n<rounds;n++) {
               let expected;
@@ -412,6 +419,7 @@ jobs:
           for(const arm of Object.keys(results)) console.log('C7_SUMMARY',arm,JSON.stringify(summarize(results[arm])));
           console.log('C7_WORKER',JSON.stringify(summarize(background)));
           console.log('C7_IDENTICAL',equal);
+          }
           
           if (process.env.C7_SKIP_ACCEPTANCE !== '1') {
             const f=fixture();
@@ -484,10 +492,10 @@ jobs:
           export HOME="$work/build-home" USERPROFILE="$work/build-home" APPDATA="$work/build-home" LOCALAPPDATA="$work/build-home"
           export XDG_CACHE_HOME="$work/build-home/cache" XDG_CONFIG_HOME="$work/build-home/config" XDG_DATA_HOME="$work/build-home/data"
           python "$work/seed.py" "$PWD/before"
-          for revision in before after; do
+          for revision in after; do
             python "$work/instrument.py" "$revision"
             (cd "$revision" && pnpm install --frozen-lockfile && pnpm build)
             node "$work/stage.mjs" "$revision"
           done
-          node "$work/bench.mjs" "$work" "$PWD/before" "$PWD/after"
+          C7_CONTROL_ONLY=1 node "$work/bench.mjs" "$work" "$PWD/before" "$PWD/after"
           rm -rf "$work" before after
