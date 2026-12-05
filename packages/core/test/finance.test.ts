@@ -193,6 +193,47 @@ it("AC07：转账配对、卖出缺成本、退款和借贷分流，缺汇率不
   }
 });
 
+it("退款按账户、对方和说明找原支出，累计不超过原额，同组有两笔支出时留待核对", () => {
+  const row = (id: string, data: Partial<FinanceTransaction>): FinanceTransaction => ({
+    id,
+    ts: "2026-10-10T12:00:00+08:00",
+    by: "user",
+    account: "wallet",
+    amount: "-20",
+    currency: "CNY",
+    category: "expense",
+    counterparty: "Synthetic Shop",
+    description: "Synthetic Order",
+    source: "manual",
+    source_transaction_id: null,
+    related_ids: [],
+    reconciliation: "ok",
+    ...data,
+  });
+  const later = (day: number) => `2026-10-${day}T12:00:00+08:00`;
+  const rows = reconcileFinance([
+    row("e1", {}),
+    row("other-account", { account: "bank" }),
+    row("r1", { category: "refund", amount: "15", ts: later(11) }),
+    row("r2", { category: "refund", amount: "10", ts: later(12) }),
+    row("e2", { amount: "-30", description: "Twin Order" }),
+    row("e3", { amount: "-30", description: "Twin Order" }),
+    row("r3", { category: "refund", amount: "5", description: "Twin Order", ts: later(11) }),
+    row("e4", { amount: "-8", counterparty: null }),
+    row("r4", { category: "refund", amount: "8", counterparty: null, ts: later(11) }),
+  ]);
+  const byId = (id: string) => rows.find((r) => r.id === id);
+  expect(byId("r1")).toMatchObject({ reconciliation: "ok", related_ids: ["e1"] });
+  expect(byId("e1")?.related_ids).toEqual(["r1"]);
+  expect(byId("r2")).toMatchObject({
+    reconciliation: "pending_review",
+    review_reason: "refund_original_missing_or_ambiguous",
+  });
+  expect(byId("r3")?.reconciliation).toBe("pending_review");
+  expect(byId("r4")).toMatchObject({ reconciliation: "ok", related_ids: ["e4"] });
+  expect(byId("other-account")?.related_ids).toEqual([]);
+});
+
 it("持仓导入保留缺值、校验整批、弃用删除原件；升级补模块并保持余额未知", async () => {
   const ws = await freshWorkspace();
   try {

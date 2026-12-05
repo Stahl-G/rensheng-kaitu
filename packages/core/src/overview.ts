@@ -33,32 +33,32 @@ import { workspaceBackupEnabled } from "./workspace-backup.js";
 import type { Workspace } from "./workspace.js";
 
 export function renderAgentReadme(page: UserPage): string {
-  return `# 开图云端 Agent：任务入口
+  return `# 开图云端 Agent：入口
 
 ${userPageLine(page)}
 
-按根目录 \`AGENTS.md\` 的路由选择当前任务，只读相关摘要、技能和必要格式；外部 Agent 从文件读取入口。接续任务才读相关交接，整理员按 \`ORGANIZER.md\` 执行。
+按根目录 \`AGENTS.md\` 选任务，只读这次用到的资料和技能。接着别人的活才读相关交接；整理员按 \`ORGANIZER.md\` 做。
 
-## 投递与结果
+## 怎么交
 
-在 \`inbox/agents/<agent>-<唯一时间>.records.jsonl\` 新建文件，每行一个带 type 的对象，以换行结束。类型从相关模块的 module.json.records 查，字段与示例按类型读 \`RECORDS.md\` 的相关类型；其他收件箱格式见 \`RECORDS.md\`。
-原始文字用唯一的 \`*.note.md\`：它保存原文，后续如何记由用户决定。放进收件箱只能说「已投递」；原文保存与餐食入账分别核对，只有处理结果和记录回读才能确认餐食已保存。不要重复投递同一餐来试探是否入账。
-本机工作台或 \`kaitu inbox process\` 处理文件，成功原件归档到 \`inbox/processed/YYYY-MM-DD/\`，错误部分附原因保存在 \`inbox/notes/YYYY-MM-DD/\`。
+在 \`inbox/agents/<agent>-<唯一时间>.records.jsonl\` 新建文件，每行一个带 type 的对象，最后换行。字段和示例查 \`RECORDS.md\` 里对应的类型。
+用户的原话存成唯一命名的 \`*.note.md\`，之后怎么记由用户定。文件放进收件箱后，告诉用户已经放进去，开图处理后才会记上；同一餐不要重复交。
+本机工作台或 \`kaitu inbox process\` 会处理这些文件：成功的归档到 \`inbox/processed/YYYY-MM-DD/\`，出错的部分带原因放进 \`inbox/notes/YYYY-MM-DD/\`。
 
-## 写入边界
+## 能写什么
 
-- 只交新文件，不建收件箱子目录、不改已有文件，包括各模块与项目的 STATUS.md、log.md；进展和下一步写进交接，整理员按 ORGANIZER.md 合并。项目链接目录只读。
-- 时间用 ISO 8601 带偏移，按用户当前所在地的时间写；不知道所在地就用 \`me/rules.md\` 的 timezone，没有它才用运行环境的时区，不要猜。「明天」「下午」这类说法按同一个时区换算。
-- 档案、偏好、目标、规则保留原内容，建议交到收件箱；用户明确授权的修改按确认范围执行。收件箱不接受删除、恢复、规则或目标修改。
-- 日程建议等待用户确认；敏感记忆须用户明确要求。记忆替换只交 replaces 候选，用户确认前保留旧条。
-- \`.kaitu/\`、版本库、密钥由程序管理。RECORDS.md、ORGANIZER.md、AGENT-README.md、AGENTS.md 与 OVERVIEW.md 由本机维护；USER.md 与手机文件只由整理员按 ORGANIZER.md 更新。
-- 密钥保留在本机，不写入投递文件或日志。健康只做记录、趋势与提醒。
+- 只新建文件，不建收件箱子目录，不改已有文件（包括各处的 STATUS.md 和 log.md）。进展和下一步写进交接，由整理员合并。项目链接的文件夹只读。
+- 时间写带时区偏移的 ISO 8601，按用户当前所在地；不知道就用 \`me/rules.md\` 的 timezone，再没有才用运行环境的时区。「明天」「下午」也按这个时区算。
+- 档案、偏好、目标、规则不直接改，建议放进收件箱；用户明确让你改的照办。收件箱不接受删除、恢复和改规则、改目标。
+- 日程建议等用户确认；敏感记忆要用户明确要求才记；替换记忆只交候选，用户确认前旧的保留。
+- \`.kaitu/\`、版本库、密钥由程序管。RECORDS.md、ORGANIZER.md、AGENT-README.md、AGENTS.md、OVERVIEW.md 由本机生成；USER.md 和手机文件只由整理员更新。
+- 密钥留在本机，不写进文件或日志。健康只做记录、趋势和提醒。
 
 ${AI_NETWORK_RULES}
 
-## 完成后交接
+## 做完交接
 
-新建 \`handoffs/<YYYYMMDDTHHMM>-<agent>.md\`，frontmatter 写 agent、带时区的 at；接续已有交接时可写 follows 路径。正文写「做了什么」「当前下一步」「未决 / 需要用户」，列实际投递路径和已核对结果；下一步保留该任务的完整清单。接续同一任务的多份交接保留各方未完成项，不把无关项目加入读取清单。
+新建 \`handoffs/<YYYYMMDDTHHMM>-<agent>.md\`，frontmatter 写 agent 和带时区的 at；接着已有交接做的写 follows。正文三节：「做了什么」「当前下一步」「未决 / 需要用户」。写清实际交了哪些文件、核对过什么；同一任务接力时保留各方没做完的事。
 `;
 }
 
