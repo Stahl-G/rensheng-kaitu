@@ -20,14 +20,6 @@ for await (const chunk of process.stdin) {}
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv[2])+'\\n');
 process.stdout.write(process.argv[2] === 'catalog' ? '[]' : process.argv[2] === 'model-status' ? '{"configured":true,"supportsImages":true}' : '{"configured":true}');`,
   );
-  writeFileSync(
-    join(home, "kaitu-ai.json"),
-    JSON.stringify({
-      choice: "builtin",
-      provider: "deepseek-official",
-      model: "synthetic",
-    }),
-  );
   const sdk = createSdkRuntime({
     executable: process.execPath,
     archive: root,
@@ -38,6 +30,18 @@ process.stdout.write(process.argv[2] === 'catalog' ? '[]' : process.argv[2] === 
     helper,
   });
   try {
+    await sdk.support("onboardingWarmup", { action: "open", id: "unconfigured" });
+    await sdk.closeSupport();
+    expect(existsSync(calls)).toBe(false);
+    writeFileSync(
+      join(home, "kaitu-ai.json"),
+      JSON.stringify({
+        choice: "builtin",
+        provider: "deepseek-official",
+        model: "synthetic",
+      }),
+    );
+
     expect((await sdk.settings()).configured).toBe(true);
     expect((await sdk.settings()).supportsImages).toBeUndefined();
     expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(['"status"']);

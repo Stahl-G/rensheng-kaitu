@@ -56,7 +56,7 @@ export type AskAttachment = AskImage | { kind: "file"; data: string; mimeType: s
 export interface AskService {
   support?(method: string, input: Record<string, unknown>): Promise<unknown>;
   /** 后台一次性对话：不进问问历史。textOnly 时只收发文字，执行层拒绝工具调用。 */
-  background(connection?: AgentConnectionId, options?: { textOnly?: boolean }): AskService;
+  background(connection?: AgentConnectionId, options?: { textOnly?: boolean; warmupId?: string }): AskService;
   list(): AskThread[];
   create(requestId?: string): Promise<AskThread>;
   handoffStatus(requestId: string): {
@@ -121,12 +121,18 @@ const visible = new Set<AskEventType>([
 export function createAskService(options: {
   transient?: boolean;
   textOnly?: boolean;
+  warmupId?: string;
   state: string;
   workspace: string;
   workspaceKey?: string;
   workspaceKeyFor?: (workspace: string) => string;
   connection?: AgentConnectionId;
-  runtime: (mode: AskMode, connection: AgentConnectionId, textOnly?: boolean) => Promise<AskRuntime>;
+  runtime: (
+    mode: AskMode,
+    connection: AgentConnectionId,
+    textOnly?: boolean,
+    warmupId?: string,
+  ) => Promise<AskRuntime>;
   settings: AskService["settings"];
   configure: AskService["configure"];
   models: AskService["models"];
@@ -244,7 +250,7 @@ export function createAskService(options: {
     runtimeMode = mode;
     const epoch = generation;
     starting ??= options
-      .runtime(mode, options.connection ?? "local-ask", options.textOnly)
+      .runtime(mode, options.connection ?? "local-ask", options.textOnly, options.warmupId)
       .then(async (value) => {
         clients.add(value);
         if (epoch !== generation || closed) {
@@ -362,6 +368,7 @@ export function createAskService(options: {
         connection,
         transient: true,
         textOnly: extra.textOnly ?? false,
+        warmupId: extra.warmupId,
       });
       backgrounds.add(service);
       const close = service.close.bind(service);
@@ -640,7 +647,13 @@ export function createAskService(options: {
       const settings = await options.settings(resolveImages);
       return { ...settings, mode: effectiveAskMode(settings, options.connection) };
     },
-    support: options.support,
+    support:
+      options.support &&
+      (async (method, input) => {
+        if (method === "onboardingWarmup" && input.action !== "close" && (closed || changing || relocating))
+          return null;
+        return options.support?.(method, input);
+      }),
     models: options.models,
     async configure(input) {
       ready();

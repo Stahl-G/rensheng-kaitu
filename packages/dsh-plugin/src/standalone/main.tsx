@@ -32,7 +32,17 @@ const props: OverviewPageProps = {
   keepOnboardingMatter: (source) => call("onboardingMatterKeep", source),
   saveOnboardingMatter: (text) => call("onboardingMatterSave", text),
   readOnboardingMatter: (source) => call("onboardingMatterRead", source),
-  organizeOnboardingMatter: (source, locale) => call("onboardingMatterOrganize", source, locale),
+  organizeOnboardingMatter: (source, locale, warmupId) =>
+    call("onboardingMatterOrganize", source, locale, warmupId),
+  onboardingWarmup: document.documentElement.hasAttribute("data-plugins")
+    ? (action, id) =>
+        fetch("/api/product/askSupport", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Kaitu": "1" },
+          body: JSON.stringify(["onboardingWarmup", { action, id }]),
+          keepalive: action === "close",
+        })
+    : undefined,
   promptOnboardingMatter: (source, locale) => call("onboardingMatterPrompt", source, locale),
   pasteOnboardingMatter: (source, answer, locale) => call("onboardingMatterPaste", source, answer, locale),
   addGoalNext: (goalId, title) => call("goalNextAdd", goalId, title),

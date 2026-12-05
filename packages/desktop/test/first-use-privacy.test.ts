@@ -67,7 +67,9 @@ test("desktop first-use model gets a redacted submission only, with no workspace
     ask = createAskService({
       state: home,
       workspace: ws.root,
-      runtime: (mode, connection, textOnly) => sdk.runtime(mode, false, connection, textOnly, signal),
+      runtime: (mode, connection, textOnly, warmupId) =>
+        warmupId ? sdk.onboardingRuntime(warmupId) : sdk.runtime(mode, false, connection, textOnly, signal),
+      support: (method, input) => sdk.support(method, input),
       settings: (images) => sdk.settings(images),
       configure: (input) => sdk.configure(input),
       models: async () => [],
@@ -93,6 +95,9 @@ test("desktop first-use model gets a redacted submission only, with no workspace
     const credential = "sk-notARealCredential0123456789";
     const privatePath = "/Users/synthetic/private-notes.md";
     const original = `第一次提交的合成内容。API Key: ${credential}，文件在 ${privatePath}`;
+    const id = "first-use-privacy";
+    await productRequest(ws, "askSupport", ["onboardingWarmup", { action: "open", id }], ask);
+    expect(requests).toEqual([]);
     const before = requests.length;
     const row = (await productRequest(ws, "onboardingMatterSave", [original], ask)) as OnboardingMatter;
     expect(requests).toHaveLength(before);
@@ -101,7 +106,7 @@ test("desktop first-use model gets a redacted submission only, with no workspace
     const result = (await productRequest(
       ws,
       "onboardingMatterOrganize",
-      [row.source, "zh-CN"],
+      [row.source, "zh-CN", id],
       ask,
     )) as OnboardingMatter;
     stage = "draft.received";

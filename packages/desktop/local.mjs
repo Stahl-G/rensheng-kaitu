@@ -69,6 +69,7 @@ export function createLocalAsk({
     state,
     workspace: getWorkspace,
     sdk: currentSdk,
+    prewarmOnboarding: true,
     mcp: {
       command: executable,
       get args() {
@@ -82,7 +83,7 @@ export function createLocalAsk({
     workspace: ws.root,
     workspaceKey: workspaceKeyFor(ws.root),
     workspaceKeyFor,
-    runtime: (mode, reader, textOnly) => connection.runtime(mode, reader, textOnly),
+    runtime: (mode, reader, textOnly, warmupId) => connection.runtime(mode, reader, textOnly, warmupId),
     settings: (resolveImages) => connection.settings(resolveImages),
     // 本机 Agent 的模型列表走 ACP；内置服务商仍由 connection 转给 SDK。
     models: (input) => connection.models(input),

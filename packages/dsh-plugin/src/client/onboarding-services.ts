@@ -25,7 +25,8 @@ export interface OnboardingServices {
   keepOnboardingMatter: (source: string) => Promise<OnboardingMatter>;
   saveOnboardingMatter: (text: string) => Promise<OnboardingMatter>;
   readOnboardingMatter: (source: string) => Promise<OnboardingMatter>;
-  organizeOnboardingMatter: (source: string, locale?: Locale) => Promise<OnboardingMatter>;
+  organizeOnboardingMatter: (source: string, locale?: Locale, warmupId?: string) => Promise<OnboardingMatter>;
+  onboardingWarmup?: (action: "open" | "input" | "close", id: string) => Promise<unknown>;
   /** 剪贴板协议：拿到发给自己 AI 的整理提示词，再把回答贴回来。 */
   promptOnboardingMatter: (source: string, locale?: Locale) => Promise<string>;
   pasteOnboardingMatter: (source: string, answer: string, locale?: Locale) => Promise<OnboardingMatter>;
