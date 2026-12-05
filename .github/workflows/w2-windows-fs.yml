@@ -501,7 +501,7 @@ jobs:
           '@ | Set-Content -Encoding utf8 (Join-Path $root 'snapshot.mjs')
           Push-Location w2-before
           try {
-            python (Join-Path $root 'seed.py') $root
+            python -X utf8 (Join-Path $root 'seed.py') $root
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Pop-Location }
           $manifest = Get-Content (Join-Path $root 'seed-manifest.json') -Raw | ConvertFrom-Json
