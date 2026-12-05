@@ -20,6 +20,7 @@ export async function organizeOnboardingMatter(
   ask?: AskService,
   locale: Locale = "zh-CN",
   write: WorkspaceWrite = (operation) => operation(),
+  warmupId?: string,
 ): Promise<OnboardingMatter> {
   const matter = await write(async () => readOnboardingMatter(ws, source));
   if (!ask) return matter;
@@ -28,7 +29,7 @@ export async function organizeOnboardingMatter(
   // The managed model only needs this submission. Do not inject workspace instructions or grant tools.
   // A local Agent is explicitly connected as a full Agent and keeps its existing permission flow.
   const textOnly = !settings.fullOnly;
-  const service = ask.background(undefined, { textOnly });
+  const service = ask.background(undefined, { textOnly, warmupId });
   let stop = () => {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

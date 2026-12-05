@@ -16,10 +16,13 @@ export function createAgentConnection(options: {
       connection?: AgentConnectionId,
       textOnly?: boolean,
     ): ReturnType<typeof createAgentRuntime>;
+    onboardingRuntime?(id: string): ReturnType<typeof createAgentRuntime>;
+    closeOnboardingWarmup?(): Promise<void>;
     catalogSettings(includeSaved?: boolean): Promise<unknown>;
     support(method: string, input: Record<string, unknown>): Promise<unknown>;
   };
   env?: NodeJS.ProcessEnv;
+  prewarmOnboarding?: boolean;
 }) {
   const file = join(options.state, "local-agent.json");
   let saved: { choice?: string; agent?: string; path?: string; model?: string; permissionMode?: string } =
@@ -85,6 +88,7 @@ export function createAgentConnection(options: {
   return {
     settings,
     async configure(input: Record<string, unknown>) {
+      await options.sdk().closeOnboardingWarmup?.();
       if (input.choice === "local") {
         const agent = localAgent(typeof input.agent === "string" ? input.agent : undefined);
         const selected = typeof input.path === "string" && input.path.trim() ? input.path.trim() : undefined;
@@ -129,6 +133,8 @@ export function createAgentConnection(options: {
       return (await sessionOptions(agent, path)).models;
     },
     async support(method: string, input: Record<string, unknown>) {
+      if (method === "onboardingWarmup")
+        return options.prewarmOnboarding && !local() ? options.sdk().support(method, input) : null;
       if (method === "localAgentModes" && local()) {
         const { agent, path } = current();
         if (!path) throw new KaituError("请先连接本机 Agent", "AI_CONNECTION");
@@ -140,8 +146,13 @@ export function createAgentConnection(options: {
       if (local()) throw new KaituError("本机 Agent 只接收文字，不能用附件和引用", "AI_CONNECTION");
       return options.sdk().support(method, input);
     },
-    runtime(mode: AskMode, connection: AgentConnectionId = "local-ask", textOnly = false) {
-      if (!local()) return options.sdk().runtime(mode, false, connection, textOnly);
+    runtime(mode: AskMode, connection: AgentConnectionId = "local-ask", textOnly = false, warmupId?: string) {
+      if (!local()) {
+        const sdk = options.sdk();
+        if (warmupId && mode === "scoped" && connection === "local-ask" && textOnly && sdk.onboardingRuntime)
+          return sdk.onboardingRuntime(warmupId);
+        return sdk.runtime(mode, false, connection, textOnly);
+      }
       const { agent, path } = current();
       return createAgentRuntime({
         agent,

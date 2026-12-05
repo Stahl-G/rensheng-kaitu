@@ -1712,6 +1712,7 @@ function Overview({
             <OnboardingPage
               {...props}
               key={guideKey}
+              active={view === "overview"}
               status={onboarding}
               step={guide ?? 0}
               builtin={builtinAi}

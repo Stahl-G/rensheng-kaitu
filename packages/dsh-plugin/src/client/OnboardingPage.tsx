@@ -28,6 +28,7 @@ interface Props
     Pick<PersonalServices, "loadSettings" | "moveStorage" | "pickStorageFolder" | "workspaceBackup"> {
   status: OnboardingStatus;
   step: number;
+  active: boolean;
   builtin: boolean;
   initialSource?: string;
   initialText?: string;
@@ -54,6 +55,29 @@ export function OnboardingPage(props: Props) {
   const [confirmedGoal, setConfirmedGoal] = useState<string>();
   const [entry, setEntry] = useState<"matter" | "memory">("matter");
   const memoryMode = step === 5 || (step === 1 && entry === "memory");
+  const warmup = useRef<{ id: string; registered: Promise<unknown> }>();
+  const shouldWarm = props.active && props.builtin && (step === 0 || (step === 1 && entry === "matter"));
+  const { onboardingWarmup, workspaceRoot } = props;
+  useEffect(() => {
+    if (!shouldWarm || !onboardingWarmup || !workspaceRoot) return;
+    const id = crypto.randomUUID();
+    const registered = onboardingWarmup("open", id).catch(() => {});
+    warmup.current = { id, registered };
+    const close = () => {
+      void registered.then(() => onboardingWarmup("close", id)).catch(() => {});
+    };
+    window.addEventListener("pagehide", close);
+    return () => {
+      window.removeEventListener("pagehide", close);
+      warmup.current = undefined;
+      close();
+    };
+  }, [shouldWarm, onboardingWarmup, workspaceRoot]);
+  const keepWarm = () => {
+    const current = warmup.current;
+    if (current && onboardingWarmup)
+      void current.registered.then(() => onboardingWarmup("input", current.id)).catch(() => {});
+  };
   const firstAi = content.ais.find((ai) => ai.id === choices?.memoryAi) ?? content.ais[0];
   const [ai, setAi] = useState(firstAi?.id ?? "chatgpt");
   const [text, setText] = useState("");
@@ -298,7 +322,7 @@ export function OnboardingPage(props: Props) {
     );
   if (step === 0)
     return (
-      <>
+      <div style={{ display: "contents" }} onInputCapture={keepWarm}>
         <TodayStart
           workspaceRoot={props.workspaceRoot}
           status={status}
@@ -329,10 +353,15 @@ export function OnboardingPage(props: Props) {
         <button type="button" className={v2.link} disabled={busy} onClick={() => void run(skipStep)}>
           {t("先随便看看", "Look around first")}
         </button>
-      </>
+      </div>
     );
   return (
-    <section className={`${css.flow} ${v2.card}`} aria-label={t("开始使用", "Get started")} aria-busy={busy}>
+    <section
+      onInputCapture={keepWarm}
+      className={`${css.flow} ${v2.card}`}
+      aria-label={t("开始使用", "Get started")}
+      aria-busy={busy}
+    >
       {step >= 2 && (
         <button
           type="button"
@@ -372,6 +401,11 @@ export function OnboardingPage(props: Props) {
           <OnboardingMatter
             {...props}
             onBusy={setBusy}
+            organizeOnboardingMatter={async (source, locale) => {
+              const current = warmup.current;
+              await current?.registered;
+              return props.organizeOnboardingMatter(source, locale, current?.id);
+            }}
             initial={confirmedGoal === undefined ? status.draft : null}
             initialText={matterText}
             initialGoal={confirmedGoal}

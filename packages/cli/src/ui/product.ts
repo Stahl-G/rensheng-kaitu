@@ -212,7 +212,14 @@ export async function productRequest(
       );
     }
     case "onboardingMatterOrganize":
-      return organizeOnboardingMatter(ws, text(0), ask, locale(1), write);
+      return organizeOnboardingMatter(
+        ws,
+        text(0),
+        ask,
+        locale(1),
+        write,
+        typeof args[2] === "string" ? args[2] : undefined,
+      );
     case "lifeAtlas":
       if (args[1] === true) invalidateLifeAtlas(ws);
       return readLifeAtlas(
