@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Workspace, doctor, renderAgentsMd, validateWorkspace } from "../src/index.js";
@@ -42,6 +42,14 @@ describe("init / doctor / validate", () => {
       expect(reopened.readText(`.kaitu/bank-mail-archive/${hash}.note.md`)).toBe(syntheticMail);
     }
     expect(reopened.readText(`inbox/agents/outside/${name}`)).toBe(syntheticMail);
+
+    const outsideNotes = join(outside, "notes");
+    mkdirSync(outsideNotes);
+    writeFileSync(join(outsideNotes, name), syntheticMail);
+    renameSync(ws.resolve("inbox"), ws.resolve("inbox-original"));
+    symlinkSync(outside, ws.resolve("inbox"), "junction");
+    const redirected = new Workspace(ws.root, { deferOverview: true });
+    expect(redirected.readText(`inbox/notes/${name}`)).toBe(syntheticMail);
   });
 
   it("旧待办定义在其他模块时保留，确实缺少时补回", async () => {

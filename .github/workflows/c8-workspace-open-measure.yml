@@ -1,4 +1,4 @@
-name: C8 paired workspace open measurement (final boundary check)
+name: C8 paired workspace open measurement (candidate scan)
 on:
   push:
     branches: [codex/1205b32-c8-workspace-open-cost-measure]
@@ -32,9 +32,9 @@ jobs:
       - name: Prepare isolated baseline source path
         shell: bash
         run: mv before-src "$RUNNER_TEMP/c8-before"
-      - run: pnpm install --frozen-lockfile && pnpm --filter rensheng-kaitu... build
+      - run: pnpm install --frozen-lockfile && pnpm build
         shell: bash
-      - run: pnpm install --frozen-lockfile && pnpm --filter rensheng-kaitu... build
+      - run: pnpm install --frozen-lockfile && pnpm build
         working-directory: ${{ runner.temp }}/c8-before
         shell: bash
       - name: Rebuild the A1 fixture and compare both CLI versions
