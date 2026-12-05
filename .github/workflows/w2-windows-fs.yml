@@ -468,8 +468,8 @@ jobs:
               }
               const cli = path.join(repo[arm], 'packages','cli','dist','main.js');
               const command = size === 'template'
-                ? ['init', target, '--json', '--timezone', 'Asia/Shanghai']
-                : ['snapshot', '--dir', target, '-m', 'W2 synthetic first snapshot', '--json'];
+                ? ['init', target, '--json-out', '--timezone', 'Asia/Shanghai']
+                : ['snapshot', '--dir', target, '-m', 'W2 synthetic first snapshot', '--json-out'];
               const start = performance.now();
               run(process.execPath,[cli,...command],{cwd:repo[arm], env});
               const commandMs = performance.now() - start;
