@@ -392,6 +392,18 @@ jobs:
           const fs = require('node:fs');
           const { syncBuiltinESMExports } = require('node:module');
           const { DatabaseSync } = require('node:sqlite');
+          // Generated overview text includes the application time. Both arms receive
+          // the same synthetic time while performance.now and Date.now stay real.
+          const snapshotTime = process.env.W2_SYNTHETIC_SNAPSHOT_TIME;
+          if (snapshotTime) {
+            const NativeDate = globalThis.Date;
+            globalThis.Date = new Proxy(NativeDate, {
+              construct(target, args, newTarget) {
+                return Reflect.construct(target, args.length ? args : [snapshotTime], newTarget);
+              },
+              apply(target) { return new target(snapshotTime).toString(); },
+            });
+          }
           const locks = [];
           const activeLocks = new WeakMap();
           const writes = [];
@@ -457,6 +469,7 @@ jobs:
               KAITU_APP_HOME:path.join(home,'app'), TEMP:scope, TMP:scope, GIT_CONFIG_NOSYSTEM:'1',
               GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
               NODE_OPTIONS: '--require="' + path.resolve(probe).replaceAll('\\','/') + '"', W2_SNAPSHOT_TRACE:trace};
+            env.W2_SYNTHETIC_SNAPSHOT_TIME = '2026-12-05T06:00:00.000Z';
             delete env.KAITU_DIR;
             delete env.NODE_COMPILE_CACHE;
             return env;
