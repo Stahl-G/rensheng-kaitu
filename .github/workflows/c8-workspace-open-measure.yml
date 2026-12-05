@@ -1,4 +1,4 @@
-name: C8 paired workspace open measurement
+name: C8 paired workspace open measurement (final boundary check)
 on:
   push:
     branches: [codex/1205b32-c8-workspace-open-cost-measure]

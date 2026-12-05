@@ -40,12 +40,11 @@ export function quarantineBankContent(ws: Workspace, file: string, bytes: Uint8A
 }
 export function quarantineBankNotes(ws: Workspace): void {
   if (!ws.exists("inbox")) return;
-  let root: string | undefined;
   function walk(directory: string) {
     const target = ws.resolve(directory);
     if (!lstatSync(target).isDirectory()) return;
-    root ??= realpathSync.native(ws.root);
-    const path = relative(root, realpathSync.native(target));
+    // Resolve both sides for each directory, including a workspace opened through a link.
+    const path = relative(realpathSync.native(ws.root), realpathSync.native(target));
     if (isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)) return;
     for (const entry of readdirSync(target, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue;
