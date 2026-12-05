@@ -40,21 +40,29 @@ export function quarantineBankContent(ws: Workspace, file: string, bytes: Uint8A
 }
 export function quarantineBankNotes(ws: Workspace): void {
   if (!ws.exists("inbox")) return;
-  let root: string | undefined;
-  function walk(directory: string) {
+  function insideWorkspace(target: string): boolean {
+    const path = relative(realpathSync(ws.root), realpathSync(target));
+    return !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`);
+  }
+
+  function walk(directory: string, top = false) {
     const target = ws.resolve(directory);
-    if (!lstatSync(target).isDirectory()) return;
-    root ??= realpathSync.native(ws.root);
-    const path = relative(root, realpathSync.native(target));
-    if (isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)) return;
+    if (!lstatSync(target).isDirectory() || (top && !insideWorkspace(target))) return;
+
+    // List directory entries only. Resolve the current boundary before reading a candidate's bytes.
     for (const entry of readdirSync(target, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue;
       const file = `${directory}/${entry.name}`;
-      if (entry.isDirectory()) walk(file);
-      else if (entry.isFile() && notePath.test(file) && quarantineBankContent(ws, file, ws.readBytes(file)))
-        rmSync(ws.resolve(file));
+      if (entry.isDirectory()) {
+        walk(file);
+      } else if (entry.isFile() && notePath.test(file)) {
+        const candidate = ws.resolve(file);
+        if (!lstatSync(candidate).isFile() || !insideWorkspace(candidate)) continue;
+        if (quarantineBankContent(ws, file, ws.readBytes(file))) rmSync(candidate);
+      }
     }
   }
+
   for (const directory of ["inbox/agents", "inbox/notes", "inbox/processed"])
-    if (ws.exists(directory)) walk(directory);
+    if (ws.exists(directory)) walk(directory, true);
 }
