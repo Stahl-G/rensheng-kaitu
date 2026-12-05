@@ -230,14 +230,23 @@ jobs:
              expect(background).toHaveBeenCalledTimes(2);
              expect(background).toHaveBeenNthCalledWith(1, undefined, { textOnly: true });
           '@ | Set-Content -Encoding utf8 $patch
+          $lf = [string][char]10
+          $crlf = [string][char]13 + $lf
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($patch).Replace($crlf, $lf))
           git -C w2-after apply --ignore-space-change $patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changedPaths = git -C w2-after diff --name-only
+          foreach ($relative in $changedPaths) {
+            $path = Join-Path (Join-Path (Get-Location).Path 'w2-after') $relative
+            [IO.File]::WriteAllText($path, [IO.File]::ReadAllText($path).Replace($crlf, $lf))
+          }
           git -C w2-after diff --check
           exit $LASTEXITCODE
       - name: Build baseline
         working-directory: w2-before
         run: pnpm install --frozen-lockfile && pnpm build
       - name: Build and check candidate
+        id: candidate
         working-directory: w2-after
         run: pnpm install --frozen-lockfile && pnpm lint && pnpm build && pnpm --filter @kaitu/dsh-plugin build:testsite
       - name: Run paired template and A1 fixture initial snapshots
@@ -503,7 +512,7 @@ jobs:
           node (Join-Path $root 'snapshot.mjs') $root (Join-Path $root 'probe.cjs') w2-before w2-after (Join-Path $root 'seed') (Join-Path $output 'rounds.ndjson')
           exit $LASTEXITCODE
       - name: Run relevant tests with their original limits
-        if: always()
+        if: always() && steps.candidate.outcome == 'success'
         working-directory: w2-after
         run: pnpm test packages/core/test/history.test.ts packages/core/test/navigation.test.ts packages/cli/test/ui-write-order.test.ts --maxWorkers=3
       - if: always()
