@@ -83,7 +83,7 @@ it("版本库只读时 record add 仍保存数据并报告待补版本", async (
   };
   try {
     permissions(repository, false);
-    const { stderr, stdout } = await promisify(execFile)(process.execPath, [
+    const { stdout } = await promisify(execFile)(process.execPath, [
       "packages/cli/dist/main.js",
       "record",
       "add",
@@ -96,7 +96,7 @@ it("版本库只读时 record add 仍保存数据并报告待补版本", async (
     ]);
     expect(readRecords(ws, "workout")).toHaveLength(1);
     expect(JSON.parse(stdout).version).toBeNull();
-    expect(stderr.trim().length).toBeGreaterThan(0);
+    expect(JSON.parse(stdout).message).toBe("已保存，正在存版本。");
   } finally {
     permissions(repository, true);
     rmSync(root, { recursive: true, force: true });
