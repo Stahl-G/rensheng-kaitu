@@ -1,4 +1,4 @@
-name: W3 Windows preparation baseline
+name: W3 Windows preparation pairs
 
 on:
   push:
@@ -9,25 +9,37 @@ permissions:
   contents: read
 
 jobs:
-  baseline:
+  pair:
+    name: Windows CI pair ${{ matrix.number }}
     runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        number: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
           ref: c08d0542d9c2f7d7d557ab1958e75cfa69bf8685
+          path: w3-before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 874b407a6952faca5999905940f6504fdbaf5cbd
+          path: w3-after
           persist-credentials: false
       - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: w3-before/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - name: Build and typecheck
-        run: pnpm build
-      - run: pnpm --filter @kaitu/dsh-plugin build:testsite
-      - name: Stage measurement probes in the ephemeral checkout
+          cache-dependency-path: w3-before/pnpm-lock.yaml
+      - name: Run both arms with original Windows CI steps
         shell: pwsh
+        env:
+          W3_PAIR: ${{ matrix.number }}
         run: |
           @'
           const fs = require('node:fs');
@@ -122,33 +134,7 @@ jobs:
             process.on('exit',flush);
           }
           '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w3-probe.cjs')
-          node (Join-Path $env:RUNNER_TEMP 'w3-prepare.cjs')
-          exit $LASTEXITCODE
-      - id: tests
-        name: Run the original full Windows test command
-        shell: pwsh
-        env:
-          NODE_COMPILE_CACHE: ${{ runner.temp }}/kaitu-node-compile-cache
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP 'w3-baseline'
-          New-Item -ItemType Directory -Force $root | Out-Null
-          $env:W3_TELEMETRY = Join-Path $root 'prep'
-          $probe = (Join-Path $env:RUNNER_TEMP 'w3-probe.cjs').Replace([char]92,[char]47)
-          $env:NODE_OPTIONS = '--require="' + $probe + '"'
-          node -e "if (!globalThis[Symbol.for('kaitu.w3.preparation')]) process.exit(1)"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $PSNativeCommandUseErrorActionPreference = $false
-          $watch = [Diagnostics.Stopwatch]::StartNew()
-          pnpm test --maxWorkers=3 --reporter=default --reporter=json "--outputFile=$root/tests.json" 2>&1 | Tee-Object -FilePath "$root/tests.log"
-          $code = $LASTEXITCODE
-          $watch.Stop()
-          @{commit = 'c08d0542d9c2f7d7d557ab1958e75cfa69bf8685'; wallMs = $watch.ElapsedMilliseconds; exit = $code; image=$env:ImageVersion} | ConvertTo-Json -Compress | Set-Content -Encoding utf8 "$root/summary.json"
-          exit $code
-      - name: Diagnose Windows filesystem timeouts
-        if: failure() && runner.os == 'Windows' && steps.tests.outcome == 'failure'
-        shell: pwsh
-        timeout-minutes: 10
-        run: |
+          @'
           $env:KAITU_CI_DIAGNOSTICS = '1'
           $failed = $false
           $files = @(
@@ -176,9 +162,134 @@ jobs:
             if ($code -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w3-original-diagnostics.ps1')
+          @'
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $pair = [int]$env:W3_PAIR
+          $baseDir = Join-Path $env:RUNNER_TEMP ('w3-pair-' + $pair)
+          New-Item -ItemType Directory -Force $baseDir | Out-Null
+          $probe = (Join-Path $env:RUNNER_TEMP 'w3-probe.cjs').Replace([char]92,[char]47)
+          $sequence = if ($pair -eq 2) { @('after','before') } else { @('before','after') }
+          $failed = $false
+          function Invoke-CIStep([string]$Name, [scriptblock]$Command) {
+            & $Command
+            if ($LASTEXITCODE -ne 0) { throw "$Name failed with exit code $LASTEXITCODE" }
+          }
+          foreach ($arm in $sequence) {
+            $output = Join-Path $baseDir $arm
+            New-Item -ItemType Directory -Force $output | Out-Null
+            Push-Location ('w3-' + $arm)
+            $ci = [Diagnostics.Stopwatch]::StartNew()
+            $tests = $null
+            $code = 1
+            $commit = git rev-parse HEAD
+            try {
+              Invoke-CIStep 'install' { pnpm install --frozen-lockfile }
+              Invoke-CIStep 'lint' { pnpm lint }
+              Invoke-CIStep 'build' { pnpm build }
+              Invoke-CIStep 'build:testsite' { pnpm --filter @kaitu/dsh-plugin build:testsite }
+              Invoke-CIStep 'stage W3 telemetry' { node (Join-Path $env:RUNNER_TEMP 'w3-prepare.cjs') }
+              $env:W3_TELEMETRY = Join-Path $output 'prep'
+              $env:NODE_OPTIONS = '--require="' + $probe + '"'
+              $env:NODE_COMPILE_CACHE = Join-Path $env:RUNNER_TEMP ('w3-compile-cache-' + $arm)
+              Invoke-CIStep 'load W3 telemetry' { node -e "if (!globalThis[Symbol.for('kaitu.w3.preparation')]) process.exit(1)" }
+              $tests = [Diagnostics.Stopwatch]::StartNew()
+              pnpm test --maxWorkers=3 --reporter=default --reporter=json "--outputFile=$output/tests.json" 2>&1 | Tee-Object -FilePath "$output/tests.log"
+              $code = $LASTEXITCODE
+              $tests.Stop()
+              $ci.Stop()
+            } catch {
+              Write-Host "::error::W3 $arm CI step: $($_.Exception.Message)"
+            } finally {
+              $ci.Stop()
+              Remove-Item Env:W3_TELEMETRY,Env:NODE_OPTIONS,Env:NODE_COMPILE_CACHE -ErrorAction SilentlyContinue
+              @{pair=$pair; arm=$arm; commit=$commit; exit=$code; image=$env:ImageVersion; ciMs=$ci.ElapsedMilliseconds; wallMs=$tests.ElapsedMilliseconds} |
+                ConvertTo-Json -Compress | Set-Content -Encoding utf8 "$output/summary.json"
+            }
+            try {
+              if ($code -ne 0) {
+                $failed = $true
+                if ($null -ne $tests) {
+                  pwsh -NoProfile -File (Join-Path $env:RUNNER_TEMP 'w3-original-diagnostics.ps1') | Tee-Object -FilePath "$output/original-diagnostics.log"
+                }
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+          if ($failed) { exit 1 }
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w3-pair.ps1')
+          & (Join-Path $env:RUNNER_TEMP 'w3-pair.ps1')
+          exit $LASTEXITCODE
+      - name: Verify independent clones and their Git history
+        if: always() && matrix.number == 1
+        shell: pwsh
+        working-directory: w3-after
+        run: |
+          if (!(Test-Path packages/core/dist/index.js)) { throw 'candidate build unavailable' }
+          $artifact = Join-Path $env:RUNNER_TEMP 'w3-pair-1'
+          $testFile = 'packages/core/test/w3-copy-integrity.test.ts'
+          @'
+          import { createHash } from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { expect, test } from "vitest";
+          import { historyDirectory } from "../src/history.js";
+          import { clonedWorkspace } from "./helpers.js";
+          
+          function manifest(root: string) {
+            const out: Record<string, [number, string]> = {};
+            const dirs = [""];
+            for (const dir of dirs) {
+              for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+                const relative = join(dir, entry.name);
+                const file = join(root, relative);
+                if (entry.isDirectory()) dirs.push(relative);
+                out[relative] = [
+                  statSync(file).mode,
+                  entry.isFile() ? createHash("sha256").update(readFileSync(file)).digest("hex") : "directory",
+                ];
+              }
+            }
+            return out;
+          }
+          test("W3 fixture clones are independent and have complete identical initial history", async () => {
+            const a = await clonedWorkspace();
+            const b = await clonedWorkspace();
+            const expected = manifest(a.root);
+            expect(manifest(b.root)).toEqual(expected);
+            const git = (ws: typeof a, ...args: string[]) =>
+              execFileSync("git", ["--git-dir", historyDirectory(ws), ...args], { encoding: "utf8" }).trim();
+            const head = git(a, "rev-parse", "HEAD");
+            const tree = git(a, "rev-parse", "HEAD^{tree}");
+            expect(git(b, "rev-parse", "HEAD")).toBe(head);
+            expect(git(b, "rev-parse", "HEAD^{tree}")).toBe(tree);
+            git(a, "fsck", "--connectivity-only");
+            git(b, "fsck", "--connectivity-only");
+            const one = join(a.root, "me", "rules.md");
+            const two = join(b.root, "me", "rules.md");
+            const original = readFileSync(two, "utf8");
+            expect(statSync(one).nlink).toBe(1);
+            expect(statSync(two).nlink).toBe(1);
+            writeFileSync(one, "W3 synthetic independent write\n");
+            expect(readFileSync(two, "utf8")).toBe(original);
+            console.log("W3 clone fixture integrity", JSON.stringify({ paths: Object.keys(expected).length, head, tree }));
+          });
+          '@ | Set-Content -Encoding utf8 $testFile
+          $PSNativeCommandUseErrorActionPreference = $false
+          try {
+            pnpm test $testFile --maxWorkers=1 2>&1 | Tee-Object -FilePath "$artifact/integrity.log"
+            exit $LASTEXITCODE
+          } finally { Remove-Item $testFile -Force -ErrorAction SilentlyContinue }
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: w3-baseline
-          path: ${{ runner.temp }}/w3-baseline/
+          name: w3-pair-${{ matrix.number }}
+          path: ${{ runner.temp }}/w3-pair-${{ matrix.number }}/
           retention-days: 5
+      - if: always()
+        name: Remove the two checkouts and their dependencies
+        shell: pwsh
+        run: Remove-Item w3-before,w3-after -Recurse -Force -ErrorAction SilentlyContinue
