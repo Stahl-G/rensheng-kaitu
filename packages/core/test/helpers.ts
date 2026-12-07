@@ -1,6 +1,6 @@
 import {
-  chmodSync,
   constants,
+  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -77,7 +77,8 @@ function copySeed(source: string, root: string): void {
         copyFileSync(join(source, file.path), destination, constants.COPYFILE_EXCL);
         chmodSync(destination, file.mode);
       }
-      for (const directory of plan.directories.toReversed()) chmodSync(join(root, directory.path), directory.mode);
+      for (const directory of plan.directories.toReversed())
+        chmodSync(join(root, directory.path), directory.mode);
       return;
     }
   }
