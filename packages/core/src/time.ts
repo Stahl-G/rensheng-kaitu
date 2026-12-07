@@ -68,10 +68,14 @@ function partsIn(date: Date, timeZone: string): Parts {
   };
 }
 
+let canonicalZones: Set<string> | undefined;
 const validZones = new Set<string>();
 
 export function assertTimeZone(timeZone: string): void {
-  if (validZones.has(timeZone)) return;
+  if (timeZone === "UTC" || validZones.has(timeZone)) return;
+  canonicalZones ??= new Set(Intl.supportedValuesOf("timeZone"));
+  if (canonicalZones.has(timeZone)) return;
+  // ICU 的清单不含所有别名和固定偏移，仍用 DateTimeFormat 校验这些输入。
   try {
     new Intl.DateTimeFormat("en", { timeZone });
   } catch {
