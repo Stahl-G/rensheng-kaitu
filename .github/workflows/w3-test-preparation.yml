@@ -1,0 +1,295 @@
+name: W3 Windows preparation pairs
+
+on:
+  push:
+    branches: [codex/1205b33-w3-measure-corrected]
+    paths: [.github/workflows/w3-test-preparation.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  pair:
+    name: Windows CI pair ${{ matrix.number }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        number: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c08d0542d9c2f7d7d557ab1958e75cfa69bf8685
+          path: w3-before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d58aeb446bf9f9062e75d2ec9986ea65a9be3113
+          path: w3-after
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: w3-before/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: w3-before/pnpm-lock.yaml
+      - name: Run both arms with original Windows CI steps
+        shell: pwsh
+        env:
+          W3_PAIR: ${{ matrix.number }}
+        run: |
+          @'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const key = 'kaitu.w3.preparation';
+          const clone = 'packages/core/test/helpers.ts';
+          const initial = 'packages/core/src/init.ts';
+          function replaceOnce(text,before,after) {
+            if (text.split(before).length !== 2) throw Error('W3 probe anchor changed: ' + before);
+            return text.replace(before,after);
+          }
+          let h = fs.readFileSync(clone,'utf8');
+          h = replaceOnce(h,'let activeClones: CloneStage[][] | undefined;', 'let activeClones: CloneStage[][] | undefined;\nconst w3Probe = () => (globalThis as any)[Symbol.for("'+ key +'")];');
+          h = replaceOnce(h,'  activeClones = undefined;', '  if (activeClones?.length) console.info("workspace-clone-stages", JSON.stringify(activeClones));\n  activeClones = undefined;');
+          h = replaceOnce(h,'  mark("seed-wait");','  const w3Start = performance.now();\n  mark("seed-wait");');
+          h = replaceOnce(h,'  mark("workspace-ready");','  mark("workspace-ready");\n  w3Probe()?.clone(source, stages, w3Start);');
+          fs.writeFileSync(clone,h);
+          let i = fs.readFileSync(initial,'utf8');
+          i = replaceOnce(i,'export async function initWorkspace(root: string, opts: InitOptions = {}): Promise<Workspace> {',
+            'export async function initWorkspace(root: string, opts: InitOptions = {}): Promise<Workspace> {\n  const w3 = (globalThis as any)[Symbol.for("'+ key +'")];\n  const w3Start = performance.now();\n  let w3Copied = 0;\n  let w3SnapshotStart = 0;\n  try {');
+          i = replaceOnce(i,'  cpSync(template, root, {','  const w3CopyStart = performance.now();\n  cpSync(template, root, {');
+          i = replaceOnce(i,'  const ws = new Workspace(root);','  const w3Copy = performance.now() - w3CopyStart;\n  w3Copied = w3Copy;\n  w3?.template(template, w3Copy, adopt);\n  const ws = new Workspace(root);');
+          i = replaceOnce(i,'  await ensureHistory(ws);','  w3SnapshotStart = performance.now();\n  await ensureHistory(ws);');
+          i = replaceOnce(i,'  return ws;\n}', '  return ws;\n  } finally {\n    w3?.init(w3Start, w3Copied, w3SnapshotStart);\n  }\n}');
+          fs.writeFileSync(initial,i);
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w3-prepare.cjs')
+          @'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const cache = new Map();
+          const out = process.env.W3_TELEMETRY;
+          const records = [];
+          function file() {
+            return String(globalThis.__vitest_worker__?.filepath || '').replaceAll('\\','/').match(/packages\/[^/]+\/test\/.*\.test\.ts$/)?.[0];
+          }
+          function record(kind, data) {
+            const name = file();
+            if (name && out) records.push({kind,file:name, ...data});
+          }
+          function inventory(root, adopt = false) {
+            const key = root + ':' + adopt;
+            if (cache.has(key)) return cache.get(key);
+            const count = {};
+            const stack = [root];
+            while (stack.length) {
+              const dir = stack.pop();
+              for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+                const name = path.join(dir,entry.name);
+                const rel = path.relative(root,name).replaceAll('\\','/');
+                if (adopt && rel === '.gitignore') continue;
+                if (entry.isDirectory()) {
+                  stack.push(name);
+                  continue;
+                }
+                const category = /(?:^|\/)history\.git\/objects\//.test(rel) ? 'history-objects' :
+                  /(?:^|\/)history\.git\//.test(rel) ? 'history-other' :
+                  /^\.kaitu\//.test(rel) ? 'workspace-state' : 'workspace-files';
+                const value = count[category] ??= {files:0,bytes:0};
+                value.files++;
+                value.bytes += fs.lstatSync(name).size;
+              }
+            }
+            cache.set(key,count);
+            return count;
+          }
+          function safeInventory(root,adopt) {
+            try { return inventory(root,adopt); }
+            catch (e) { return {error:e.code ?? e.name}; }
+          }
+          const probe = {
+            clone(root,stages,start) {
+              const [begin,seed,copied,ready] = stages.map(s=>s.at);
+              record('clone',{ms:ready-start,seedMs:seed-begin,copyMs:copied-seed,openMs:ready-copied,inventory:safeInventory(root)});
+            },
+            template(root,ms,adopt) {
+              record('template-copy',{ms,inventory:safeInventory(root,adopt)});
+            },
+            init(start,copyMs,snapshotStart) {
+              const end = performance.now();
+              record('init',{ms:end-start,copyMs,snapshotAndAfterMs:snapshotStart ? end-snapshotStart : 0});
+            }
+          };
+          globalThis[Symbol.for('kaitu.w3.preparation')] = probe;
+          function flush() {
+            if (out && records.length) {
+              const rows=records.splice(0);
+              fs.appendFileSync(out+'.'+process.pid+'.ndjson',rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
+            }
+          }
+          if (out) {
+            setInterval(flush,200).unref();
+            process.on('exit',flush);
+          }
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w3-probe.cjs')
+          @'
+          $env:KAITU_CI_DIAGNOSTICS = '1'
+          $failed = $false
+          $files = @(
+            'packages/core/test/note-search.test.ts',
+            'packages/core/test/drive.test.ts',
+            'packages/cli/test/ui-watchers.test.ts'
+          )
+          foreach ($file in $files) {
+            $os = Get-CimInstance Win32_OperatingSystem
+            $cpu = Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average
+            $processes = @(Get-Process -Name node,git -ErrorAction SilentlyContinue)
+            $disks = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+              @{ sizeBytes = $_.Size; freeBytes = $_.FreeSpace }
+            })
+            @{
+              stage = 'before-file'; file = $file; utc = [DateTime]::UtcNow.ToString('o')
+              cpuLoadPercent = $cpu.Average; freeMemoryKB = $os.FreePhysicalMemory
+              totalMemoryKB = $os.TotalVisibleMemorySize; nodeGitProcessCount = $processes.Count
+              nodeGitCpuSeconds = ($processes | Measure-Object -Property CPU -Sum).Sum
+              disks = $disks
+            } | ConvertTo-Json -Compress -Depth 3
+            pnpm exec vitest run $file --maxWorkers=1 --no-file-parallelism --reporter=verbose --silent=false
+            $code = $LASTEXITCODE
+            @{ stage = 'after-file'; file = $file; exitCode = $code; utc = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json -Compress
+            if ($code -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w3-original-diagnostics.ps1')
+          @'
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $pair = [int]$env:W3_PAIR
+          $baseDir = Join-Path $env:RUNNER_TEMP ('w3-pair-' + $pair)
+          New-Item -ItemType Directory -Force $baseDir | Out-Null
+          $probe = (Join-Path $env:RUNNER_TEMP 'w3-probe.cjs').Replace([char]92,[char]47)
+          $sequence = if ($pair -eq 2) { @('after','before') } else { @('before','after') }
+          $failed = $false
+          function Invoke-CIStep([string]$Name, [scriptblock]$Command) {
+            & $Command
+            if ($LASTEXITCODE -ne 0) { throw "$Name failed with exit code $LASTEXITCODE" }
+          }
+          foreach ($arm in $sequence) {
+            $output = Join-Path $baseDir $arm
+            New-Item -ItemType Directory -Force $output | Out-Null
+            Push-Location ('w3-' + $arm)
+            $ci = [Diagnostics.Stopwatch]::StartNew()
+            $tests = $null
+            $code = 1
+            $commit = git rev-parse HEAD
+            try {
+              Invoke-CIStep 'install' { pnpm install --frozen-lockfile }
+              Invoke-CIStep 'lint' { pnpm lint }
+              Invoke-CIStep 'build' { pnpm build }
+              Invoke-CIStep 'build:testsite' { pnpm --filter @kaitu/dsh-plugin build:testsite }
+              Invoke-CIStep 'stage W3 telemetry' { node (Join-Path $env:RUNNER_TEMP 'w3-prepare.cjs') }
+              $env:W3_TELEMETRY = Join-Path $output 'prep'
+              $env:NODE_OPTIONS = '--require="' + $probe + '"'
+              $env:NODE_COMPILE_CACHE = Join-Path $env:RUNNER_TEMP ('w3-compile-cache-' + $arm)
+              Invoke-CIStep 'load W3 telemetry' { node -e "if (!globalThis[Symbol.for('kaitu.w3.preparation')]) process.exit(1)" }
+              $tests = [Diagnostics.Stopwatch]::StartNew()
+              pnpm test --maxWorkers=3 --reporter=default --reporter=json "--outputFile=$output/tests.json" 2>&1 | Tee-Object -FilePath "$output/tests.log"
+              $code = $LASTEXITCODE
+              $tests.Stop()
+              $ci.Stop()
+            } catch {
+              Write-Host "::error::W3 $arm CI step: $($_.Exception.Message)"
+            } finally {
+              $ci.Stop()
+              Remove-Item Env:W3_TELEMETRY,Env:NODE_OPTIONS,Env:NODE_COMPILE_CACHE -ErrorAction SilentlyContinue
+              @{pair=$pair; arm=$arm; commit=$commit; exit=$code; image=$env:ImageVersion; ciMs=$ci.ElapsedMilliseconds; wallMs=$tests.ElapsedMilliseconds} |
+                ConvertTo-Json -Compress | Set-Content -Encoding utf8 "$output/summary.json"
+            }
+            try {
+              if ($code -ne 0) {
+                $failed = $true
+                if ($null -ne $tests) {
+                  pwsh -NoProfile -File (Join-Path $env:RUNNER_TEMP 'w3-original-diagnostics.ps1') | Tee-Object -FilePath "$output/original-diagnostics.log"
+                }
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+          if ($failed) { exit 1 }
+          '@ | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'w3-pair.ps1')
+          & (Join-Path $env:RUNNER_TEMP 'w3-pair.ps1')
+          exit $LASTEXITCODE
+      - name: Verify independent clones and their Git history
+        if: always() && matrix.number == 1
+        shell: pwsh
+        working-directory: w3-after
+        run: |
+          if (!(Test-Path packages/core/dist/index.js)) { throw 'candidate build unavailable' }
+          $artifact = Join-Path $env:RUNNER_TEMP 'w3-pair-1'
+          $testFile = 'packages/core/test/w3-copy-integrity.test.ts'
+          @'
+          import { createHash } from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { expect, test } from "vitest";
+          import { historyDirectory } from "../src/history.js";
+          import { clonedWorkspace } from "./helpers.js";
+          
+          function manifest(root: string) {
+            const out: Record<string, [number, string]> = {};
+            const dirs = [""];
+            for (const dir of dirs) {
+              for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+                const relative = join(dir, entry.name);
+                const file = join(root, relative);
+                if (entry.isDirectory()) dirs.push(relative);
+                out[relative] = [
+                  statSync(file).mode,
+                  entry.isFile() ? createHash("sha256").update(readFileSync(file)).digest("hex") : "directory",
+                ];
+              }
+            }
+            return out;
+          }
+          test("W3 fixture clones are independent and have complete identical initial history", async () => {
+            const a = await clonedWorkspace();
+            const b = await clonedWorkspace();
+            const expected = manifest(a.root);
+            expect(manifest(b.root)).toEqual(expected);
+            const git = (ws: typeof a, ...args: string[]) =>
+              execFileSync("git", ["--git-dir", historyDirectory(ws), ...args], { encoding: "utf8" }).trim();
+            const head = git(a, "rev-parse", "HEAD");
+            const tree = git(a, "rev-parse", "HEAD^{tree}");
+            expect(git(b, "rev-parse", "HEAD")).toBe(head);
+            expect(git(b, "rev-parse", "HEAD^{tree}")).toBe(tree);
+            git(a, "fsck", "--connectivity-only");
+            git(b, "fsck", "--connectivity-only");
+            const one = join(a.root, "me", "rules.md");
+            const two = join(b.root, "me", "rules.md");
+            const original = readFileSync(two, "utf8");
+            expect(statSync(one).nlink).toBe(1);
+            expect(statSync(two).nlink).toBe(1);
+            writeFileSync(one, "W3 synthetic independent write\n");
+            expect(readFileSync(two, "utf8")).toBe(original);
+            console.log("W3 clone fixture integrity", JSON.stringify({ paths: Object.keys(expected).length, head, tree }));
+          });
+          '@ | Set-Content -Encoding utf8 $testFile
+          $PSNativeCommandUseErrorActionPreference = $false
+          try {
+            pnpm test $testFile --maxWorkers=1 2>&1 | Tee-Object -FilePath "$artifact/integrity.log"
+            exit $LASTEXITCODE
+          } finally { Remove-Item $testFile -Force -ErrorAction SilentlyContinue }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: w3-pair-${{ matrix.number }}
+          path: ${{ runner.temp }}/w3-pair-${{ matrix.number }}/
+          retention-days: 5
+      - if: always()
+        name: Remove the two checkouts and their dependencies
+        shell: pwsh
+        run: Remove-Item w3-before,w3-after -Recurse -Force -ErrorAction SilentlyContinue
