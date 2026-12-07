@@ -42,6 +42,19 @@ process.stdout.write(process.argv[2] === 'catalog' ? '[]' : process.argv[2] === 
       }),
     );
 
+    const schedule = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const id = "delayed-input";
+      const open = sdk.support("onboardingWarmup", { action: "open", id });
+      const input = sdk.support("onboardingWarmup", { action: "input", id, idleMs: 43_000 });
+      const close = sdk.support("onboardingWarmup", { action: "close", id });
+      await Promise.all([open, input, close]);
+      expect(schedule.mock.calls.map(([, delay]) => delay)).toEqual([600_000, 557_000]);
+      expect(existsSync(calls)).toBe(false);
+    } finally {
+      schedule.mockRestore();
+    }
+
     expect((await sdk.settings()).configured).toBe(true);
     expect((await sdk.settings()).supportsImages).toBeUndefined();
     expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(['"status"']);

@@ -325,16 +325,21 @@ export function createSdkRuntime({
     warmupClosing = warmup.runtime.then((runtime) => runtime?.close());
     return warmupClosing;
   };
-  const keepOnboardingWarmup = (warmup) => {
+  const keepOnboardingWarmup = (warmup, idleMs = 0) => {
     clearTimeout(warmup.timer);
-    warmup.timer = setTimeout(() => void closeOnboardingWarmup(warmup.id).catch(() => {}), 10 * 60 * 1000);
+    // The renderer can coalesce input. Expiry still follows the last actual edit.
+    const elapsed = Number.isFinite(idleMs) ? Math.max(0, idleMs) : 0;
+    warmup.timer = setTimeout(
+      () => void closeOnboardingWarmup(warmup.id).catch(() => {}),
+      Math.max(0, 600_000 - elapsed),
+    );
     warmup.timer.unref();
   };
-  const onboardingWarmupRequest = ({ action, id }) => {
+  const onboardingWarmupRequest = ({ action, id, idleMs }) => {
     if (typeof id !== "string" || !/^[\w-]{1,64}$/.test(id)) return null;
     if (action === "close") return closeOnboardingWarmup(id);
     if (onboardingWarmup?.id === id) {
-      if (action === "input" && !onboardingWarmup.claimed) keepOnboardingWarmup(onboardingWarmup);
+      if (action === "input" && !onboardingWarmup.claimed) keepOnboardingWarmup(onboardingWarmup, idleMs);
       return null;
     }
     if (action !== "open") return null;

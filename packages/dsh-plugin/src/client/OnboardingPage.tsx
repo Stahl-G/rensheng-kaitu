@@ -55,15 +55,48 @@ export function OnboardingPage(props: Props) {
   const [confirmedGoal, setConfirmedGoal] = useState<string>();
   const [entry, setEntry] = useState<"matter" | "memory">("matter");
   const memoryMode = step === 5 || (step === 1 && entry === "memory");
-  const warmup = useRef<{ id: string; registered: Promise<unknown> }>();
+  const warmup = useRef<{ id: string; registered: Promise<unknown>; input: () => void }>();
   const shouldWarm = props.active && props.builtin && (step === 0 || (step === 1 && entry === "matter"));
   const { onboardingWarmup, workspaceRoot } = props;
   useEffect(() => {
     if (!shouldWarm || !onboardingWarmup || !workspaceRoot) return;
     const id = crypto.randomUUID();
-    const registered = onboardingWarmup("open", id).catch(() => {});
-    warmup.current = { id, registered };
+    let ready = false;
+    let closed = false;
+    let lastInputAt: number | undefined;
+    let nextInputAt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reportInput = () => {
+      timer = undefined;
+      if (closed || lastInputAt === undefined) return;
+      const now = performance.now();
+      if (now < nextInputAt) {
+        timer = setTimeout(reportInput, nextInputAt - now);
+        return;
+      }
+      const idleMs = now - lastInputAt;
+      lastInputAt = undefined;
+      nextInputAt = now + 60_000;
+      void onboardingWarmup("input", id, idleMs).catch(() => {});
+    };
+    const registered = onboardingWarmup("open", id)
+      .catch(() => {})
+      .then(() => {
+        ready = true;
+        reportInput();
+      });
+    warmup.current = {
+      id,
+      registered,
+      input: () => {
+        lastInputAt = performance.now();
+        if (ready && timer === undefined) reportInput();
+      },
+    };
     const close = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
       void registered.then(() => onboardingWarmup("close", id)).catch(() => {});
     };
     window.addEventListener("pagehide", close);
@@ -73,11 +106,7 @@ export function OnboardingPage(props: Props) {
       close();
     };
   }, [shouldWarm, onboardingWarmup, workspaceRoot]);
-  const keepWarm = () => {
-    const current = warmup.current;
-    if (current && onboardingWarmup)
-      void current.registered.then(() => onboardingWarmup("input", current.id)).catch(() => {});
-  };
+  const keepWarm = () => warmup.current?.input();
   const firstAi = content.ais.find((ai) => ai.id === choices?.memoryAi) ?? content.ais[0];
   const [ai, setAi] = useState(firstAi?.id ?? "chatgpt");
   const [text, setText] = useState("");

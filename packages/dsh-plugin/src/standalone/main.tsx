@@ -3,15 +3,20 @@ import { AskPage } from "../client/AskPage.js";
 import { OverviewPage, type OverviewPageProps } from "../client/OverviewPage.js";
 import { createEventSubscription } from "./event-source.js";
 
-async function call<T>(method: string, ...args: unknown[]): Promise<T> {
+async function request<T>(method: string, args: unknown[], keepalive = false): Promise<T> {
   const response = await fetch(`/api/product/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Kaitu": "1" },
     body: JSON.stringify(args),
+    keepalive,
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error ?? "操作失败，请重试"), { code: value.code });
   return value;
+}
+
+function call<T>(method: string, ...args: unknown[]): Promise<T> {
+  return request(method, args);
 }
 // 原生模块回到问问时，片段只携带待用户编辑的草稿，不发起模型调用。
 const route = new URLSearchParams(window.location.hash.slice(1));
@@ -35,13 +40,8 @@ const props: OverviewPageProps = {
   organizeOnboardingMatter: (source, locale, warmupId) =>
     call("onboardingMatterOrganize", source, locale, warmupId),
   onboardingWarmup: document.documentElement.hasAttribute("data-plugins")
-    ? (action, id) =>
-        fetch("/api/product/askSupport", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Kaitu": "1" },
-          body: JSON.stringify(["onboardingWarmup", { action, id }]),
-          keepalive: action === "close",
-        })
+    ? (action, id, idleMs) =>
+        request("askSupport", ["onboardingWarmup", { action, id, idleMs }], action === "close")
     : undefined,
   promptOnboardingMatter: (source, locale) => call("onboardingMatterPrompt", source, locale),
   pasteOnboardingMatter: (source, answer, locale) => call("onboardingMatterPaste", source, answer, locale),
