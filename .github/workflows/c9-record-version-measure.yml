@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: d81e43dfaf4f47b8fafd7addcaa2da6f2d659dda
+          ref: 7382acb7de8c5092aa580380749a49ebd9e92be8
           path: after
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -278,7 +278,7 @@ jobs:
             return existsSync(p) ? readdirSync(p).filter(n=>/^\d{16}-[a-f0-9-]+\.json$/.test(n)) : [];
           }
           function reserved(f) {
-            return existsSync(join(f.ws,'.kaitu','pending-versions','worker.json'));
+            return existsSync(join(f.ws,'.kaitu','pending-versions-worker.json'));
           }
           function live(pid) {
             if (process.platform === 'linux') {
@@ -338,7 +338,7 @@ jobs:
           }
           for(const arm of Object.keys(results)) console.log('C9_SUMMARY',arm,JSON.stringify(summarize(results[arm])));
           
-          if (process.env.C9_SKIP_ACCEPTANCE !== '1') {
+          {
             for(const count of [5,20]) {
             const f=fixture();
             try {
@@ -362,7 +362,7 @@ jobs:
                 assert.ok(ids.delete(rows[0].id));
               }
               assert.equal(ids.size,0);
-              assert.deepEqual(pending(f),[]);
+              assert.deepEqual(readdirSync(join(f.ws,'.kaitu','pending-versions')),[]);
               console.log('C9_CONCURRENT',JSON.stringify({parallel:count,unique:versions.length,pending:0,workersStarted:pids.length,workersExited:pids.length}));
               assert.equal(pids.length,1);
             } finally {rmSync(f.root,{recursive:true,force:true});}
@@ -399,7 +399,7 @@ jobs:
                   {encoding:'utf8',env});
                 assert.equal(git.status,0,git.stderr);
                 assert.ok(git.stdout.includes(out.record.id));
-                assert.deepEqual(pending(f),[]);
+                assert.deepEqual(readdirSync(join(f.ws,'.kaitu','pending-versions')),[]);
                 console.log('C9_HANDOFF',JSON.stringify({terminate,parent,worker,during,after:[],checkedWith:process.platform==='win32'?'Get-Process':'proc'}));
               } finally {rmSync(f.root,{recursive:true,force:true});}
             }
