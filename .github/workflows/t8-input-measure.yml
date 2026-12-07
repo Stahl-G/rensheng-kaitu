@@ -1,0 +1,37 @@
+name: T8 onboarding input measurement
+on:
+  push:
+    branches: [codex/1207b33-t8-input-measure]
+    paths: [.github/t8/**, .github/workflows/t8-input-measure.yml]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      T8_BEFORE: fc7eaac644c011f83081a6b4effc350296500328
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node .github/t8/prepare.mjs before
+      - run: pnpm --filter @kaitu/dsh-plugin build
+      - run: node .github/t8/prepare.mjs after
+      - shell: bash
+        run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock --prefix "$RUNNER_TEMP/t8-staging/tools" playwright-core@1.62.1
+      - run: node .github/t8/runner.mjs
+      - if: always()
+        run: node .github/t8/prepare.mjs clean
