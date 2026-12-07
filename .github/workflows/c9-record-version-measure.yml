@@ -1,0 +1,423 @@
+name: C9 detached CLI progress
+on:
+  push:
+    branches: ['codex/1207b33-c9-record-version-measure']
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0f3d711b07b2ce288fa6964cc2d78f2c239184bd
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 50ae5dc396722ed0a986aa50b54c0056355ce732
+          path: after
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: before/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Measure packaged CLI
+        shell: bash
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/c9"
+          mkdir -p "$work/build-home"
+          cat > "$work/seed.py" <<'C9_SCRIPT_0'
+          from collections import Counter, defaultdict
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess, os
+          
+          bench = Path(__file__).resolve().parent
+          repo = Path(os.sys.argv[1]).resolve()
+          seed = bench / "seed"
+          home = bench / "seed-builder-home"
+          home.mkdir(exist_ok=True)
+          env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+          start = date(2023, 12, 3)
+          days = 1096
+          last = start + timedelta(days=days-1)
+          assert last == date(2026,12,2)
+          if seed.exists():
+              raise SystemExit("refusing to overwrite existing seed")
+          shutil.copytree(repo / "templates/kaitu", seed)
+          files = {}
+          counts = Counter()
+          tables = defaultdict(list)
+          def day(i):
+              return (start + timedelta(days=i)).isoformat()
+          def save(rel, content):
+              path = seed / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(content, encoding="utf-8", newline="\n")
+              files[rel] = path.stat().st_size
+          def j(data):
+              return json.dumps(data, ensure_ascii=False, separators=(",",":"))
+          def doc(fm, title, body):
+              return "---\n"+"".join(f"{key}: {j(value)}\n" for key,value in fm.items())+"---\n# "+title+"\n\n"+body+"\n"
+          def ulid(ts_millis, index):
+              chars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+              n=(ts_millis << 80) | index
+              return "".join(chars[(n >> offset) & 31] for offset in range(125, -1, -5))
+          serial = 0
+          def record(label, directory, d, data):
+              global serial
+              serial += 1
+              dd=day(d)
+              ts=dd+"T12:00:00+08:00"
+              epoch_days=(start+timedelta(days=d)-date(1970,1,1)).days
+              oid=ulid((epoch_days*24+4)*3600*1000,serial)
+              row={"id":oid,"ts":ts,"by":"user",**data}
+              tables[directory+"/"+dd[:7]+".jsonl"].append(j(row))
+              counts[label]+=1
+          for i in range(days):
+              dd=day(i)
+              record("health", "health/data/activity",i,dict(date=dd,source="synthetic",steps=3000+i%7000))
+              record("health", "health/data/metrics",i,dict(kind="weight",value=60+i%7, unit="kg",source="synthetic"))
+              record("health", "health/data/meals",i,dict(meal="午",items=[dict(name="合成食材",grams=80)],kcal=350,protein_g=15,source="synthetic"))
+              record("health", "health/data/sleep",i,dict(start=dd+"T00:00:00+08:00",end=dd+"T07:00:00+08:00",duration_min=420,source="synthetic"))
+              if i%2==0:
+                  record("health","health/data/workouts",i,dict(exercise="合成历史慢跑",modality="cardio",duration_min=25))
+              for n in range(30):
+                  record("finance", "finance/data/transaction",i,dict(account="fixture",amount=f"-{1+n}.50",currency="CNY",category="expense",counterparty="合成商家",description="合成记账",source="synthetic",source_transaction_id=f"f-{i}-{n}",related_ids=[],reconciliation="ok"))
+              for n in range(4):
+                  record("news","feed/data/news",i,dict(title=f"合成简报 {i}-{n}",url=f"http://127.0.0.1/news/{i}/{n}",source="synthetic",via="rss",status="new"))
+              for n in range(2):
+                  record("events","calendar/data/events",i,dict(start=dd+f"T{n+10}:00:00+08:00",end=dd+f"T{n+10}:30:00+08:00",title=f"合成日程 {i}-{n}",calendar="synthetic",source="synthetic"))
+                  record("tasks","me/data/tasks",i,dict(title=f"合成待办 {i}-{n}",status="done"))
+          for n in range(80):
+              record("tasks","me/data/tasks",days-1,dict(title=f"合成开放待办 {n}",status="open"))
+          for n in range(157):
+              record("project_metrics","projects/data/metrics",n*7,dict(project=f"project-{n%20}",kind="words",value=100+n))
+          for n in range(37):
+              i=(days-1)*n//36
+              record("directions","explore/data/directions",i,dict(title=f"合成方向 {n}",motivation="测试",hypothesis="合成假设",status="suggested",favorite=False))
+              record("experiences","explore/data/experiences",i,dict(place=dict(name="合成地点",precision="unknown"),event_type="other",fact_status="user_reported",time_precision="day",start=day(i),source="synthetic"))
+          for path, rows in tables.items():
+              save(path, "\n".join(rows)+"\n")
+          for n in range(2000):
+              dd=day((days-1)*n//1999)
+              name=f"合成记忆 {n}"
+              kind="person" if n%7==0 else "fact"
+              save(f"memory/item-{n:04}.md",doc(dict(type=kind,name=name,text=f"合成事实 {n}",created=dd,updated=dd),name,"用于隔离工作区的合成记忆。"))
+              counts["memories"]+=1
+          for n in range(500):
+              dd=day((days-1)*n//499)
+              save(f"handoffs/{dd}-fixture.md",doc(dict(at=dd+"T12:00:00+08:00",agent="fixture"),f"合成交接 {n}","完成合成日程。"))
+              counts["handoffs"]+=1
+          for n in range(400):
+              dd=day((days-1)*n//399)
+              save(f"inbox/notes/{dd}/fixture-{n}.md",f"# 合成笔记 {n}\n\n合成收件箱笔记。\n")
+              counts["inbox"]+=1
+          for area,count in [("projects",20),("learning",80)]:
+              for n in range(count):
+                  slug=("project" if area=="projects" else "topic")+f"-{n}"
+                  title=f"合成{area} {n}"
+                  save(f"{area}/{slug}/STATUS.md",doc(dict(title=title,kind="work" if area=="projects" else "learning",stage="active",updated=day(days-1)+"T12:00:00+08:00",next=[]),title,"合成内容。"))
+                  save(f"{area}/{slug}/notes.md",f"# {title}\n\n练习笔记。\n")
+                  if area=="projects":
+                      save(f"{area}/{slug}/log.md",f"# 日志\n\n完成合成任务 {n}。\n")
+                  counts[area]+=1
+          for n in range(36):
+              save(f"decisions/fixture-{n}.md",f"# 合成决策 {n}\n\n合成决策正文。\n")
+              counts["decisions"]+=1
+          for n in range(158):
+              dd=day((days-1)*n//157)
+              save(f"reviews/daily/{dd}.md",f"# {dd} 合成复盘\n\n完成合成任务。\n")
+              counts["reviews"]+=1
+          for path in ["me/reports","health/data/labs","health/files","feed/digests","reviews/weekly","reviews/monthly","chats","inbox/agents","handoffs/daily","handoffs/archive","inbox/health",".kaitu/cache"]:
+              (seed/path).mkdir(parents=True,exist_ok=True)
+          settings={"version":1,"modules":sorted(p.parent.name for p in seed.glob("*/module.json")),"created":day(0)+"T12:00:00+08:00","sources":{}}
+          (seed/".kaitu/config.json").write_text(j(settings)+"\n", encoding="utf-8", newline="\n")
+          (seed/".kaitu/secrets.json").write_text("{}\n", encoding="utf-8", newline="\n")
+          (seed/".kaitu/secrets.json").chmod(0o600)
+          hist=seed/".kaitu/history.git"
+          history_source=(repo/"packages/core/src/history.ts").read_text(encoding="utf-8")
+          (seed/".gitignore").write_text(history_source.split("export const GITIGNORE = `",1)[1].split("`;",1)[0], encoding="utf-8", newline="\n")
+          def git(*args):
+              return subprocess.check_output(["git","--git-dir",str(hist),"--work-tree",str(seed),*args],cwd=seed,env=env,text=True).strip()
+          git("init","-q","-b","main")
+          (hist/"kaitu-internal-history").write_text("kaitu\n", encoding="utf-8", newline="\n")
+          git("add","--all")
+          env.update(GIT_AUTHOR_DATE=day(days-1)+"T12:00:00+08:00",GIT_COMMITTER_DATE=day(days-1)+"T12:00:00+08:00")
+          git("-c","user.name=Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false","commit","-qm","Synthetic three-year workspace")
+          h=hashlib.sha256()
+          for rel in sorted(tables):
+              h.update(rel.encode()+b"\0"+(seed/rel).read_bytes()+b"\0")
+          out={"kind":"A1 Linux reconstruction; verified record checksum","counts":counts,"start":day(0),"end":day(days-1),"generated_files":len(files),"generated_bytes":sum(files.values()),"jsonl_sha256_path_nul_bytes_nul":h.hexdigest(),"seed_head":git("rev-parse","HEAD")}
+          (bench/"seed-manifest.json").write_text(json.dumps(out,ensure_ascii=False,indent=2)+"\n", encoding="utf-8", newline="\n")
+          print(json.dumps(out,ensure_ascii=False))
+          assert out["jsonl_sha256_path_nul_bytes_nul"] == "9b271dbfaa1dc28825ea587586ccc7954828ee8fc30e5ab0a2d7bf1ca22c006f"
+          C9_SCRIPT_0
+          cat > "$work/preload.mjs" <<'C9_SCRIPT_1'
+          import fs from 'node:fs';
+          import { basename, join } from 'node:path';
+          import crypto from 'node:crypto';
+          import { syncBuiltinESMExports } from 'node:module';
+          
+          if (process.env.C5_PARITY === '1') {
+            const RealDate = Date;
+            const clock = RealDate.parse('2026-12-04T12:00:00Z');
+            globalThis.Date = class extends RealDate {
+              constructor(...args) { super(...(args.length ? args : [clock])); }
+              static now() { return clock; }
+            };
+            const randomBytes = crypto.randomBytes;
+            crypto.randomBytes = (size, callback) => size === 16 && !callback
+              ? Buffer.alloc(16, 31)
+              : callback ? randomBytes(size, callback) : randomBytes(size);
+            syncBuiltinESMExports();
+          }
+          process.on('exit', () => {
+            const marks = performance.getEntriesByType('mark')
+              .filter(({name}) => name.startsWith('c5:'))
+              .map(({name, startTime}) => [name.slice(3), performance.timeOrigin + startTime]);
+            console.error('C5_MARKS ' + JSON.stringify(marks));
+          });
+          
+          const worker = process.argv.includes('internal-record-versions');
+          const trace = process.env.C7_TRACE;
+          if (trace && worker) {
+            fs.writeFileSync(join(trace, 'started-' + process.pid), '');
+            if (process.env.C7_HOLD === 'index') {
+              const rename = fs.promises.rename;
+              fs.promises.rename = async (from, to) => {
+                if (basename(String(to)) === 'index') {
+                  fs.writeFileSync(join(trace, 'index-' + process.pid), '');
+                  while (!fs.existsSync(join(trace, 'release'))) await new Promise(ok => setTimeout(ok, 20));
+                }
+                return rename(from, to);
+              };
+            }
+            process.on('exit', code => {
+              const marks = performance.getEntriesByType('mark').filter(({name}) => name.startsWith('c5:'))
+                .map(({name, startTime}) => [name.slice(3), startTime]);
+              fs.writeFileSync(join(trace, 'done-' + process.pid), JSON.stringify({pid:process.pid, code, marks, ms:performance.now()}));
+            });
+          }
+          C9_SCRIPT_1
+          cat > "$work/bench.mjs" <<'C9_SCRIPT_2'
+          
+          import assert from 'node:assert/strict';
+          import { execFile, spawnSync } from 'node:child_process';
+          import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+          import { join, resolve } from 'node:path';
+          import { setTimeout as delay } from 'node:timers/promises';
+          import { pathToFileURL } from 'node:url';
+          const [dir,before,after] = process.argv.slice(2).map(v => resolve(v));
+          const repos={before,after};
+          const probe = pathToFileURL(join(dir,'preload.mjs')).href;
+          const now = () => performance.timeOrigin + performance.now();
+          const rounds = +(process.env.C9_ROUNDS || 10);
+          let caseNumber = 0;
+          
+          function fixture() {
+            const root = join(dir,'case-' + caseNumber++);
+            const ws = join(root,'workspace'), home = join(root,'home'), trace = join(root,'trace');
+            mkdirSync(home,{recursive:true}); mkdirSync(trace);
+            cpSync(join(dir,'seed'),ws,{recursive:true,preserveTimestamps:true});
+            return {root, ws, home, trace};
+          }
+          function envFor(f, cache) {
+            return {...process.env, HOME:f.home, USERPROFILE:f.home, APPDATA:f.home, LOCALAPPDATA:f.home,
+              KAITU_LOCAL_STATE_DIR:join(f.home,'state'), GIT_CONFIG_NOSYSTEM:'1',
+              XDG_CACHE_HOME:join(f.home,'cache'), XDG_CONFIG_HOME:join(f.home,'config'),
+              XDG_DATA_HOME:join(f.home,'data'), GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',
+              NODE_COMPILE_CACHE:join(dir,'cache',cache), C7_TRACE:f.trace,
+              NODE_OPTIONS:'--import='+probe};
+          }
+          function command(arm, f, args) {
+            return [join(repos[arm], 'c7-payload/kaitu/dist/cli.mjs'), ...args, '--dir', f.ws, '--json-out'];
+          }
+          function invoke(arm, f, args, env) {
+            const start = now();
+            const r = spawnSync(process.execPath, command(arm,f,args), {cwd:repos[arm],env});
+            const end = now();
+            assert.ifError(r.error);
+            assert.equal(r.status,0,r.stderr.toString());
+            return {start,end,stdout:r.stdout,stderr:r.stderr};
+          }
+          function invokeAsync(arm,f,args,env) {
+            let parent;
+            const promise = new Promise((good,bad) => {
+              parent = execFile(process.execPath,command(arm,f,args),{cwd:repos[arm],env},(err, stdout, stderr) =>
+                err ? bad(new Error(stderr || err.message)) : good({parent:parent.pid, out:JSON.parse(stdout)}));
+            });
+            return promise;
+          }
+          function args(i) {
+            const payload={exercise:'Synthetic squat',sets:3,reps:12,weight_kg:60,
+              session_id:'synthetic-c7-'+i,ts:'2026-12-05T03:00:00Z'};
+            return ['record','add','workout','--json',JSON.stringify(payload)];
+          }
+          async function waitFor(read, description) {
+            for(let i=0;i<500;i++) {
+              const value = read();
+              if (value) return value;
+              await delay(25);
+            }
+            throw Error('Timed out: ' + description);
+          }
+          function pending(f) {
+            const p=join(f.ws,'.kaitu','pending-versions');
+            return existsSync(p) ? readdirSync(p).filter(n=>/^\d{16}-[a-f0-9-]+\.json$/.test(n)) : [];
+          }
+          function reserved(f) {
+            return existsSync(join(f.ws,'.kaitu','pending-versions','worker.json'));
+          }
+          function live(pid) {
+            if (process.platform === 'linux') {
+              try { if (readFileSync('/proc/'+pid+'/stat','utf8').split(') ')[1]?.startsWith('Z')) return false; }
+              catch(e) {if(e.code==='ENOENT')return false;throw e;}
+            }
+            try { process.kill(pid,0); return true; }
+            catch(e) {if(e.code==='ESRCH')return false;throw e;}
+          }
+          async function oneWorker(f) {
+            const name=await waitFor(()=>readdirSync(f.trace).find(n=>n.startsWith('done-')),'worker completion');
+            const job=JSON.parse(readFileSync(join(f.trace,name),'utf8'));
+            assert.equal(job.code,0);
+            await waitFor(()=>!live(job.pid),'worker exit');
+            assert.deepEqual(pending(f),[]);
+            return job;
+          }
+          async function allWorkers(f) {
+            const pids=await waitFor(()=>{
+              const ids=readdirSync(f.trace).filter(n=>n.startsWith('started-')).map(n=>+n.slice(8));
+              return ids.length>0 && ids.every(pid=>!live(pid)) && !pending(f).length && !reserved(f) ? ids:false;
+            },'all detached workers exit and queue is clear');
+            pids.forEach(pid=>assert.equal(JSON.parse(readFileSync(join(f.trace,'done-'+pid),'utf8')).code,0));
+            return pids;
+          }
+          function processList(parent, worker) {
+            if(process.platform==='win32') {
+              const output=spawnSync('powershell.exe',['-NoProfile','-Command',
+                'Get-Process -Id '+parent+','+worker+' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id'],
+                {encoding:'utf8'}).stdout;
+              return output.trim().split(/\s+/).filter(Boolean).map(Number);
+            }
+            return [parent,worker].filter(live);
+          }
+          function summarize(rows) {
+            return Object.fromEntries(Object.keys(rows[0]).map(k=>{
+              const values=rows.map(row=>row[k]).sort((a,b)=>a-b),n=values.length;
+              return [k,[(values[(n-1)>>1]+values[n>>1])/2,values[Math.ceil(n*.95)-1]].map(x=>+x.toFixed(2))];
+            }));
+          }
+          const results={before:[],after:[]};
+          for(let n=0;n<rounds;n++){
+            for(const arm of n%2?['after','before']:['before','after']){
+              const f=fixture();
+              try{
+                invoke(arm,f,['record','types'],envFor(f,'registration-'+arm));
+                const run=invoke(arm,f,args(n),envFor(f,'timing-'+arm));
+                const receipt=JSON.parse(run.stdout);
+                assert.equal(receipt.version,null);
+                assert.equal(receipt.message,'已保存，正在存版本。');
+                await oneWorker(f);
+                const timing={total:run.end-run.start};
+                results[arm].push(timing);
+                console.log('C9_SAMPLE',arm,n,JSON.stringify(timing));
+              } finally { rmSync(f.root,{recursive:true,force:true}); }
+            }
+          }
+          for(const arm of Object.keys(results)) console.log('C9_SUMMARY',arm,JSON.stringify(summarize(results[arm])));
+          
+          if (process.env.C9_SKIP_ACCEPTANCE !== '1') {
+            for(const count of [5,20]) {
+            const f=fixture();
+            try {
+              const env=envFor(f,'acceptance');
+              invoke('after',f,['snapshot','-m','Prepare synthetic fixture'],env);
+              const receipts=(await Promise.all(Array.from({length:count},(_,i)=>invokeAsync('after',f,args(i),env)))).map(r=>r.out);
+              const pids=await allWorkers(f);
+              const versions=JSON.parse(invoke('after',f,['history','--limit','60'],env).stdout)
+                .filter(v=>v.message.includes('记录了 1 条训练'));
+              assert.equal(versions.length,count);
+              const ids=new Set(receipts.map(x=>x.record.id));
+              for(const {oid} of versions){
+                const d=spawnSync('git',['--git-dir',join(f.ws,'.kaitu','history.git'),'show','--format=','--unified=0',oid],
+                   {encoding:'utf8',env});
+                assert.equal(d.status,0,d.stderr);
+                const changed=Array.from(d.stdout.matchAll(/^\+\+\+ b\/(.+)$/gm),m=>m[1].trim());
+                assert.ok(changed.includes(receipts[0].file));
+                assert.ok(changed.every(file=>file===receipts[0].file||file==='OVERVIEW.md'));
+                const rows=d.stdout.split(/\r?\n/).filter(l=>l.startsWith('+{"id":')).map(l=>JSON.parse(l.slice(1)));
+                assert.equal(rows.length,1);
+                assert.ok(ids.delete(rows[0].id));
+              }
+              assert.equal(ids.size,0);
+              assert.deepEqual(pending(f),[]);
+              console.log('C9_CONCURRENT',JSON.stringify({parallel:count,unique:versions.length,pending:0,workersStarted:pids.length,workersExited:pids.length}));
+              assert.equal(pids.length,1);
+            } finally {rmSync(f.root,{recursive:true,force:true});}
+            }
+            for(const terminate of [true,false]){
+              const f=fixture();
+              try{
+                const env=envFor(f,'interruption');
+                const {parent,out}=await invokeAsync('after',f,args(99),{...env,C7_HOLD:'index'});
+                const marker=await waitFor(()=>readdirSync(f.trace).find(n=>n.startsWith('index-')),'index write');
+                const worker=+marker.slice(6);
+                const during=processList(parent,worker);
+                assert.deepEqual(during,[worker]);
+                assert.equal(pending(f).length,1);
+                if(terminate){
+                  process.kill(worker,'SIGKILL');
+                  await waitFor(()=>!live(worker),'killed worker');
+                  assert.equal(pending(f).length,1);
+                  invoke('after',f,['task','add','--title','Synthetic recovery'],env);
+                } else {
+                  const later=(await invokeAsync('after',f,args(100),env)).out;
+                  assert.equal(pending(f).length,2);
+                  writeFileSync(join(f.trace,'release'),'');
+                  assert.deepEqual(await allWorkers(f),[worker]);
+                  assert.equal(JSON.parse(invoke('after',f,['history','--limit','20'],env).stdout)
+                    .filter(v=>v.message.includes('记录了 1 条训练')).length,2);
+                  assert.ok(readFileSync(join(f.ws,later.file),'utf8').includes(later.record.id));
+                }
+                assert.deepEqual(processList(parent,worker),[]);
+                const history=JSON.parse(invoke('after',f,['history','--limit','20'],env).stdout);
+                const records=history.filter(v=>v.message.includes('记录了 1 条训练'));
+                assert.equal(records.length,terminate?1:2);
+                const git=spawnSync('git',['--git-dir',join(f.ws,'.kaitu','history.git'),'show',records.at(-1).oid+':'+out.file],
+                  {encoding:'utf8',env});
+                assert.equal(git.status,0,git.stderr);
+                assert.ok(git.stdout.includes(out.record.id));
+                assert.deepEqual(pending(f),[]);
+                console.log('C9_HANDOFF',JSON.stringify({terminate,parent,worker,during,after:[],checkedWith:process.platform==='win32'?'Get-Process':'proc'}));
+              } finally {rmSync(f.root,{recursive:true,force:true});}
+            }
+          }
+          C9_SCRIPT_2
+          cat > "$work/stage.mjs" <<'C9_SCRIPT_3'
+          import { join, resolve } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const source = resolve(process.argv[2]);
+          const { stageCli } = await import(pathToFileURL(join(source, 'packages/desktop/test/stage-cli.mjs')).href);
+          console.log(await stageCli(join(source, 'c7-payload')));
+          C9_SCRIPT_3
+          export HOME="$work/build-home" USERPROFILE="$work/build-home" APPDATA="$work/build-home" LOCALAPPDATA="$work/build-home"
+          export XDG_CACHE_HOME="$work/build-home/cache" XDG_CONFIG_HOME="$work/build-home/config" XDG_DATA_HOME="$work/build-home/data"
+          python "$work/seed.py" "$PWD/before"
+          for revision in before after; do
+            (cd "$revision" && pnpm install --frozen-lockfile && pnpm build)
+            node "$work/stage.mjs" "$revision"
+          done
+          node "$work/bench.mjs" "$work" "$PWD/before" "$PWD/after"
+          rm -rf "$work" before after
