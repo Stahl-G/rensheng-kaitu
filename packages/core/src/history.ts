@@ -9,6 +9,7 @@ import { quarantineBankContent } from "./bank-mail.js";
 import { KaituError } from "./errors.js";
 import { historyGitFs as gitFs, withHistoryLock } from "./history-lock.js";
 import { HISTORY_MARKER } from "./history-ownership.js";
+import { localStateRoot } from "./local-state.js";
 import { batchOverview, refreshOverview } from "./overview.js";
 import {
   type ProjectionManifest,
@@ -17,6 +18,7 @@ import {
   projectionUnchanged,
 } from "./projection-cache.js";
 import { isUserProfile, placeholderOriginal } from "./sync-files.js";
+import { isICloudPath, isSyncFolderPath, otherSyncDirectories } from "./sync-location.js";
 import { isoInZone } from "./time.js";
 import type { Workspace } from "./workspace.js";
 
@@ -446,6 +448,152 @@ export function hasPendingRecordVersions(ws: Workspace): boolean {
   return pendingRecordFiles(pendingRecordDirectory(ws)).length > 0;
 }
 
+type RecordWorker = { token: string; pid: number; started: number; running: boolean };
+type LaunchRecordWorker = (token: string) => number | undefined;
+
+function recordWorkerPath(directory: string): string {
+  return join(directory, "worker.json");
+}
+
+function readRecordWorker(directory: string): RecordWorker | undefined {
+  try {
+    const owner = JSON.parse(fs.readFileSync(recordWorkerPath(directory), "utf8")) as RecordWorker | null;
+    if (
+      owner &&
+      typeof owner.token === "string" &&
+      Number.isSafeInteger(owner.pid) &&
+      owner.pid > 0 &&
+      Number.isFinite(owner.started)
+    )
+      return owner;
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function writeRecordWorker(directory: string, owner: RecordWorker): void {
+  const path = recordWorkerPath(directory);
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+    fs.renameSync(temporary, path);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+function recordWorkerDir(directory: string): string {
+  return join(directory, "worker");
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+/** The queue lock orders enqueue, launch reservations and the worker's final empty check. */
+async function launchRecordWorkerLocked(ws: Workspace, directory: string, launch: LaunchRecordWorker) {
+  try {
+    if (!pendingRecordFiles(directory).length) return;
+    const owner = readRecordWorker(directory);
+    const spawn = () => {
+      const token = randomUUID();
+      const pid = launch(token);
+      if (pid) writeRecordWorker(directory, { token, pid, started: Date.now(), running: false });
+    };
+    // Bridge the time between spawn and startup. A running worker's OS lock
+    // distinguishes it from a stale reservation even if its PID was recycled.
+    if (owner?.running) {
+      await withHistoryLock(recordWorkerDir(directory), ws.root, async () => spawn(), 0);
+    } else {
+      const age = owner ? Date.now() - owner.started : Number.POSITIVE_INFINITY;
+      if (!(owner && age >= 0 && age < 30_000 && processAlive(owner.pid))) spawn();
+    }
+  } catch {
+    // A busy worker is already draining. Any launch failure leaves the queue durable.
+  }
+}
+
+export async function startPendingRecordWorker(ws: Workspace, launch: LaunchRecordWorker): Promise<void> {
+  if (!hasPendingRecordVersions(ws)) return;
+  const directory = pendingRecordDirectory(ws);
+  await withHistoryLock(directory, ws.root, () => launchRecordWorkerLocked(ws, directory, launch));
+}
+
+function decodePendingRecordVersion(text: string) {
+  const job = JSON.parse(text) as PendingRecordVersion | null;
+  if (
+    !job ||
+    typeof job.file !== "string" ||
+    typeof job.bytes !== "string" ||
+    typeof job.line !== "string" ||
+    typeof job.message !== "string" ||
+    !Number.isSafeInteger(job.mode) ||
+    job.mode < 0 ||
+    !Number.isFinite(new Date(job.time).getTime()) ||
+    typeof job.time !== "number"
+  )
+    throw new KaituError("待存记录的内容无效", "INVALID_RECORD");
+  const bytes = Buffer.from(job.bytes, "base64");
+  const line = Buffer.from(job.line);
+  if (bytes.toString("base64") !== job.bytes || !job.line.endsWith("\n") || !bytes.includes(line))
+    throw new KaituError("待存记录的内容无效", "INVALID_RECORD");
+  const record = JSON.parse(job.line) as { id?: unknown } | null;
+  if (!record || typeof record.id !== "string" || !record.id || job.line.slice(0, -1).includes("\n"))
+    throw new KaituError("待存记录的内容无效", "INVALID_RECORD");
+  return { job, bytes, line };
+}
+
+function canonicalPendingPath(path: string): string {
+  for (let parent = path; ; parent = dirname(parent)) {
+    try {
+      return resolve(fs.realpathSync(parent), relative(parent, path));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === dirname(parent)) throw error;
+    }
+  }
+}
+
+function quarantinePendingJob(ws: Workspace, path: string): void {
+  const inside = (root: string, target: string) => {
+    const rel = relative(root, target);
+    return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
+  };
+  try {
+    const blocked = [fs.realpathSync(ws.root), ...otherSyncDirectories().map(canonicalPendingPath)];
+    const bases = [localStateRoot(), localStateRoot({ ...process.env, KAITU_LOCAL_STATE_DIR: undefined })];
+    const folder = bases
+      .map((base) => canonicalPendingPath(join(base, "pending-versions-quarantine")))
+      .find(
+        (candidate) =>
+          !isSyncFolderPath(candidate) &&
+          !isICloudPath(candidate) &&
+          !blocked.some((root) => inside(root, candidate)),
+      );
+    if (!folder) throw new KaituError("本机状态目录位于同步位置", "OUT_OF_SCOPE");
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const target = join(folder, `${randomUUID()}-${basename(path)}`);
+    try {
+      fs.renameSync(path, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV" || !fs.lstatSync(path).isFile()) throw error;
+      fs.copyFileSync(path, target, fs.constants.COPYFILE_EXCL);
+      syncPath(target);
+      syncPath(folder, true);
+      fs.unlinkSync(path);
+    }
+    console.warn(`无法读取待存版本，已移至 ${target}`);
+  } catch {
+    // Leave the original intact if no safe local destination is writable.
+    console.warn(`无法隔离待存版本，原件保留在 ${path}`);
+  }
+}
+
 function syncPath(path: string, directory = false): void {
   // Windows does not support opening an ordinary directory for fsync.
   if (directory && process.platform === "win32") return;
@@ -462,10 +610,11 @@ export async function queueRecordVersion<T extends { file: string; record: objec
   ws: Workspace,
   message: string,
   write: () => T,
+  launch?: LaunchRecordWorker,
 ): Promise<{ entry: T; queued: boolean }> {
   const directory = pendingRecordDirectory(ws);
-  return withHistoryLock(directory, ws.root, async () =>
-    withSnapshotWrites(ws, () => {
+  return withHistoryLock(directory, ws.root, async () => {
+    const result = withSnapshotWrites(ws, () => {
       const entry = write();
       if (!writeScope.getStore()?.files.has(entry.file)) return { entry, queued: false };
       try {
@@ -492,8 +641,10 @@ export async function queueRecordVersion<T extends { file: string; record: objec
       } catch {
         throw new KaituError("记录已写入，无法登记待存版本，请运行 kaitu snapshot", "VERSION_SAVE_FAILED");
       }
-    }),
-  );
+    });
+    if (launch) await launchRecordWorkerLocked(ws, directory, launch);
+    return result;
+  });
 }
 
 export class DeferredSnapshot {
@@ -559,35 +710,92 @@ export class DeferredSnapshot {
     }
   }
 
-  /** Resume CLI deliveries under the same lock that publishes Git index and refs. */
-  static async drainRecordVersions(ws: Workspace): Promise<void> {
+  /** Both queue publication and the empty-check below take the short queue lock. */
+  static async runRecordVersionWorker(ws: Workspace, token: string): Promise<void> {
+    const directory = pendingRecordDirectory(ws);
+    await withHistoryLock(recordWorkerDir(directory), ws.root, async () => {
+      const owns = await withHistoryLock(directory, ws.root, async () => {
+        const owner = readRecordWorker(directory);
+        if (owner?.token !== token || owner.pid !== process.pid) return false;
+        writeRecordWorker(directory, { ...owner, running: true });
+        return true;
+      });
+      if (!owns) return;
+      const relinquish = () => {
+        if (readRecordWorker(directory)?.token === token)
+          fs.rmSync(recordWorkerPath(directory), { force: true });
+      };
+      const seen = new Set<string>();
+      try {
+        for (;;) {
+          await DeferredSnapshot.drainRecordVersions(ws, seen);
+          const more = await withHistoryLock(directory, ws.root, async () => {
+            if (pendingRecordFiles(directory).some((name) => !seen.has(name))) return true;
+            relinquish();
+            return false;
+          });
+          if (!more) return;
+        }
+      } catch (error) {
+        await withHistoryLock(directory, ws.root, async () => relinquish());
+        throw error;
+      }
+    });
+  }
+
+  /** Attempt each delivery at most once per pass under the history publisher's lock. */
+  static async drainRecordVersions(ws: Workspace, seen = new Set<string>()): Promise<void> {
     if (!hasPendingRecordVersions(ws)) return;
     await lockHistory(ws, async () => {
       const directory = pendingRecordDirectory(ws);
-      for (let names = pendingRecordFiles(directory); names.length; names = pendingRecordFiles(directory)) {
+      const names = pendingRecordFiles(directory).filter((name) => !seen.has(name));
+      for (let start = 0; start < names.length; start += 32) {
         const repo = { fs: gitFs, dir: ws.root, gitdir: historyDirectory(ws), cache: {} };
         const head = await headOid(ws);
         const headBytes = new Map<string, Buffer>();
         const paths: string[] = [];
         const snapshots: DeferredSnapshot[] = [];
-        for (const name of names) {
+        for (const name of names.slice(start, start + 32)) {
+          seen.add(name);
           const path = join(directory, name);
-          const job = JSON.parse(fs.readFileSync(path, "utf8")) as PendingRecordVersion;
-          const bytes = Buffer.from(job.bytes, "base64");
-          const line = Buffer.from(job.line);
-          if (!line.length || !bytes.includes(line) || !Number.isFinite(job.time))
-            throw new KaituError("待存记录的内容无效", "INVALID_RECORD");
-          const stat = Object.assign(fs.statSync(path), {
-            mode: job.mode,
-            size: bytes.length,
-            mtime: new Date(0),
-            ctime: new Date(0),
-            mtimeMs: 0,
-            ctimeMs: 0,
-          });
-          const captured = new Map([[job.file, { bytes, stat }]]);
-          const snapshot = new DeferredSnapshot(ws, job.message, new Date(job.time), [job.file], captured);
-          if (!snapshot.writtenFiles.length) return;
+          const metadata = fs.lstatSync(path);
+          if (!metadata.isFile()) {
+            quarantinePendingJob(ws, path);
+            continue;
+          }
+          const text = fs.readFileSync(path, "utf8");
+          let delivery: ReturnType<typeof decodePendingRecordVersion>;
+          let snapshot: DeferredSnapshot;
+          try {
+            delivery = decodePendingRecordVersion(text);
+            const { job, bytes } = delivery;
+            const stat = Object.assign(metadata, {
+              mode: job.mode,
+              size: bytes.length,
+              mtime: new Date(0),
+              ctime: new Date(0),
+              mtimeMs: 0,
+              ctimeMs: 0,
+            });
+            const captured = new Map([[job.file, { bytes, stat }]]);
+            snapshot = new DeferredSnapshot(ws, job.message, new Date(job.time), [job.file], captured);
+          } catch (error) {
+            if (
+              !(error instanceof SyntaxError) &&
+              !(
+                error instanceof KaituError &&
+                ["BAD_ARGS", "INVALID_RECORD", "OUT_OF_SCOPE"].includes(error.code)
+              )
+            )
+              throw error;
+            quarantinePendingJob(ws, path);
+            continue;
+          }
+          if (!snapshot.writtenFiles.length) {
+            fs.unlinkSync(path);
+            continue;
+          }
+          const { job, line } = delivery;
           if (head && !headBytes.has(job.file)) {
             try {
               headBytes.set(
@@ -615,12 +823,9 @@ export class DeferredSnapshot {
           const data = overview.files.get("OVERVIEW.md");
           if (data) tail.files.set("OVERVIEW.md", data);
         }
-        const versions = await DeferredSnapshot.saveLocked(ws, snapshots, snapshots.length);
-        for (let i = 0; i < paths.length; i++) {
-          const path = paths[i];
-          if (path && versions[i]) fs.unlinkSync(path);
-        }
-        if (versions.some((version) => !version)) return;
+        await DeferredSnapshot.saveLocked(ws, snapshots, snapshots.length);
+        // A successful no-op (unchanged tree or ignored path) is terminal as well.
+        for (const path of paths) fs.unlinkSync(path);
       }
     });
   }

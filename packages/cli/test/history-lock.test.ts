@@ -2,11 +2,19 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { history, initWorkspace } from "@kaitu/core";
+import {
+  DeferredSnapshot,
+  addRecord,
+  history,
+  initWorkspace,
+  localStateRoot,
+  queueRecordVersion,
+  snapshot,
+} from "@kaitu/core";
 import { expect, it } from "vitest";
 
 const exec = promisify(execFile);
@@ -67,7 +75,9 @@ function processExists(pid: number): boolean {
 
 function pending(root: string): string[] {
   const directory = join(root, ".kaitu/pending-versions");
-  return existsSync(directory) ? readdirSync(directory).filter((file) => file.endsWith(".json")) : [];
+  return existsSync(directory)
+    ? readdirSync(directory).filter((file) => /^\d{16}-[a-f0-9-]+\.json$/.test(file))
+    : [];
 }
 
 async function savedVersions(ws: Awaited<ReturnType<typeof initWorkspace>>, receipts: Receipt[]) {
@@ -220,6 +230,77 @@ it("另一个进程反复盘点状态时，并发保存的路径都留在版本�
       child.kill("SIGKILL");
       await closed;
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+async function queuedWorkouts(root: string) {
+  const ws = await initWorkspace(root, { timeZone: "UTC" });
+  const entries = [];
+  for (const month of ["2024-01", "2024-02"]) {
+    const { entry, queued } = await queueRecordVersion(ws, `合成训练 ${month}`, () =>
+      addRecord(ws, "workout", {
+        exercise: "慢跑",
+        modality: "cardio",
+        duration_min: 20,
+        ts: `${month}-10T12:00:00Z`,
+      }),
+    );
+    expect(queued).toBe(true);
+    entries.push(entry);
+  }
+  const directory = join(root, ".kaitu/pending-versions");
+  const first = pending(root).sort()[0];
+  if (!first) throw new Error("未登记待存训练");
+  return { ws, first: join(directory, first), entries };
+}
+
+it("首项没有可版本化的文件时移除该项并继续补存", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kaitu-history-no-files-"));
+  try {
+    const { ws, first, entries } = await queuedWorkouts(root);
+    const discarded = JSON.parse(readFileSync(first, "utf8"));
+    writeFileSync(first, JSON.stringify({ ...discarded, file: "USER.md" }));
+    await DeferredSnapshot.drainRecordVersions(ws);
+    expect(pending(root)).toEqual([]);
+    const versions = (await history(ws)).filter((value) => value.message.startsWith("合成训练"));
+    expect(versions).toHaveLength(1);
+    expect(await changedFiles(root, versions[0]?.oid as string)).toEqual([entries[1]?.file]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("无版本的忽略项不会留在待存目录或挡住下一项", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kaitu-history-no-version-"));
+  try {
+    const { ws, entries } = await queuedWorkouts(root);
+    ws.writeText(".gitignore", `${ws.readText(".gitignore")}\n${entries[0]?.file}\n`);
+    await DeferredSnapshot.drainRecordVersions(ws);
+    expect(pending(root)).toEqual([]);
+    const versions = (await history(ws)).filter((value) => value.message.startsWith("合成训练"));
+    expect(versions.map(({ message }) => message.trim())).toEqual(["合成训练 2024-02"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("坏待存文件原样隔离到本机状态，正常记录和后续保存继续", async () => {
+  const root = mkdtempSync(join(tmpdir(), "kaitu-history-invalid-job-"));
+  const folder = join(localStateRoot(), "pending-versions-quarantine");
+  try {
+    const { ws, first } = await queuedWorkouts(root);
+    const corrupt = Buffer.from("invalid pending version\n");
+    writeFileSync(first, corrupt);
+    ws.writeText("notes.md", "合成原文\n");
+    const version = await snapshot(ws, "保存合成原文");
+    expect(version).toBeTruthy();
+    expect(pending(root)).toEqual([]);
+    expect((await history(ws)).some(({ message }) => message.trim() === "合成训练 2024-02")).toBe(true);
+    const archived = readdirSync(folder).find((name) => name.endsWith(basename(first)));
+    expect(archived).toBeDefined();
+    expect(readFileSync(join(folder, archived as string))).toEqual(corrupt);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
