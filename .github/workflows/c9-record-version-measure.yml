@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 50ae5dc396722ed0a986aa50b54c0056355ce732
+          ref: d81e43dfaf4f47b8fafd7addcaa2da6f2d659dda
           path: after
           persist-credentials: false
       - uses: pnpm/action-setup@v4
