@@ -180,7 +180,8 @@ it("同时保存的原文都进入真实版本，搬往同步目录期间的写�
   } finally {
     resume.resolve();
   }
-  expect((await moving).status).toBe(200);
+  const moved = await moving;
+  expect(moved.status, moved.status === 200 ? undefined : await moved.text()).toBe(200);
   expect(ws.root).toBe(target);
   const response = await saving;
   expect(response.status).toBe(200);
@@ -493,7 +494,8 @@ it("AI整理等待不挡任务，恢复后旧草稿不落盘，重试草稿可�
   }
   expect((await pending).status).toBe(409);
   expect(readOnboardingMatter(ws, source).draft).toBeNull();
-  expect((await post("product/onboardingMatterOrganize", [source])).status).toBe(200);
+  const organized = await post("product/onboardingMatterOrganize", [source]);
+  expect(organized.status, organized.status === 200 ? undefined : await organized.text()).toBe(200);
   expect(readOnboardingMatter(ws, source).draft).toMatchObject(answer);
   expect(background).toHaveBeenCalledTimes(2);
   expect(background).toHaveBeenNthCalledWith(1, undefined, { textOnly: true });
