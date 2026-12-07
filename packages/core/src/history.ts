@@ -452,7 +452,7 @@ type RecordWorker = { token: string; pid: number; started: number; running: bool
 type LaunchRecordWorker = (token: string) => number | undefined;
 
 function recordWorkerPath(directory: string): string {
-  return join(directory, "worker.json");
+  return `${directory}-worker.json`;
 }
 
 function readRecordWorker(directory: string): RecordWorker | undefined {
@@ -471,11 +471,17 @@ function readRecordWorker(directory: string): RecordWorker | undefined {
   }
 }
 
-function writeRecordWorker(directory: string, owner: RecordWorker): void {
+function writeRecordWorker(directory: string, owner: RecordWorker, fresh = false): void {
   const path = recordWorkerPath(directory);
+  const contents = JSON.stringify(owner);
+  if (fresh) {
+    // All readers take the queue lock, and a damaged reservation has no owner.
+    fs.writeFileSync(path, contents, { flag: "wx", mode: 0o600 });
+    return;
+  }
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(temporary, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+    fs.writeFileSync(temporary, contents, { flag: "wx", mode: 0o600 });
     fs.renameSync(temporary, path);
   } finally {
     fs.rmSync(temporary, { force: true });
@@ -483,7 +489,7 @@ function writeRecordWorker(directory: string, owner: RecordWorker): void {
 }
 
 function recordWorkerDir(directory: string): string {
-  return join(directory, "worker");
+  return `${directory}-worker`;
 }
 
 function processAlive(pid: number): boolean {
@@ -497,14 +503,20 @@ function processAlive(pid: number): boolean {
 }
 
 /** The queue lock orders enqueue, launch reservations and the worker's final empty check. */
-async function launchRecordWorkerLocked(ws: Workspace, directory: string, launch: LaunchRecordWorker) {
+async function launchRecordWorkerLocked(
+  ws: Workspace,
+  directory: string,
+  launch: LaunchRecordWorker,
+  queued = false,
+) {
   try {
-    if (!pendingRecordFiles(directory).length) return;
-    const owner = readRecordWorker(directory);
+    if (!queued && !pendingRecordFiles(directory).length) return;
+    const fresh = !fs.lstatSync(recordWorkerPath(directory), { throwIfNoEntry: false });
+    const owner = fresh ? undefined : readRecordWorker(directory);
     const spawn = () => {
       const token = randomUUID();
       const pid = launch(token);
-      if (pid) writeRecordWorker(directory, { token, pid, started: Date.now(), running: false });
+      if (pid) writeRecordWorker(directory, { token, pid, started: Date.now(), running: false }, fresh);
     };
     // Bridge the time between spawn and startup. A running worker's OS lock
     // distinguishes it from a stale reservation even if its PID was recycled.
@@ -642,7 +654,7 @@ export async function queueRecordVersion<T extends { file: string; record: objec
         throw new KaituError("记录已写入，无法登记待存版本，请运行 kaitu snapshot", "VERSION_SAVE_FAILED");
       }
     });
-    if (launch) await launchRecordWorkerLocked(ws, directory, launch);
+    if (launch) await launchRecordWorkerLocked(ws, directory, launch, result.queued);
     return result;
   });
 }
