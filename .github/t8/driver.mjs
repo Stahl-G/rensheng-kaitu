@@ -156,8 +156,9 @@ try {
   };
   if (scenario==="keyboard") {
     const support=JSON.parse(fs.readFileSync(path.join(process.env.T8_STAGE,"browser.json"),"utf8"));
+    process.env.PLAYWRIGHT_BROWSERS_PATH=path.join(process.env.T8_STAGE,"browsers");
     const {chromium}=createRequire(import.meta.url)(support.module);
-    browser=await chromium.launch({executablePath:support.executable,headless:true});
+    browser=await chromium.launch({headless:true});
     const page=await browser.newPage({locale:"zh-CN"});
     page.setDefaultTimeout(12000);
     await page.route("**/*",route=>new URL(route.request().url()).origin===ui.url?route.continue():route.abort());

@@ -75,11 +75,6 @@ try {
   assert.equal(manifest.jsonl_sha256_path_nul_bytes_nul,hash);
   run(process.execPath,["--input-type=module","-e",'import { initWorkspace } from "./packages/core/dist/index.js"; await initWorkspace(process.argv[1]);',small]);
   for (const side of ["before","after"]) sample(0,0,true,"keyboard",side);
-  for (const scenario of ["unconfigured","leave","connection","workspace","exit","idle-timeout","crash"])
-    sample(0,0,true,scenario,"after");
-  for(let round=1;round<=10;round++) {
-    for(const side of (round%2?["before","after"]:["after","before"])) sample(round,2000,true,"",side);
-  }
   const signatures=new Set(rows.map(x=>x.signature));
   if(rows.length) {
     const mark=JSON.parse(rows[0].signature);

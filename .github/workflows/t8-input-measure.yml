@@ -1,4 +1,4 @@
-name: T8 onboarding input measurement
+name: T8 Windows keyboard measurement
 on:
   push:
     branches: [codex/1207b33-t8-input-measure]
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
@@ -32,6 +32,10 @@ jobs:
       - run: node .github/t8/prepare.mjs after
       - shell: bash
         run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock --prefix "$RUNNER_TEMP/t8-staging/tools" playwright-core@1.62.1
+      - shell: pwsh
+        run: |
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 't8-staging/browsers'
+          node (Join-Path $env:RUNNER_TEMP 't8-staging/tools/node_modules/playwright-core/cli.js') install --only-shell chromium
       - run: node .github/t8/runner.mjs
       - if: always()
         run: node .github/t8/prepare.mjs clean

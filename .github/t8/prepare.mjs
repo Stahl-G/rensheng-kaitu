@@ -25,14 +25,7 @@ if(process.argv[2]==="before"){
 }else if(process.argv[2]==="after"){
   fs.cpSync(assets,path.join(root,"before-web"),{recursive:true});
   for(const [i,file] of sources.entries())fs.copyFileSync(path.join(root,"source-"+i),file);
-  const locations = process.platform==="win32"?[
-    path.join(process.env.ProgramFiles??"C:\\Program Files","Google","Chrome","Application","chrome.exe"),
-    path.join(process.env["ProgramFiles(x86)"]??"C:\\Program Files (x86)","Google","Chrome","Application","chrome.exe"),
-    path.join(process.env["ProgramFiles(x86)"]??"C:\\Program Files (x86)","Microsoft","Edge","Application","msedge.exe"),
-  ]:["/usr/bin/google-chrome","/usr/bin/google-chrome-stable","/usr/bin/chromium"];
-  const executable=locations.find(file=>fs.existsSync(file));
-  assert.ok(executable,"Hosted Chromium was not found");
-  fs.writeFileSync(path.join(root,"browser.json"),JSON.stringify({executable,module:browserRoot}));
+  fs.writeFileSync(path.join(root,"browser.json"),JSON.stringify({module:browserRoot}));
 }else if(process.argv[2]==="clean"){
   fs.rmSync(root,{recursive:true,force:true});
 }
