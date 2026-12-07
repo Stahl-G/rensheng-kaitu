@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { templateDir } from "./assets.js";
 import { KaituError } from "./errors.js";
 import { snapshot } from "./history.js";
-import { type ModuleDef, listRecordTypes } from "./modules.js";
+import { type ModuleDef, listRecordTypes, moduleAtDirectory } from "./modules.js";
 import { type StoredRecord, type WriteOptions, addRecord, readRecords, updateRecord } from "./records.js";
 import { localDate, parseTs } from "./time.js";
 import type { Workspace } from "./workspace.js";
@@ -164,7 +164,16 @@ export function cancelTask(ws: Workspace, id: string, options: TaskWriteOptions 
 }
 
 export function ensureTaskModule(ws: Workspace): void {
-  if (!ws.exists("me/module.json") || listRecordTypes(ws).some((ref) => ref.type === "task")) return;
+  if (!ws.exists("me/module.json")) return;
+  if (!ws.conflictCopy("me")) {
+    try {
+      const records = moduleAtDirectory(ws, "me")?.def.records;
+      if (records && Object.hasOwn(records, "task")) return;
+    } catch {
+      // 如模块清单一样跳过暂不可读或不合法的定义，由旧工作区维护流程处理。
+    }
+  }
+  if (listRecordTypes(ws).some((ref) => ref.type === "task")) return;
   const module = ws.readJson<ModuleDef>("me/module.json");
   const template: ModuleDef = JSON.parse(readFileSync(join(templateDir(), "me/module.json"), "utf8"));
   const task = template.records?.task;
