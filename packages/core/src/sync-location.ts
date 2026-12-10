@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { stateBinding } from "./state-binding.js";
 
@@ -97,7 +97,9 @@ export function otherSyncDirectories(home = process.env.HOME || homedir()): stri
 }
 
 function real(path: string): string {
-  return existsSync(path) ? realpathSync(path) : resolve(path);
+  let parent = resolve(path);
+  while (!existsSync(parent) && dirname(parent) !== parent) parent = dirname(parent);
+  return resolve(realpathSync(parent), relative(parent, resolve(path)));
 }
 
 export function isICloudPath(root: string, home = process.env.HOME || homedir()): boolean {

@@ -1,6 +1,6 @@
 import { readdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { type Workspace, fileImportSources, parseFrontmatter } from "@kaitu/core";
+import { KaituError, type Workspace, fileImportSources, parseFrontmatter } from "@kaitu/core";
 import type {
   SkillCandidate,
   SkillContext,
@@ -102,6 +102,7 @@ export class KaituSkillProvider implements SkillProvider {
           result.push({ ...summary, rank: 300, locator: file });
         }
       } catch (error) {
+        if (error instanceof KaituError && error.code === "CLOUD_UNAVAILABLE") continue;
         console.warn(`[kaitu] 忽略技能 ${file}：${(error as Error).message}`);
       }
     }
@@ -128,18 +129,20 @@ export class KaituSkillProvider implements SkillProvider {
         })
         .join("\n");
     };
-    let previous = stamp();
-    const timer = setInterval(() => {
+    let previous: string | undefined;
+    const refresh = (initial = false) => {
       try {
         const next = stamp();
         if (next !== previous) {
           previous = next;
-          control.invalidate();
+          if (!initial) control.invalidate();
         }
       } catch (error) {
         console.warn(`[kaitu] 刷新技能目录失败：${(error as Error).message}`);
       }
-    }, 1000);
+    };
+    refresh(true);
+    const timer = setInterval(refresh, 1000);
     timer.unref();
     control.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
   }

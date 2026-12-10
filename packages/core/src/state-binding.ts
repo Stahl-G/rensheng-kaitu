@@ -17,7 +17,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KaituError } from "./errors.js";
 import { localStateRoot } from "./local-state.js";
-import { readWorkspaceConfig } from "./sync-files.js";
+import { assertCloudDownloaded, readWorkspaceConfig } from "./sync-files.js";
+import { isSyncFolderPath } from "./sync-location.js";
 
 interface Binding {
   id: string;
@@ -124,10 +125,7 @@ function cloudMode(root: string): Binding["mode"] {
     inside(canonical(join(home, "Library/Mobile Documents/com~apple~CloudDocs")), canonical(root))
   )
     return "icloud";
-  const parts = canonical(root).split(sep);
-  return parts.some((part) => /^(?:GoogleDrive(?:-|$)|My Drive$|我的云端硬盘$|我的雲端硬碟$)/i.test(part))
-    ? "drive"
-    : "local";
+  return isSyncFolderPath(canonical(root)) ? "drive" : "local";
 }
 export function stateBinding(root: string, icloud?: boolean): Binding {
   const file = bindingFile(root);
@@ -144,7 +142,7 @@ export function stateBinding(root: string, icloud?: boolean): Binding {
     return { id: "", root: canonical(root), state, realState: canonical(state), mode, migrating: false };
   if (!inside(canonical(root), realpathSync(config)))
     throw new KaituError("工作区配置不能指向外部文件", "OUT_OF_SCOPE");
-  const legacy = readWorkspaceConfig(root, icloud).state_dir;
+  const legacy = readWorkspaceConfig(root, icloud || mode !== "local").state_dir;
   if (legacy !== undefined) {
     if (typeof legacy !== "string" || !isAbsolute(legacy))
       throw new KaituError("state_dir 必须是本机绝对路径", "INVALID_STATE_DIR");
@@ -267,6 +265,7 @@ export function migrateWorkspaceState(root: string): void {
     const info = lstatSync(path);
     if (!info.isDirectory() && !info.isFile())
       throw new KaituError("旧状态包含非普通文件", "INVALID_STATE_DIR");
+    if (info.isFile() && binding.mode !== "local") assertCloudDownloaded(path);
     if (info.isDirectory()) for (const name of readdirSync(path)) check(join(path, name));
   };
   const entries = readdirSync(source).filter((name) => name !== "config.json");

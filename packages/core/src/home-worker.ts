@@ -87,8 +87,12 @@ async function build(request: Request) {
       }
       parentPort?.postMessage({ data, presentation, ...metadata, generation });
     }
-  } catch {
-    parentPort?.postMessage({ error: "首页读取失败", generation });
+  } catch (error) {
+    parentPort?.postMessage({
+      error:
+        error instanceof KaituError && error.code === "CLOUD_UNAVAILABLE" ? error.message : "首页读取失败",
+      generation,
+    });
   }
 }
 type OverviewQuery = { kind: "full-overview"; root: string; id: number };

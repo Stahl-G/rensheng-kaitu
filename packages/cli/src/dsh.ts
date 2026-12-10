@@ -2,12 +2,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KaituError, type Workspace } from "@kaitu/core";
+import { DSH_PATCH_END as END, KaituError, DSH_PATCH_START as START, type Workspace } from "@kaitu/core";
 
 const DSH_VERSION = "0.2.2-rc.4";
-const START = "# kaitu:start（由 kaitu dsh --install 维护）";
-const END = "# kaitu:end";
-
 const defaultPlugin = () => fileURLToPath(new URL("../../dsh-plugin/dist/index.js", import.meta.url));
 
 function entry(

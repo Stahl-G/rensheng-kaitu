@@ -25,13 +25,13 @@ const previousInstructions: Record<string, readonly string[]> = {
   me: ["782a080506f685caa497a52417adae5f5bfd3402ebb581ccd91e175eaca7b783"], // v0.1.0-rc.3
 };
 
-function templateFiles(directory: string): Map<string, Buffer> {
-  const files = new Map<string, Buffer>();
+function relativeFiles(directory: string): string[] {
+  const files: string[] = [];
   function walk(path: string) {
     for (const entry of readdirSync(join(directory, path), { withFileTypes: true })) {
       const file = path ? `${path}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(file);
-      else files.set(file, readFileSync(join(directory, file)));
+      else if (entry.isFile()) files.push(file);
     }
   }
   walk("");
@@ -63,7 +63,8 @@ export async function upgradeWorkspace(ws: Workspace, options: { dryRun?: boolea
     return { templateVersion: version, changes: [...writes.keys()], version: null };
   }
   if (!options.dryRun) ws.assertDownloaded();
-  const files = templateFiles(templateDir());
+  const template = templateDir();
+  const files = new Map(relativeFiles(template).map((file) => [file, readFileSync(join(template, file))]));
   const deletes: string[] = [];
   for (const [file, bytes] of files) {
     if (!file.endsWith("/module.json") || file.split("/").length !== 2) continue;
@@ -128,7 +129,7 @@ export async function upgradeWorkspace(ws: Workspace, options: { dryRun?: boolea
         if (!ws.exists(target) || !ws.readBytes(target).equals(bytes)) writes.set(target, bytes);
       }
       if (ws.exists(directory)) {
-        for (const path of templateFiles(ws.resolve(directory)).keys()) {
+        for (const path of relativeFiles(ws.resolve(directory))) {
           const file = `${directory}/${path}`;
           if (!desired.has(file)) deletes.push(file);
         }

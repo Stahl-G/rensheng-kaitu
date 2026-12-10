@@ -12,7 +12,11 @@ const progressOnly = process.env.KAITU_BACKUP_PROGRESS === "1";
 const { state } = progressOnly ? { state: null } : desktopPaths();
 process.env.KAITU_HOST_RESOURCES = process.resourcesPath;
 const embedded = process.env.KAITU_EMBEDDED_AI === "1";
-if (state) process.env.DSH_HOME = state;
+if (state) {
+  if (process.env.DSH_HOME && process.env.DSH_HOME !== state)
+    process.env.KAITU_INSTALLED_DSH_HOME ??= process.env.DSH_HOME;
+  process.env.DSH_HOME = state;
+}
 app.setName("人生开图");
 // Do not await Electron readiness at module top level: ready follows ESM evaluation.
 if (progressOnly) {

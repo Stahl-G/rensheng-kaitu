@@ -28,7 +28,7 @@ import {
   placeholderOriginal as placeholderName,
   syncInventory,
 } from "./sync-files.js";
-import { isICloudPath } from "./sync-location.js";
+import { type SyncMode, isICloudPath, isSyncFolderPath } from "./sync-location.js";
 import { ensureTaskModule } from "./tasks.js";
 import { assertTimeZone } from "./time.js";
 
@@ -51,9 +51,10 @@ export function stateDirectory(root: string, icloud?: boolean): string {
 
 export function migrateHistory(root: string, icloud?: boolean): void {
   const old = join(root, ".git");
-  const target = join(stateDirectory(root, icloud), "history.git");
   if (!existsSync(join(root, STATE_DIR, "config.json")) || !existsSync(old)) return;
-  if (!ownsLegacyHistory(old)) return;
+  const binding = stateBinding(root, icloud);
+  if (!ownsLegacyHistory(old, binding.mode !== "local" || isSyncFolderPath(root))) return;
+  const target = join(binding.state, "history.git");
   if (existsSync(target)) {
     throw new KaituError(`发现两个版本库，请先核对 ${old} 与 ${target}，未改动历史`, "HISTORY_MIGRATION");
   }
@@ -122,10 +123,16 @@ export class Workspace {
   }
 
   set root(value: string) {
+    let mode: SyncMode;
+    try {
+      mode = stateBinding(value).mode;
+    } catch (error) {
+      if (!(error instanceof KaituError) || error.code !== "CLOUD_UNAVAILABLE") throw error;
+      mode = "drive";
+    }
     this.location = value;
-    const mode = stateBinding(value).mode;
     this.icloud = isICloudPath(value) || mode === "icloud";
-    this.cloud = this.icloud || mode === "drive";
+    this.cloud = this.icloud || mode === "drive" || isSyncFolderPath(value);
     this.unread.clear();
     this.parsed.clear();
     this.zone = null;
@@ -138,6 +145,7 @@ export class Workspace {
     this.root = resolve(root);
     if (options.deferOverview) holdOverview(this);
     if (options.maintain === false) return;
+    if (this.isUnavailable(".kaitu/config.json")) return;
     try {
       const state = stateDirectory(this.root, this.icloud);
       migrateWorkspaceState(this.root);
@@ -284,8 +292,10 @@ export class Workspace {
   }
 
   isUnavailable(rel: string): boolean {
-    if (!this.cloud || (rel.startsWith(".kaitu/") && rel !== ".kaitu/config.json")) return false;
-    const pending = isEvictedICloudFile(this.resolve(rel, { internal: true }));
+    if (!this.cloud) return false;
+    const path = this.resolve(rel, { internal: true });
+    if (!isInside(this.root, path)) return false;
+    const pending = isEvictedICloudFile(path);
     if (pending) this.unread.add(rel);
     else this.unread.delete(rel);
     return pending;

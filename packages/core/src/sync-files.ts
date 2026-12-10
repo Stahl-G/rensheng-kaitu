@@ -2,7 +2,7 @@ import childProcess from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { KaituError } from "./errors.js";
-import { isICloudPath } from "./sync-location.js";
+import { isICloudPath, isSyncFolderPath } from "./sync-location.js";
 
 const isWindows = process.platform === "win32";
 
@@ -37,6 +37,7 @@ let lastPruned = 0;
 
 export function requestICloudDownload(inputPath: string): void {
   const path = resolve(inputPath);
+  if (!isICloudPath(path)) return;
   const now = Date.now();
   const previous = downloads.get(path);
   if (previous !== undefined && now - previous < 30000) return;
@@ -119,8 +120,11 @@ export function syncInventory(root: string, prefix = "", icloud = false) {
   };
 }
 
-export function readWorkspaceConfig(root: string, icloud = isICloudPath(root)): Record<string, unknown> {
+export function readWorkspaceConfig(
+  root: string,
+  cloud = isICloudPath(root) || isSyncFolderPath(root),
+): Record<string, unknown> {
   const path = join(root, ".kaitu/config.json");
-  if (icloud) assertCloudDownloaded(path);
+  if (cloud) assertCloudDownloaded(path);
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 }

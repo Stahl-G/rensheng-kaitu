@@ -8,14 +8,24 @@ import { desktopPaths } from "../environment.mjs";
 // @ts-expect-error Desktop entry points are shipped as native ESM.
 import { openDesktopWorkspace } from "../local.mjs";
 
-test("绑定的云盘资料改名后可取消、重试并选择任意名称重连，保留身份与本机状态", async () => {
+test("绑定的云盘资料改名后可取消、重试并选择任意名称重连，保留身份与本机状态", async ({ onTestFinished }) => {
+  onTestFinished(() => vi.unstubAllEnvs());
   const home = process.env.HOME as string;
+  const profile = join(home, "external-dsh/profiles/desktop");
+  mkdirSync(profile, { recursive: true });
+  const patch = join(profile, "cordis.patch.yml");
+  const installed =
+    '# kaitu:start（由 kaitu dsh --install 维护）\n- insert: [{id: kaitu, name: installed, config: {workspace: "/old"}}]\n# kaitu:end\n';
+  writeFileSync(patch, installed);
+  vi.stubEnv("KAITU_HOST_RESOURCES", join(home, "Resources"));
+  vi.stubEnv("KAITU_INSTALLED_DSH_HOME", join(home, "external-dsh"));
   const ws = await initWorkspace(join(home, "original"), { timeZone: "Asia/Shanghai" });
   const cloud = join(home, "synthetic-drive");
   mkdirSync(cloud);
   await moveWorkspace(ws, join(cloud, "before"), true, "folder");
   const previous = ws.root;
   const binding = stateBinding(previous);
+  expect(readFileSync(patch, "utf8")).toBe(installed.replace('"/old"', JSON.stringify(previous)));
   ws.writeText("inbox/preserved.md", "synthetic original\n");
   ws.writeJson(".kaitu/preferences.json", { language: "en" }, { internal: true });
   const renamed = join(cloud, "任意资料名 with spaces");
@@ -49,6 +59,7 @@ test("绑定的云盘资料改名后可取消、重试并选择任意名称重�
     dialog: { showMessageBox, showOpenDialog },
   });
   expect(opened.root).toBe(renamed);
+  expect(readFileSync(patch, "utf8")).toBe(installed.replace('"/old"', JSON.stringify(renamed)));
   expect(opened.readText("inbox/preserved.md")).toBe("synthetic original\n");
   expect(opened.readJson(".kaitu/preferences.json")).toEqual({ language: "en" });
   expect(stateBinding(renamed)).toMatchObject({ id: binding.id, state: binding.state, mode: binding.mode });

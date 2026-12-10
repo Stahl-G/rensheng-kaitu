@@ -34,6 +34,7 @@ export * from "./exposure.js";
 export * from "./secrets.js";
 
 export * from "./drive.js";
+export * from "./dsh-patch.js";
 export * from "./overview.js";
 export * from "./navigation.js";
 export * from "./inbox.js";

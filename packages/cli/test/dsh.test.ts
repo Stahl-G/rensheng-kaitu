@@ -4,8 +4,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { initWorkspace } from "@kaitu/core";
+import { initWorkspace, syncInstalledDshWorkspace } from "@kaitu/core";
 import { expect, it } from "vitest";
+import { renderDshPatch } from "../src/dsh.js";
 
 it("桌面初始化保留带前置注释的 flow/block patch，添加可解析且幂等的独立端口", async () => {
   const root = mkdtempSync(join(tmpdir(), "kaitu-desktop-patch-"));
@@ -96,5 +97,65 @@ it("dsh 插件安装只加开图、保留 DSH 品牌，重复安装保留用户�
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("切换工作区只替换已安装插件的 workspace 值", () => {
+  const home = mkdtempSync(join(tmpdir(), "kaitu-installed-dsh-"));
+  const profile = join(home, ".dsh/profiles/desktop");
+  const file = join(profile, "cordis.patch.yml");
+  const workspace = join(home, '新资料 #1 "a"');
+  const sync = () => syncInstalledDshWorkspace(workspace, { HOME: home });
+  try {
+    expect(sync()).toBe(false);
+    mkdirSync(profile, { recursive: true });
+    const plugin = join(home, "index.js");
+    for (const path of [plugin, join(home, "client.js")]) writeFileSync(path, "");
+    for (const source of ["# user\r\n[]\r\n", "- id: user\n  config: { workspace: /old }\n"]) {
+      const installed = renderDshPatch(source, {
+        home,
+        plugin,
+        workspace: "/old",
+        standalone: true,
+        automation: false,
+      });
+      writeFileSync(file, installed);
+      expect(sync()).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe(installed.replace('"/old"', JSON.stringify(workspace)));
+      expect(sync()).toBe(false);
+    }
+    const wrapped = [
+      "# user before",
+      "# kaitu:start（由 kaitu dsh --install 维护）",
+      "- insert:",
+      "    - id: kaitu",
+      '      name: "/tmp/index.js"',
+      "      config:",
+      '        workspace: "/Users/test/Library/CloudStorage/GoogleDrive-user@gmai\\',
+      '          l.com/我的云端硬盘/kaitu"',
+      "        automation: false",
+      "# kaitu:end",
+      "# user after",
+      "",
+    ].join("\n");
+    writeFileSync(file, wrapped);
+    expect(sync()).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(
+      wrapped.replace(
+        '"/Users/test/Library/CloudStorage/GoogleDrive-user@gmai\\\n          l.com/我的云端硬盘/kaitu"',
+        JSON.stringify(workspace),
+      ),
+    );
+    expect(sync()).toBe(false);
+    for (const source of [
+      "- id: user\n",
+      "# kaitu:start（由 kaitu dsh --install 维护）\n[broken\n# kaitu:end\n",
+    ]) {
+      writeFileSync(file, source);
+      expect(sync()).toBe(false);
+      expect(readFileSync(file, "utf8")).toBe(source);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
