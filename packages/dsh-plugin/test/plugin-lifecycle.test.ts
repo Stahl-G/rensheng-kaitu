@@ -1,8 +1,10 @@
+import { existsSync, mkdirSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
 import * as history from "@kaitu/core";
 import { expect, test, vi } from "vitest";
-import { clonedWorkspace } from "../../core/test/helpers.js";
-import type { ToolDefinition } from "../src/dsh.js";
+import { clonedWorkspace, tmp } from "../../core/test/helpers.js";
+import type { SkillProvider, SkillProviderControl, ToolDefinition } from "../src/dsh.js";
 import { apply } from "../src/index.js";
 // @ts-expect-error Desktop entry points are native ESM.
 const { apply: applySdkTools } = await import("../../desktop/sdk-tools.mjs");
@@ -56,4 +58,51 @@ test.each([
     snapshot.mockRestore();
   }
   expect(disposed).toBe(true);
+});
+
+test
+  .skipIf(process.platform === "win32")
+  .each([
+    "WORKSPACE-MOVED.md",
+    ".kaitu/config.json",
+    "me/module.json",
+    ".agents/skills/life-portrait/SKILL.md",
+  ])("云盘 %s 未下载时宿主仍可注册工具、技能和服务", async (file) => {
+  const root = join(tmp(), "Library/CloudStorage/Box-test/kaitu");
+  const path = join(root, file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "");
+  truncateSync(path, 8192);
+  if (file.endsWith("module.json") || file.endsWith("SKILL.md")) {
+    mkdirSync(join(root, ".kaitu"), { recursive: true });
+    writeFileSync(join(root, ".kaitu/config.json"), "{}");
+  }
+  const ctx = new Context();
+  const controller = new AbortController();
+  const tools = new Map<string, ToolDefinition>();
+  let skills: SkillProvider | undefined;
+  ctx.provide("tools", { register: (tool: ToolDefinition) => tools.set(tool.name, tool) });
+  ctx.provide("skills", {
+    registerProvider(create: (control: SkillProviderControl) => SkillProvider) {
+      skills = create({ signal: controller.signal, invalidate() {} });
+    },
+  });
+  ctx.provide("typert", { register: () => () => {} });
+  try {
+    await apply(ctx, { workspace: root });
+    expect(ctx.logger.buffer.some((entry) => entry.type === "warn")).toBe(true);
+    expect(ctx.kaitu).toBeDefined();
+    expect(ctx.kaituFinance).toBeDefined();
+    expect(tools.has("kaitu_status")).toBe(true);
+    expect(await skills?.list({})).toEqual([]);
+    expect(statSync(path).blocks).toBe(0);
+    if (file === "WORKSPACE-MOVED.md") expect(existsSync(join(root, ".kaitu/config.json"))).toBe(false);
+    if (file === "WORKSPACE-MOVED.md" || file === ".kaitu/config.json")
+      expect(await tools.get("kaitu_status")?.execute({}, { signal: controller.signal })).toMatchObject({
+        code: "CLOUD_UNAVAILABLE",
+      });
+  } finally {
+    controller.abort();
+    await ctx.fiber.dispose();
+  }
 });

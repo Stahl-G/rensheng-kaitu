@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   type AgentConnectionId,
+  KaituError,
   ONBOARDING,
   type Workspace,
   addMemory,
@@ -176,7 +177,13 @@ export function registerWorkflowTools(
               recordOnboardingAiConnection(ws, "DSH");
             return { ok: true, result: await run(ws, input, connectionName(exec)) };
           } catch (error) {
-            return { ok: false, error: (error as Error).message };
+            return {
+              ok: false,
+              ...(error instanceof KaituError && error.code === "CLOUD_UNAVAILABLE"
+                ? { code: error.code }
+                : {}),
+              error: (error as Error).message,
+            };
           }
         }),
     });

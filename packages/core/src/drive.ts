@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { doctor } from "./doctor.js";
+import { syncInstalledDshWorkspace } from "./dsh-patch.js";
 import { KaituError } from "./errors.js";
 import { RenameHistory, historyNeedsRetry, snapshotNow } from "./history.js";
 import { localStateRoot } from "./local-state.js";
@@ -62,6 +63,13 @@ export function rememberWorkspace(root: string) {
   const temp = `${path}.tmp`;
   writeFileSync(temp, `${JSON.stringify({ root })}\n`);
   renameSync(temp, path);
+  // The desktop host uses a private DSH_HOME for its own engine.
+  syncInstalledDshWorkspace(
+    root,
+    process.env.KAITU_HOST_RESOURCES
+      ? { ...process.env, DSH_HOME: process.env.KAITU_INSTALLED_DSH_HOME || undefined }
+      : process.env,
+  );
 }
 
 export function findWindowsDriveDirectory(

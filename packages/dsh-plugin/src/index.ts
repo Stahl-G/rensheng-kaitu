@@ -4,6 +4,7 @@ import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
 import { CollectorService } from "@kaitu/channels/collectors";
 import { startPhoneSnapshots } from "@kaitu/core";
 import {
+  KaituError,
   Workspace,
   defaultRoot,
   initWorkspace,
@@ -32,14 +33,27 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   if (config.workspace !== undefined && !isAbsolute(config.workspace))
     throw new Error("workspace 必须是绝对路径");
   let ws = new Workspace(config.workspace ?? defaultRoot(), { deferOverview: true });
-  if (!ws.exists(".kaitu/config.json") && ws.exists("WORKSPACE-MOVED.md")) {
-    const target = /^当前位置：(.+)$/m.exec(ws.readText("WORKSPACE-MOVED.md"))?.[1];
-    if (target && isAbsolute(target)) ws = new Workspace(target, { deferOverview: true });
-  }
-  if (!ws.exists(".kaitu/config.json")) {
-    ws = await initWorkspace(ws.root, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-  } else {
-    await upgradeWorkspace(ws);
+  let degraded = false;
+  try {
+    if (
+      !ws.exists(".kaitu/config.json") &&
+      !ws.isUnavailable(".kaitu/config.json") &&
+      ws.exists("WORKSPACE-MOVED.md")
+    ) {
+      const target = /^当前位置：(.+)$/m.exec(ws.readText("WORKSPACE-MOVED.md"))?.[1];
+      if (target && isAbsolute(target)) ws = new Workspace(target, { deferOverview: true });
+    }
+    if (ws.isUnavailable(".kaitu/config.json"))
+      throw new KaituError("工作区配置尚未从云盘下载", "CLOUD_UNAVAILABLE");
+    if (ws.exists(".kaitu/config.json")) {
+      await upgradeWorkspace(ws);
+    } else {
+      ws = await initWorkspace(ws.root, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    }
+  } catch (error) {
+    if (!(error instanceof KaituError) || error.code !== "CLOUD_UNAVAILABLE") throw error;
+    degraded = true;
+    ctx.logger.warn(`开图资料尚未下载，请将工作区设为离线可用后重启 DSH。\n${error.message}`);
   }
   registerSkills(ctx as unknown as SkillContext, ws);
   const queue = applyTools(ctx as unknown as ToolContext, config, ws);
@@ -49,7 +63,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   new KaituOverviewService(ctx, config, ws, queue, collectors);
   new KaituFinanceService(ctx, config, ws, queue);
   // automation: false 时后台工作（采集、日历推送、收件箱、定时任务）交给开图 App，插件只提供页面和工具。
-  if (config.automation === false) return;
+  if (degraded || config.automation === false) return;
   ctx.effect(() => startWorkspaceBackup(ws));
   ctx.effect(() => startProjectGithubSync(ws));
   ctx.effect(() => startWeatherSync().stop);

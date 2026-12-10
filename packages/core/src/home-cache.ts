@@ -56,12 +56,10 @@ export function createHomeCache(
   let watchers: FSWatcher[] = [];
   const inputs = () => ({ root: ws.root, state: dirname(ws.resolve(".kaitu/cache", { internal: true })) });
   const startupChecks = options.shareStartupChecks ? new ProjectionChecks() : undefined;
-  const cached = readProjection<Pick<HomeState, "data" | "presentation">>(
-    inputs(),
-    "home",
-    new Date(),
-    startupChecks,
-  );
+  const configPending = ws.isUnavailable(".kaitu/config.json");
+  const cached = configPending
+    ? undefined
+    : readProjection<Pick<HomeState, "data" | "presentation">>(inputs(), "home", new Date(), startupChecks);
   if (cached) {
     publish({ ...cached.value, loading: false, error: null });
     ({ timeZone, day, expires } = cached);
@@ -73,7 +71,9 @@ export function createHomeCache(
   function observe() {
     stopObserving();
     if (paused || closed) return;
-    for (const directory of new Set([ws.root, inputs().state])) {
+    for (const directory of new Set(
+      ws.isUnavailable(".kaitu/config.json") ? [ws.root] : [ws.root, inputs().state],
+    )) {
       try {
         const watcher = watch(directory, { recursive: true }, (_event, file) => {
           if (

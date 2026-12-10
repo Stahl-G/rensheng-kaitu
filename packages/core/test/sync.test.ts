@@ -34,7 +34,8 @@ import {
   syncStatus,
   validateWorkspace,
 } from "../src/index.js";
-import { requestICloudDownload, syncInventory } from "../src/sync-files.js";
+import { setStateBinding, stateBinding } from "../src/state-binding.js";
+import { readWorkspaceConfig, requestICloudDownload, syncInventory } from "../src/sync-files.js";
 import * as validation from "../src/validate.js";
 import { tmp, workout } from "./helpers.js";
 
@@ -65,7 +66,7 @@ it("iCloud 往返保持数据、历史、密钥与项目，自定义目录仍可
     const result = await enableSync(ws, "icloud");
     expect(result.mode).toBe("icloud");
     expect(readRecords(ws, "task").find((row) => row.id === task.record.id)?.title).toBe(taskMarker);
-    const crafted = join(home, `--option space'";\n$(touch injected)`);
+    const crafted = join(cloud, `--option space'";\n$(touch injected)`);
     requestICloudDownload(crafted);
     expect(download).toHaveBeenLastCalledWith(
       "/usr/bin/brctl",
@@ -579,3 +580,34 @@ it("follows the old two-hop notices when the old cloud-provider record lost the 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it.skipIf(process.platform === "win32").each(["GoogleDrive-test/My Drive", "Library/CloudStorage/Box-test"])(
+  "未绑定或旧本地绑定的 %s 配置占位文件只读元数据",
+  (provider) => {
+    const root = join(tmp(), provider, "workspace");
+    const config = join(root, ".kaitu/config.json");
+    mkdirSync(join(root, ".kaitu"), { recursive: true });
+    writeFileSync(config, "");
+    fs.truncateSync(config, 8192);
+    expect(fs.lstatSync(config).blocks).toBe(0);
+    const reads = vi.spyOn(fs, "readFileSync");
+    const spawn = vi.spyOn(childProcess, "spawn");
+    try {
+      const offline = { code: "CLOUD_UNAVAILABLE" };
+      expect(() => readWorkspaceConfig(root)).toThrowError(expect.objectContaining(offline));
+      expect(() => stateBinding(root, false)).toThrowError(expect.objectContaining(offline));
+      expect(() => new Workspace(root).readJson(".kaitu/config.json")).toThrowError(
+        expect.objectContaining(offline),
+      );
+      setStateBinding(root, join(root, ".kaitu"), "local");
+      expect(() => new Workspace(root).readJson(".kaitu/config.json")).toThrowError(
+        expect.objectContaining(offline),
+      );
+      expect(reads.mock.calls.some(([path]) => path === config)).toBe(false);
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      reads.mockRestore();
+      spawn.mockRestore();
+    }
+  },
+);

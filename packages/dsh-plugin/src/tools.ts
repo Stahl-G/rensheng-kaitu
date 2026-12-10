@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import {
   type AgentConnectionId,
   type ExperienceInput,
+  KaituError,
   Workspace,
   addExperiences,
   addRecord,
@@ -75,17 +76,21 @@ export function apply(
   }
   let opened: Workspace | undefined;
   const getWorkspace = () => {
-    if (opened) return opened;
     const ws =
-      typeof workspace === "function"
+      opened ??
+      (typeof workspace === "function"
         ? workspace()
-        : (workspace ?? new Workspace(config.workspace ?? defaultRoot()));
-    if (!ws.exists(".kaitu/config.json")) throw new Error(`${ws.root} 还不是开图工作区，先运行 kaitu init`);
+        : (workspace ?? new Workspace(config.workspace ?? defaultRoot())));
+    if (ws.isUnavailable(".kaitu/config.json"))
+      throw new KaituError("工作区配置尚未从云盘下载", "CLOUD_UNAVAILABLE");
+    if (!ws.exists(".kaitu/config.json")) {
+      if (ws.isUnavailable("WORKSPACE-MOVED.md"))
+        throw new KaituError("工作区迁移说明尚未从云盘下载", "CLOUD_UNAVAILABLE");
+      throw new Error(`${ws.root} 还不是开图工作区，先运行 kaitu init`);
+    }
     opened = ws;
     return ws;
   };
-  // 普通 DSH 插件的准备时机不变；只有显式传入的工厂延迟到工具执行。
-  if (typeof workspace !== "function") getWorkspace();
   ctx.systemPrompt?.section({
     name: "kaitu:workspace",
     order: 3000,
@@ -128,7 +133,13 @@ export function apply(
             recordOnboardingAiConnection(ws, "DSH");
             return JSON.parse(JSON.stringify(await run(ws, input)));
           } catch (error) {
-            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            return {
+              ok: false,
+              ...(error instanceof KaituError && error.code === "CLOUD_UNAVAILABLE"
+                ? { code: error.code }
+                : {}),
+              error: error instanceof Error ? error.message : String(error),
+            };
           }
         });
         pending = result;
