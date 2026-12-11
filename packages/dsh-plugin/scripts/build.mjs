@@ -137,6 +137,7 @@ await build({
   format: "esm",
   packages: "external",
 });
+cpSync(resolve(pkg, "../core/dist/workspace-startup.js"), resolve(pkg, "dist/workspace-startup.js"));
 await build({
   entryPoints: [resolve(pkg, "src/service.ts")],
   outfile: resolve(pkg, "dist/service.js"),

@@ -963,7 +963,7 @@ export async function workspaceBackupRequest(
       const previous = ws.root;
       try {
         ws.root = opened.root;
-        rememberWorkspace(opened.root);
+        rememberWorkspace(opened.root, previous);
       } catch (error) {
         ws.root = previous;
         throw error;

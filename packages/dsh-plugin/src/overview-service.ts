@@ -222,9 +222,18 @@ export interface KaituServiceHost {
 
 /** 工作区页面数据、资讯与地点核对、本机头像。 */
 export class KaituOverviewService extends TypertRemoteService {
-  private readonly workspace: Workspace;
-  private readonly files: ReturnType<typeof dshFiles>;
-  private readonly homeCache: ReturnType<typeof createHomeCache> | null;
+  private readonly getWorkspace: () => Workspace;
+  private get workspace(): Workspace {
+    return this.getWorkspace();
+  }
+  private readonly getFiles: () => ReturnType<typeof dshFiles>;
+  private get files() {
+    return this.getFiles();
+  }
+  private readonly getHomeCache: () => ReturnType<typeof createHomeCache> | null;
+  private get homeCache() {
+    return this.getHomeCache();
+  }
   private readonly homeListeners = new Set<() => void>();
   private librarySnapshot?: { root: string; state: HomeState; pending: Promise<LibraryData> };
   private disposed = false;
@@ -233,27 +242,35 @@ export class KaituOverviewService extends TypertRemoteService {
   constructor(
     ctx: Context,
     private readonly config: Config = {},
-    workspace?: Workspace,
+    workspace?: Workspace | (() => Workspace),
     private readonly write: MutationQueue = (run) => run(),
-    private readonly collectors?: CollectorService,
+    private readonly collectors?: CollectorService | (() => CollectorService),
     private readonly host: KaituServiceHost = {},
+    private readonly startupState?: () => HomeState | undefined,
   ) {
     super(ctx, "kaitu");
-    this.workspace = workspace ?? new Workspace(config.workspace ?? defaultRoot());
-    const ownHome =
-      host.home === undefined
-        ? createHomeCache(
-            this.workspace,
-            () => {
-              for (const notify of this.homeListeners) notify();
-            },
-            { write: this.write, report: (error) => ctx.logger.warn(String(error)) },
-          )
-        : null;
-    this.homeCache = ownHome ?? host.home ?? null;
-    if (ownHome) setImmediate(() => ownHome.refreshDerived());
-    const ownFiles = host.files ? null : dshFiles(this.workspace);
-    this.files = host.files ?? (ownFiles as ReturnType<typeof dshFiles>);
+    const selected = workspace ?? new Workspace(config.workspace ?? defaultRoot());
+    this.getWorkspace = typeof selected === "function" ? selected : () => selected;
+    let ownHome: ReturnType<typeof createHomeCache> | undefined;
+    this.getHomeCache = () => {
+      if (host.home !== undefined) return host.home;
+      if (!ownHome && !this.disposed) {
+        ownHome = createHomeCache(this.workspace, () => this.notifyHome(), {
+          write,
+          report: (error) => ctx.logger.warn(String(error)),
+        });
+        const cache = ownHome;
+        setImmediate(() => cache.refreshDerived());
+      }
+      return ownHome ?? null;
+    };
+    if (!startupState) this.getHomeCache();
+    let ownFiles: ReturnType<typeof dshFiles> | undefined;
+    this.getFiles = () => {
+      if (host.files) return host.files;
+      ownFiles ??= dshFiles(this.workspace);
+      return ownFiles;
+    };
     const performWrite = this.write;
     const invalidate = () => {
       this.librarySnapshot = undefined;
@@ -305,7 +322,10 @@ export class KaituOverviewService extends TypertRemoteService {
         await this.settled();
       } finally {
         ownFiles?.dispose();
-        await Promise.all([ownHome?.close(), ownFiles && disposeNoteIndex(this.workspace)]);
+        await Promise.all([
+          ownHome?.close(),
+          !host.files && !this.startupState?.() && disposeNoteIndex(this.workspace),
+        ]);
       }
     });
   }
@@ -315,9 +335,13 @@ export class KaituOverviewService extends TypertRemoteService {
     return this.slots;
   }
 
+  notifyHome(): void {
+    for (const notify of this.homeListeners) notify();
+  }
+
   @Remote("home")
   async home(): Promise<HomeState> {
-    return this.homeCache?.read() ?? { data: null, loading: true, error: null };
+    return this.startupState?.() ?? this.homeCache?.read() ?? { data: null, loading: true, error: null };
   }
 
   @Remote({ name: "homeUpdates", mode: "stream" })
@@ -340,7 +364,7 @@ export class KaituOverviewService extends TypertRemoteService {
         wake = undefined;
         if (this.disposed || signal?.aborted) return;
         dirty = false;
-        yield this.homeCache?.read() ?? { data: null, loading: true, error: null };
+        yield await this.home();
       }
     } finally {
       this.homeListeners.delete(notify);
@@ -397,7 +421,12 @@ export class KaituOverviewService extends TypertRemoteService {
     if (!this.collectors) throw new Error("采集服务未启动");
     const parsed: unknown = JSON.parse(input);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("采集参数必须是对象");
-    return JSON.stringify(await this.collectors.request(operation, parsed as Record<string, unknown>));
+    return JSON.stringify(
+      await (typeof this.collectors === "function" ? this.collectors() : this.collectors).request(
+        operation,
+        parsed as Record<string, unknown>,
+      ),
+    );
   }
 
   @Remote("onboardingMatterKeep")

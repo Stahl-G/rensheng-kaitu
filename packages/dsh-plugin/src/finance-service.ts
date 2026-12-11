@@ -37,15 +37,19 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 export class KaituFinanceService extends TypertRemoteService {
-  private readonly workspace: Workspace;
+  private readonly getWorkspace: () => Workspace;
+  private get workspace(): Workspace {
+    return this.getWorkspace();
+  }
   constructor(
     ctx: Context,
     config: Config = {},
-    workspace?: Workspace,
+    workspace?: Workspace | (() => Workspace),
     private readonly write: MutationQueue = (run) => run(),
   ) {
     super(ctx, "kaituFinance");
-    this.workspace = workspace ?? new Workspace(config.workspace ?? defaultRoot(), { maintain: false });
+    const selected = workspace ?? new Workspace(config.workspace ?? defaultRoot(), { maintain: false });
+    this.getWorkspace = typeof selected === "function" ? selected : () => selected;
   }
   @Remote("financeNotificationReceive")
   async financeNotificationReceive(mail: FinanceRemoteBankMail): Promise<FinanceNotificationReceiveData> {

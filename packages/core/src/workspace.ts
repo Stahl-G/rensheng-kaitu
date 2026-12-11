@@ -114,6 +114,10 @@ export class Workspace {
   private parsed = new Map<string, { stamp: string; text: string; values: Map<string, unknown> }>();
   private zone: { stamp: string; timeZone: string } | null = null;
 
+  get isCloud(): boolean {
+    return this.cloud;
+  }
+
   get isICloud(): boolean {
     return this.icloud;
   }
@@ -140,8 +144,20 @@ export class Workspace {
 
   constructor(
     root: string,
-    options: { maintain?: boolean; deferOverview?: boolean; skipInitialOverview?: boolean } = {},
+    options: {
+      maintain?: boolean;
+      deferOverview?: boolean;
+      skipInitialOverview?: boolean;
+      prepared?: { cloud: boolean; icloud: boolean };
+    } = {},
   ) {
+    if (options.prepared) {
+      this.location = resolve(root);
+      this.cloud = options.prepared.cloud;
+      this.icloud = options.prepared.icloud;
+      holdOverview(this);
+      return;
+    }
     this.root = resolve(root);
     if (options.deferOverview) holdOverview(this);
     if (options.maintain === false) return;

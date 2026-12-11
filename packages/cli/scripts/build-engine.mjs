@@ -43,5 +43,5 @@ cpSync(join(root, "packages/core/data"), join(root, "packages/cli/dist/data"), {
 
 await bundleCartographerWorker(output, ".");
 
-for (const name of ["home-worker", "phone-worker"])
+for (const name of ["home-worker", "phone-worker", "workspace-startup"])
   cpSync(join(root, `packages/core/dist/${name}.js`), join(output, `${name}.js`));

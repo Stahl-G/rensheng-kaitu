@@ -138,7 +138,7 @@ export async function writePayload({ payload, archive, asar, payloadVersion, dsh
     banner: { js: nodeBanner },
     external: ["better-sqlite3"],
   });
-  for (const name of ["home-worker", "phone-worker"])
+  for (const name of ["home-worker", "phone-worker", "workspace-startup"])
     cpSync(join(root, `packages/core/dist/${name}.js`), join(payload, `dist/${name}.js`));
   await bundleCartographerWorker(payload, "dist", target);
   mkdirSync(join(payload, "licenses"), { recursive: true });

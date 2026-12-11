@@ -148,10 +148,27 @@ export class KaituSkillProvider implements SkillProvider {
   }
 }
 
-export function registerSkills(ctx: SkillContext, ws: Workspace): void {
+export function registerSkills(ctx: SkillContext, workspace: () => Workspace | undefined): () => void {
+  const controls = new Set<SkillProviderControl>();
   ctx.skills.registerProvider((control) => {
-    const provider = new KaituSkillProvider(ws);
-    provider.watch(control);
-    return provider;
+    controls.add(control);
+    control.signal.addEventListener("abort", () => controls.delete(control), { once: true });
+    let provider: KaituSkillProvider | undefined;
+    function current() {
+      const ws = workspace();
+      if (!provider && ws && !control.signal.aborted) {
+        provider = new KaituSkillProvider(ws);
+        provider.watch(control);
+      }
+      return provider;
+    }
+    return {
+      name: "kaitu-workspace",
+      list: async (options) => current()?.list(options) ?? [],
+      get: async (candidate, options) => current()?.get(candidate, options),
+    };
   });
+  return () => {
+    for (const control of controls) control.invalidate();
+  };
 }
