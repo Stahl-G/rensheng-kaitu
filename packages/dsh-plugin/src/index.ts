@@ -1,4 +1,7 @@
+import { fork } from "node:child_process";
+import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Context } from "@deepseek-ai/cordis";
 import type { TypertContribution } from "@deepseek-ai/dsh-typert-registry";
 import { CollectorService } from "@kaitu/channels/collectors";
@@ -6,16 +9,13 @@ import { startPhoneSnapshots } from "@kaitu/core";
 import {
   KaituError,
   Workspace,
-  defaultRoot,
-  initWorkspace,
   startProjectGithubSync,
   startWeatherSync,
   startWorkspaceBackup,
-  upgradeWorkspace,
 } from "@kaitu/core";
 import { TYPERT as contribution } from "../lib/typert.host.js";
 import { startCalendarLoop } from "./calendar-loop.js";
-import type { SkillContext, Context as ToolContext } from "./dsh.js";
+import type { MutationQueue, SkillContext, Context as ToolContext } from "./dsh.js";
 import { KaituFinanceService } from "./finance-service.js";
 import { startInboxLoop } from "./inbox-loop.js";
 import { KaituOverviewService } from "./overview-service.js";
@@ -32,38 +32,96 @@ export const inject = ["tools", "systemPrompt", "skills", "typert"];
 export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   if (config.workspace !== undefined && !isAbsolute(config.workspace))
     throw new Error("workspace 必须是绝对路径");
-  let ws = new Workspace(config.workspace ?? defaultRoot(), { deferOverview: true });
-  let degraded = false;
-  try {
-    if (
-      !ws.exists(".kaitu/config.json") &&
-      !ws.isUnavailable(".kaitu/config.json") &&
-      ws.exists("WORKSPACE-MOVED.md")
-    ) {
-      const target = /^当前位置：(.+)$/m.exec(ws.readText("WORKSPACE-MOVED.md"))?.[1];
-      if (target && isAbsolute(target)) ws = new Workspace(target, { deferOverview: true });
-    }
-    if (ws.isUnavailable(".kaitu/config.json"))
-      throw new KaituError("工作区配置尚未从云盘下载", "CLOUD_UNAVAILABLE");
-    if (ws.exists(".kaitu/config.json")) {
-      await upgradeWorkspace(ws);
-    } else {
-      ws = await initWorkspace(ws.root, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-    }
-  } catch (error) {
-    if (!(error instanceof KaituError) || error.code !== "CLOUD_UNAVAILABLE") throw error;
-    degraded = true;
-    ctx.logger.warn(`开图资料尚未下载，请将工作区设为离线可用后重启 DSH。\n${error.message}`);
-  }
-  registerSkills(ctx as unknown as SkillContext, ws);
-  const queue = applyTools(ctx as unknown as ToolContext, config, ws);
+  let ws: Workspace | undefined;
+  let failure: string | null = null;
+  const workspace = () => {
+    if (!ws) throw new KaituError(failure ?? "正在打开开图工作区", "CLOUD_UNAVAILABLE");
+    return ws;
+  };
+  const queue = applyTools(ctx as unknown as ToolContext, config, workspace);
   ctx.effect(() => () => queue(async () => {}));
   ctx.typert.register(contribution as TypertContribution);
-  const collectors = new CollectorService(ws);
-  new KaituOverviewService(ctx, config, ws, queue, collectors);
-  new KaituFinanceService(ctx, config, ws, queue);
-  // automation: false 时后台工作（采集、日历推送、收件箱、定时任务）交给开图 App，插件只提供页面和工具。
-  if (degraded || config.automation === false) return;
+  let collectors: CollectorService | undefined;
+  const getCollectors = () => {
+    collectors ??= new CollectorService(workspace());
+    return collectors;
+  };
+  const overview = new KaituOverviewService(ctx, config, workspace, queue, getCollectors, {}, () =>
+    ws ? undefined : { loading: failure === null, data: null, error: failure },
+  );
+  new KaituFinanceService(ctx, config, workspace, queue);
+  const refreshSkills = registerSkills(ctx as unknown as SkillContext, () => ws);
+  const unavailable = (reason: string) => {
+    failure = `开图工作区暂不可用，请确认资料已下载后重新加载插件。
+${reason}`;
+    ctx.logger.warn(failure);
+    overview.notifyHome();
+  };
+  // Both locations are in the installation. Never probe the configured workspace in the host.
+  const entry = ["./workspace-startup.js", "../../core/dist/workspace-startup.js"]
+    .map((path) => new URL(path, import.meta.url))
+    .find((url) => existsSync(url));
+  if (!entry) {
+    unavailable("缺少工作区启动组件");
+    return;
+  }
+  const child = fork(fileURLToPath(entry), [], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    execArgv: [],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  let active = true;
+  const stop = () => {
+    if (!active) return;
+    active = false;
+    clearTimeout(deadline);
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  };
+  const fail = (reason: string) => {
+    if (!active) return;
+    stop();
+    unavailable(reason);
+  };
+  const deadline = setTimeout(() => fail("打开工作区超时"), 2500);
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  ctx.effect(() => () => {
+    stop();
+    // A killed process may still be stuck in the kernel. Disposal must release the host too.
+    return new Promise<void>((resolve) => {
+      const timeout = setTimeout(resolve, 250);
+      void closed.then(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+  });
+  child.once("error", (error) => fail(error.message));
+  child.once("exit", () => fail("工作区启动进程已退出"));
+  child.once("message", (result: { root?: string; cloud: boolean; icloud: boolean; error?: string }) => {
+    if (!active) return;
+    if (!result.root) return fail(result.error ?? "无法打开工作区");
+    stop();
+    ws = new Workspace(result.root, { prepared: result });
+    overview.notifyHome();
+    refreshSkills();
+    try {
+      if (config.automation !== false) startAutomation(ctx, ws, config, queue, getCollectors());
+    } catch (error) {
+      ctx.logger.warn(`开图自动化初始化失败：${String(error)}`);
+    }
+  });
+  child.send({ root: config.workspace }, (error) => {
+    if (error) fail(error.message);
+  });
+}
+
+function startAutomation(
+  ctx: Context,
+  ws: Workspace,
+  config: Config,
+  queue: MutationQueue,
+  collectors: CollectorService,
+) {
   ctx.effect(() => startWorkspaceBackup(ws));
   ctx.effect(() => startProjectGithubSync(ws));
   ctx.effect(() => startWeatherSync().stop);

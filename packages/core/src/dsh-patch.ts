@@ -8,7 +8,7 @@ export const DSH_PATCH_START = "# kaitu:start（由 kaitu dsh --install 维护�
 export const DSH_PATCH_END = "# kaitu:end";
 
 /** Edit the installed plugin in place, keeping user YAML, comments and plugin options verbatim. */
-export function syncInstalledDshWorkspace(workspace: string, env = process.env): boolean {
+export function syncInstalledDshWorkspace(workspace: string, env = process.env, previous?: string): boolean {
   const patch = join(
     env.DSH_HOME ?? join(env.HOME || homedir(), ".dsh"),
     "profiles/desktop/cordis.patch.yml",
@@ -24,29 +24,32 @@ export function syncInstalledDshWorkspace(workspace: string, env = process.env):
     if (doc.errors.length || !isSeq(doc.contents)) return false;
     const fields = [];
     for (const row of doc.contents.items) {
-      if (!isMap(row) || !row.range || row.range[0] < start.index || row.range[1] > end.index) continue;
+      if (!isMap(row)) continue;
+      const managed = row.range && row.range[0] >= start.index && row.range[1] <= end.index;
       const insert = row.get("insert");
-      if (!isSeq(insert)) continue;
-      for (const plugin of insert.items) {
+      for (const plugin of [row, ...(isSeq(insert) ? insert.items : [])]) {
         if (!isMap(plugin)) continue;
-        const id = plugin.get("id", true);
-        if (!isScalar(id) || id.value !== "kaitu") continue;
+        const id = plugin.get("id");
+        const main = managed && id === "kaitu";
+        if (!main && id !== "novel-workspace" && id !== "kaitu-novel-workspace") continue;
         const config = plugin.get("config");
         const field = isMap(config) && config.get("workspace", true);
-        if (isScalar(field) && typeof field.value === "string") fields.push(field);
+        if (isScalar(field) && typeof field.value === "string") fields.push({ main, field });
       }
     }
-    const [field] = fields;
-    if (fields.length !== 1 || !field?.range || field.value === workspace) return false;
-    const [from, to] = field.range;
-    const slice = source.slice(from, to);
-    if (
-      field.type !== "QUOTE_DOUBLE" &&
-      field.type !== "QUOTE_SINGLE" &&
-      (field.type !== "PLAIN" || slice.includes("\n"))
-    )
-      return false;
-    const next = source.slice(0, from) + JSON.stringify(workspace) + source.slice(to);
+    const managed = fields.filter(({ main }) => main);
+    if (managed.length !== 1) return false;
+    const old = previous ?? managed[0]?.field.value;
+    let next = source;
+    for (const { main, field } of fields.sort(
+      (a, b) => (b.field.range?.[0] ?? 0) - (a.field.range?.[0] ?? 0),
+    )) {
+      if ((!main && field.value !== old) || field.value === workspace) continue;
+      if (!field.range || !["QUOTE_DOUBLE", "QUOTE_SINGLE", "PLAIN"].includes(field.type ?? "")) return false;
+      const [from, to] = field.range;
+      next = next.slice(0, from) + JSON.stringify(workspace) + next.slice(to);
+    }
+    if (next === source) return false;
     const temp = `${patch}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temp, next, { flag: "wx", mode: statSync(patch).mode });

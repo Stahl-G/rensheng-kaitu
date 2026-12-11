@@ -36,7 +36,7 @@ await build({
   },
 });
 // Background entry points must ship with the independently installed plugin too.
-for (const name of ["home-worker", "phone-worker"])
+for (const name of ["home-worker", "phone-worker", "workspace-startup"])
   cpSync(join(root, `packages/core/dist/${name}.js`), join(output, `dist/${name}.js`));
 cpSync(join(root, "packages/dsh-plugin/dist/client.js"), join(output, "dist/client.js"));
 // assetsRoot() 从 dist/ 往上找 schemas/ 与 templates/；城市数据按 ../data/cities.json 读。

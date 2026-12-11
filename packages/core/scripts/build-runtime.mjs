@@ -42,7 +42,7 @@ for (const { name, schema } of schemas) {
 writeFileSync(join(output, "manifest.json"), JSON.stringify({ sourceHash }));
 
 // Use the same self-contained workers in core, CLI, native App and installed plugin.
-for (const name of ["home-worker", "phone-worker"])
+for (const name of ["home-worker", "phone-worker", "workspace-startup"])
   await build({
     entryPoints: [join(root, `packages/core/src/${name}.ts`)],
     outfile: join(root, `packages/core/dist/${name}.js`),

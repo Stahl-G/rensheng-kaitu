@@ -14,18 +14,23 @@ test("绑定的云盘资料改名后可取消、重试并选择任意名称重�
   const profile = join(home, "external-dsh/profiles/desktop");
   mkdirSync(profile, { recursive: true });
   const patch = join(profile, "cordis.patch.yml");
+  const initialRoot = join(home, "original");
   const installed =
     '# kaitu:start（由 kaitu dsh --install 维护）\n- insert: [{id: kaitu, name: installed, config: {workspace: "/old"}}]\n# kaitu:end\n';
-  writeFileSync(patch, installed);
+  const novel = `- insert: [{id: kaitu-novel-workspace, name: kaitu-novel-workspace, config: {workspace: ${JSON.stringify(initialRoot)}}}] # 写作\n`;
+  writeFileSync(patch, installed + novel);
   vi.stubEnv("KAITU_HOST_RESOURCES", join(home, "Resources"));
   vi.stubEnv("KAITU_INSTALLED_DSH_HOME", join(home, "external-dsh"));
-  const ws = await initWorkspace(join(home, "original"), { timeZone: "Asia/Shanghai" });
+  const ws = await initWorkspace(initialRoot, { timeZone: "Asia/Shanghai" });
   const cloud = join(home, "synthetic-drive");
   mkdirSync(cloud);
   await moveWorkspace(ws, join(cloud, "before"), true, "folder");
   const previous = ws.root;
   const binding = stateBinding(previous);
-  expect(readFileSync(patch, "utf8")).toBe(installed.replace('"/old"', JSON.stringify(previous)));
+  const expectedPatch = (root: string) =>
+    installed.replace('"/old"', JSON.stringify(root)) +
+    novel.replace(JSON.stringify(initialRoot), JSON.stringify(root));
+  expect(readFileSync(patch, "utf8")).toBe(expectedPatch(previous));
   ws.writeText("inbox/preserved.md", "synthetic original\n");
   ws.writeJson(".kaitu/preferences.json", { language: "en" }, { internal: true });
   const renamed = join(cloud, "任意资料名 with spaces");
@@ -59,7 +64,7 @@ test("绑定的云盘资料改名后可取消、重试并选择任意名称重�
     dialog: { showMessageBox, showOpenDialog },
   });
   expect(opened.root).toBe(renamed);
-  expect(readFileSync(patch, "utf8")).toBe(installed.replace('"/old"', JSON.stringify(renamed)));
+  expect(readFileSync(patch, "utf8")).toBe(expectedPatch(renamed));
   expect(opened.readText("inbox/preserved.md")).toBe("synthetic original\n");
   expect(opened.readJson(".kaitu/preferences.json")).toEqual({ language: "en" });
   expect(stateBinding(renamed)).toMatchObject({ id: binding.id, state: binding.state, mode: binding.mode });

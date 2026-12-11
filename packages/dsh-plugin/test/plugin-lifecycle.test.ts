@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
@@ -25,6 +26,8 @@ test.each([
   ctx.provide("skills", { registerProvider: () => () => {} });
   ctx.provide("typert", { register: () => () => {} });
   await activate(ctx, { workspace: ws.root, automation: false });
+  if (activate === apply)
+    await vi.waitFor(async () => expect(await ctx.kaitu.workspacePath()).toBe(ws.root), { timeout: 3000 });
   let release!: () => void;
   let entered!: () => void;
   const gated = new Promise<null>((resolve) => {
@@ -90,7 +93,7 @@ test
   ctx.provide("typert", { register: () => () => {} });
   try {
     await apply(ctx, { workspace: root });
-    expect(ctx.logger.buffer.some((entry) => entry.type === "warn")).toBe(true);
+    await vi.waitFor(async () => expect((await ctx.kaitu.home()).error).toBeTruthy(), { timeout: 3000 });
     expect(ctx.kaitu).toBeDefined();
     expect(ctx.kaituFinance).toBeDefined();
     expect(tools.has("kaitu_status")).toBe(true);
@@ -103,6 +106,46 @@ test
       });
   } finally {
     controller.abort();
+    await ctx.fiber.dispose();
+  }
+});
+
+test.skipIf(process.platform === "win32")("配置读取阻塞时先注册工具，限时停用工作区", async () => {
+  const root = tmp();
+  const file = join(root, ".kaitu/config.json");
+  mkdirSync(dirname(file));
+  execFileSync("mkfifo", [file]);
+  // Keep the kernel read pending. An old synchronous implementation can still finish and fail the assertion.
+  const writer = spawn(
+    process.execPath,
+    [
+      "-e",
+      "const fs = require('node:fs'); const fd = fs.openSync(process.argv[1], 'w'); setTimeout(() => fs.closeSync(fd), 4200)",
+      file,
+    ],
+    { stdio: "ignore" },
+  );
+  const ctx = new Context();
+  const tools = new Map<string, ToolDefinition>();
+  ctx.provide("tools", { register: (tool: ToolDefinition) => tools.set(tool.name, tool) });
+  ctx.provide("skills", { registerProvider: () => () => {} });
+  ctx.provide("typert", { register: () => () => {} });
+  try {
+    const at = performance.now();
+    await apply(ctx, { workspace: root });
+    const result = await tools.get("kaitu_status")?.execute({}, { signal: new AbortController().signal });
+    expect(result).toMatchObject({ code: "CLOUD_UNAVAILABLE" });
+    expect(performance.now() - at).toBeLessThan(1000);
+    await vi.waitFor(
+      async () =>
+        expect(await ctx.kaitu.home()).toMatchObject({
+          loading: false,
+          error: expect.any(String),
+        }),
+      { timeout: 3200 },
+    );
+  } finally {
+    writer.kill("SIGKILL");
     await ctx.fiber.dispose();
   }
 });

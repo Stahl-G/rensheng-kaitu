@@ -57,19 +57,28 @@ export function currentWorkspace(env: NodeJS.ProcessEnv = process.env): string |
   return root && existsSync(join(root, ".kaitu/config.json")) ? root : undefined;
 }
 
-export function rememberWorkspace(root: string) {
+function writeWorkspacePointer(root: string) {
   const path = join(localStateRoot(), "current-workspace.json");
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.tmp`;
   writeFileSync(temp, `${JSON.stringify({ root })}\n`);
   renameSync(temp, path);
+}
+
+function syncDshLocation(root: string, previous?: string) {
   // The desktop host uses a private DSH_HOME for its own engine.
   syncInstalledDshWorkspace(
     root,
     process.env.KAITU_HOST_RESOURCES
       ? { ...process.env, DSH_HOME: process.env.KAITU_INSTALLED_DSH_HOME || undefined }
       : process.env,
+    previous,
   );
+}
+
+export function rememberWorkspace(root: string, previous?: string) {
+  writeWorkspacePointer(root);
+  syncDshLocation(root, previous);
 }
 
 export function findWindowsDriveDirectory(
@@ -501,7 +510,7 @@ function recoverWithLock(dir: string) {
       mkdirSync(j.target, { recursive: true });
       replaceText(join(j.target, "WORKSPACE-MOVED.md"), j.marker);
     }
-    rememberWorkspace(j.old);
+    rememberWorkspace(j.old, j.old);
     removeIntent(dir);
   } catch (e) {
     if (existsSync(mine)) renameSync(mine, join(dir, owner));
@@ -543,7 +552,8 @@ async function relocateWithLock<T>(
   mkdirSync(base, { recursive: true, mode: 0o700 });
   const dir = join(base, "relocation");
   const staging = mkdtempSync(join(base, ".relocation-"));
-  const binding = stateBinding(ws.root);
+  const old = ws.root;
+  const binding = stateBinding(old);
   try {
     const intent: Relocation = {
       old: ws.root,
@@ -592,7 +602,11 @@ async function relocateWithLock<T>(
       (ws.root === target && (!pointer || JSON.parse(pointer).root !== target));
     throw error;
   } finally {
-    if (!keep) removeIntent(dir);
+    if (!keep) {
+      removeIntent(dir);
+      // Publish plugin paths only once rollback is no longer possible.
+      if (ws.root === target) syncDshLocation(target, old);
+    }
   }
 }
 
@@ -713,7 +727,7 @@ export async function enableSync(
     setStateBinding(target, state, mode, stateBinding(old).id);
     ws.root = target;
     rebaseWithJournal(ws, old, target);
-    rememberWorkspace(target);
+    writeWorkspacePointer(target);
     relocationNote(old, target);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
     if (mode === "icloud") requestICloudDownload(target);
@@ -845,7 +859,7 @@ export async function disableSync(
     ws.writeJson(".kaitu/config.json", local, { internal: true });
     rmSync(join(target, ".kaitu/sync-location.json"), { force: true });
     rebaseWithJournal(ws, old, target);
-    rememberWorkspace(target);
+    writeWorkspacePointer(target);
     relocationNote(old, target);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
     progress?.("存版本");
@@ -928,7 +942,7 @@ export async function moveWorkspace(
     }
     ws.root = destination;
     rebaseWithJournal(ws, old, destination);
-    rememberWorkspace(destination);
+    writeWorkspacePointer(destination);
     relocationNote(old, destination);
     setStateBinding(old, join(old, ".kaitu"), "local", randomUUID());
     progress?.("存版本");

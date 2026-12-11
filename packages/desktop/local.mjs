@@ -140,7 +140,7 @@ export async function openDesktopWorkspace({
           });
       }
       relocation?.commit();
-      rememberWorkspace(ws.root);
+      rememberWorkspace(ws.root, workspace);
       return ws;
     } catch (error) {
       relocation?.rollback();

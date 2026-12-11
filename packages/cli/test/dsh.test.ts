@@ -147,6 +147,30 @@ it("切换工作区只替换已安装插件的 workspace 值", () => {
       ),
     );
     expect(sync()).toBe(false);
+    const old = "/Users/test/Library/CloudStorage/GoogleDrive-user@gmail.com/我的云端硬盘/kaitu";
+    const quoted = wrapped.split("workspace: ")[1]?.split("\n        automation")[0];
+    if (!quoted) throw new Error("missing fixture path");
+    for (const novelRoot of [old, "/independent"]) {
+      const novel = [
+        "- insert:",
+        "    - id: novel-workspace",
+        "      name: '/opt/novel/dist/index.js'",
+        "      config:",
+        `        workspace: '${novelRoot}' # 写作资料`,
+        "    - id: sf-consistency",
+        `      config: { workspace: '${old}' }`,
+      ].join("\n");
+      const dual = `${novel}\n${wrapped}`.replaceAll("\n", "\r\n");
+      writeFileSync(file, dual);
+      const update = () => syncInstalledDshWorkspace(workspace, { HOME: home }, old);
+      expect(update()).toBe(true);
+      const expectedNovel =
+        novelRoot === old ? novel.replace(`'${old}' #`, `${JSON.stringify(workspace)} #`) : novel;
+      expect(readFileSync(file, "utf8")).toBe(
+        `${expectedNovel}\n${wrapped.replace(quoted, JSON.stringify(workspace))}`.replaceAll("\n", "\r\n"),
+      );
+      expect(update()).toBe(false);
+    }
     for (const source of [
       "- id: user\n",
       "# kaitu:start（由 kaitu dsh --install 维护）\n[broken\n# kaitu:end\n",
