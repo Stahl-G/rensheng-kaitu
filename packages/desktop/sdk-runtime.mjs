@@ -314,6 +314,57 @@ export function createSdkRuntime({
   let siwcModels = [];
   let siwcGeneration = 0;
   let signingOut;
+  let onboardingWarmup;
+  let warmupClosing = Promise.resolve();
+  const closeOnboardingWarmup = (id) => {
+    const warmup = onboardingWarmup;
+    if (!warmup || (id !== undefined && warmup.id !== id)) return warmupClosing;
+    onboardingWarmup = undefined;
+    clearTimeout(warmup.timer);
+    warmup.controller.abort();
+    warmupClosing = warmup.runtime.then((runtime) => runtime?.close());
+    return warmupClosing;
+  };
+  const keepOnboardingWarmup = (warmup, idleMs = 0) => {
+    clearTimeout(warmup.timer);
+    // The renderer can coalesce input. Expiry still follows the last actual edit.
+    const elapsed = Number.isFinite(idleMs) ? Math.max(0, idleMs) : 0;
+    warmup.timer = setTimeout(
+      () => void closeOnboardingWarmup(warmup.id).catch(() => {}),
+      Math.max(0, 600_000 - elapsed),
+    );
+    warmup.timer.unref();
+  };
+  const onboardingWarmupRequest = ({ action, id, idleMs }) => {
+    if (typeof id !== "string" || !/^[\w-]{1,64}$/.test(id)) return null;
+    if (action === "close") return closeOnboardingWarmup(id);
+    if (onboardingWarmup?.id === id) {
+      if (action === "input" && !onboardingWarmup.claimed) keepOnboardingWarmup(onboardingWarmup, idleMs);
+      return null;
+    }
+    if (action !== "open") return null;
+    const stored = readSettings();
+    if (stored.choice !== "builtin" || !stored.model) return null;
+    // SIWC status is owned by its account host. Reuse an existing host for the check.
+    if (stored.provider === "chatgpt-siwc" && !capabilityRuntime) return null;
+    const closing = closeOnboardingWarmup();
+    const controller = new AbortController();
+    const warmup = {
+      id,
+      controller,
+      settings: JSON.stringify(stored),
+      runtime: closing
+        .then(() => {
+          controller.signal.throwIfAborted();
+          if (warmup.settings === JSON.stringify(readSettings()))
+            return api.runtime("scoped", false, "local-ask", true, controller.signal);
+        })
+        .catch(() => undefined),
+    };
+    onboardingWarmup = warmup;
+    keepOnboardingWarmup(warmup);
+    return null;
+  };
   const siwcReady = async () => {
     const status = await api.support("siwc/status");
     return { configured: status.authenticated && status.planEnabled };
@@ -345,7 +396,10 @@ export function createSdkRuntime({
     const result = await (await capabilityRuntime).request(`kaitu/${method}`, input);
     if (method.startsWith("siwc/") && typeof result.authenticated === "boolean") {
       const identity = JSON.stringify([result.authenticated, result.planEnabled, result.activeAccountId]);
-      if (siwcIdentity !== undefined && identity !== siwcIdentity) connectionStatus = undefined;
+      if (siwcIdentity !== undefined && identity !== siwcIdentity) {
+        connectionStatus = undefined;
+        void closeOnboardingWarmup().catch(() => {});
+      }
       siwcIdentity = identity;
       if (!result.authenticated) siwcModels = [];
     }
@@ -359,6 +413,9 @@ export function createSdkRuntime({
   };
   const api = {
     async support(method, input = {}) {
+      if (method === "onboardingWarmup") return onboardingWarmupRequest(input);
+      if (["siwc/beginSignIn", "siwc/cancelSignIn", "siwc/signOut"].includes(method))
+        await closeOnboardingWarmup();
       if (method !== "siwc/signOut") return requestSupport(method, input);
       if (!signingOut) {
         siwcGeneration++;
@@ -372,7 +429,27 @@ export function createSdkRuntime({
       }
       return signingOut;
     },
+    closeOnboardingWarmup,
+    async onboardingRuntime(id) {
+      const warmup = onboardingWarmup;
+      if (warmup?.id === id && !warmup.claimed) {
+        warmup.claimed = true;
+        const runtime = await warmup.runtime;
+        if (
+          onboardingWarmup === warmup &&
+          runtime?.alive() &&
+          warmup.settings === JSON.stringify(readSettings())
+        ) {
+          onboardingWarmup = undefined;
+          clearTimeout(warmup.timer);
+          return runtime;
+        }
+        await closeOnboardingWarmup(id);
+      }
+      return api.runtime("scoped", false, "local-ask", true);
+    },
     async closeSupport() {
+      const closingWarmup = closeOnboardingWarmup();
       const running = capabilityRuntime;
       capabilityAbort?.abort();
       capabilityAbort = undefined;
@@ -383,6 +460,7 @@ export function createSdkRuntime({
           (runtime) => runtime.close(),
           () => {},
         );
+      await closingWarmup;
     },
     async models(input) {
       const previous = await loadSettings();
@@ -491,6 +569,7 @@ export function createSdkRuntime({
       };
     },
     async configure(input) {
+      await closeOnboardingWarmup();
       connectionStatus = undefined;
       await loadDirectory();
       if (input.search !== undefined) return configureSearch(input.search);
@@ -757,6 +836,7 @@ export function createSdkRuntime({
         throw new KaituError("内置 AI 未能初始化，请检查连接设置后重试", "AI_CONNECTION");
       }
       return {
+        alive: () => !dead && !closing && child.exitCode === null && child.signalCode === null,
         request(method, params) {
           if (dead) throw new KaituError("内置 AI 已退出", "AI_RUNTIME_EXIT");
           if (method === "session/prompt") active.add(params.sessionId);
