@@ -1,4 +1,16 @@
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  constants,
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zipSync } from "fflate";
@@ -31,6 +43,48 @@ export async function freshWorkspace(timeZone = "Asia/Shanghai"): Promise<Worksp
 // Each test file owns its pristine seeds. Tests receive independent copies, including
 // the real initial git history; never share a writable Workspace or hard-link files.
 const seeds = new Map<string, Promise<Workspace>>();
+type CopyEntry = { path: string; mode: number };
+type CopyPlan = { directories: CopyEntry[]; files: CopyEntry[] };
+const windowsCopyPlans = new Map<string, CopyPlan | null>();
+
+function planSeedCopy(source: string): CopyPlan | null {
+  const directories = [{ path: "", mode: lstatSync(source).mode }];
+  const files: CopyEntry[] = [];
+  for (const directory of directories) {
+    for (const entry of readdirSync(join(source, directory.path), { withFileTypes: true })) {
+      const path = join(directory.path, entry.name);
+      if (!entry.isDirectory() && !entry.isFile()) return null;
+      const destination = entry.isDirectory() ? directories : files;
+      destination.push({ path, mode: lstatSync(join(source, path)).mode });
+    }
+  }
+  return { directories, files };
+}
+
+function copySeed(source: string, root: string): void {
+  // Existing destinations and non-regular entries keep Node's full copy semantics.
+  if (process.platform === "win32" && !lstatSync(root, { throwIfNoEntry: false })) {
+    let plan = windowsCopyPlans.get(source);
+    if (plan === undefined) {
+      plan = planSeedCopy(source);
+      windowsCopyPlans.set(source, plan);
+    }
+    if (plan) {
+      mkdirSync(root, { recursive: true });
+      for (const directory of plan.directories.slice(1)) mkdirSync(join(root, directory.path));
+      for (const file of plan.files) {
+        const destination = join(root, file.path);
+        copyFileSync(join(source, file.path), destination, constants.COPYFILE_EXCL);
+        chmodSync(destination, file.mode);
+      }
+      for (const directory of plan.directories.toReversed())
+        chmodSync(join(root, directory.path), directory.mode);
+      return;
+    }
+  }
+  cpSync(source, root, { recursive: true });
+}
+
 type CloneStage = { stage: string; at: number };
 let activeClones: CloneStage[][] | undefined;
 beforeEach(() => {
@@ -93,7 +147,7 @@ export async function clonedWorkspace(
   }
   const source = (await seed).root;
   mark("seed-ready");
-  cpSync(source, root, { recursive: true });
+  copySeed(source, root);
   mark("copy-ready");
   const ws = new Workspace(root);
   workspaces.add(Promise.resolve(ws));
