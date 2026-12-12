@@ -118,6 +118,10 @@ export class Workspace {
     return this.icloud;
   }
 
+  get isCloud(): boolean {
+    return this.cloud;
+  }
+
   get root(): string {
     return this.location;
   }
@@ -217,7 +221,7 @@ export class Workspace {
   conflictCopy(rel: string): boolean {
     let path = rel;
     while (path !== ".") {
-      if (conflictOriginal(this.root, path)) return true;
+      if (conflictOriginal(this.root, path, this.cloud)) return true;
       const parent = dirname(path);
       if (parent === path) break;
       path = parent;
@@ -316,7 +320,7 @@ export class Workspace {
         this.isUnavailable(".kaitu/config.json")
         ? [".kaitu/config.json"]
         : [];
-    const unavailable = syncInventory(this.root, scope, true).unavailable;
+    const unavailable = syncInventory(this.root, scope, { synced: true, checkDownloads: true }).unavailable;
     if (!scope && this.isUnavailable(".kaitu/config.json")) unavailable.push(".kaitu/config.json");
     return [...new Set(unavailable)].sort();
   }

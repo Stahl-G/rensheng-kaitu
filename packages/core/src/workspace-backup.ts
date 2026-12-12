@@ -186,8 +186,18 @@ async function localFiles(
       )
         continue;
       if (path === internal) continue;
+      if (!e.isDirectory() && !(e.isFile() && selected(path, c))) continue;
+      // 先查父目录再下探。占位文件不能略过，否则三方合并会把它当成删除。
+      if (ws.isUnavailable(path))
+        throw new KaituError(
+          pick(
+            `请先从云盘下载：${path}，本轮备份已暂停`,
+            `Download from cloud storage first: ${path}. This backup is paused.`,
+          ),
+          "CLOUD_UNAVAILABLE",
+        );
       if (e.isDirectory()) await walk(path);
-      else if (e.isFile() && selected(path, c)) {
+      else {
         files[path] = await fs.readFile(ws.resolve(path), { encoding: "utf8", signal: options.signal });
         options.progress?.({ phase: "scan", completed: ++completed });
       }

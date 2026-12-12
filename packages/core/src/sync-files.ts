@@ -11,13 +11,15 @@ export function isUserProfile(file: string): boolean {
   return /^\.?USER(?: \d+| \([^/]*\)| \[[^/]*\])?\.md(?:\.icloud)?$/i.test(file);
 }
 
-export function conflictOriginal(root: string, file: string): string | undefined {
+export function conflictOriginal(root: string, file: string, synced: boolean): string | undefined {
   const name = basename(file);
   // 坚果云冲突副本的命名还没真机核对（HANDOFF §6），核对前只认通用写法，不猜「-冲突」之类的后缀，
   // 否则「沟通-冲突解决」这样的普通名字会被当成副本。
+  // 本地编号稿件按独立文件处理。自动入库的记忆、投递件保留原冲突检查，避免重复导入。
+  const managed = /^(?:memory|inbox[\\/](?:agents|health))[\\/][^\\/]+$/.test(file);
   const original = name.replace(
-    / (?:\d+|\(\d+\)|\(conflict(?:ed)?(?: copy)?[^)]*\)|\[conflict(?:ed)?(?: copy)?[^\]]*\])(?=(?:\.[^/]*)?$)/i,
-    "",
+    / (?:(\d+|\(\d+\))|\(conflict(?:ed)?(?: copy)?[^)]*\)|\[conflict(?:ed)?(?: copy)?[^\]]*\])(?=(?:\.[^/]*)?$)/i,
+    (suffix, number) => (number && !synced && !managed ? suffix : ""),
   );
   if (original === name) return;
   const path = join(dirname(file), original);
@@ -79,7 +81,7 @@ export function placeholderOriginal(file: string): string | undefined {
   return join(dirname(file), name.slice(1, -7));
 }
 
-export function syncInventory(root: string, prefix = "", icloud = false) {
+export function syncInventory(root: string, prefix = "", { synced = false, checkDownloads = false } = {}) {
   const files: string[] = [];
   const conflicts: string[] = [];
   const unavailable: string[] = [];
@@ -87,17 +89,21 @@ export function syncInventory(root: string, prefix = "", icloud = false) {
     if (isUserProfile(file)) return;
     const placeholder = placeholderOriginal(file);
     if (placeholder) {
-      if (icloud && !conflictOriginal(root, placeholder) && isEvictedICloudFile(join(root, placeholder)))
+      if (
+        checkDownloads &&
+        !conflictOriginal(root, placeholder, synced) &&
+        isEvictedICloudFile(join(root, placeholder))
+      )
         unavailable.push(placeholder);
       return;
     }
-    if (file && conflictOriginal(root, file)) {
+    if (file && conflictOriginal(root, file, synced)) {
       conflicts.push(file);
       return;
     }
     const path = join(root, file);
     const stat = fileStat(path);
-    if (icloud && checkEvicted(path, stat)) {
+    if (checkDownloads && checkEvicted(path, stat)) {
       unavailable.push(file);
       return;
     }
