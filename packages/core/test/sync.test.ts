@@ -611,3 +611,22 @@ it.skipIf(process.platform === "win32").each(["GoogleDrive-test/My Drive", "Libr
     }
   },
 );
+
+it("本地编号文件及目录参与扫描和版本记录，明确的冲突副本仍跳过", async () => {
+  const ws = await initWorkspace(join(tmp(), "local"));
+  const files = ["learning/初稿 2.md", "learning/初稿 (2).md", "learning/初稿 2/notes.md"];
+  ws.writeText("learning/初稿.md", "original");
+  ws.writeText("learning/初稿/notes.md", "first");
+  for (const file of files) ws.writeText(file, file);
+  const copy = "learning/初稿 (conflicted copy).md";
+  ws.writeText(copy, "conflict");
+  for (const file of files) expect(ws.scanText(file)).toBe(file);
+  expect(ws.scanText(copy)).toBeUndefined();
+  const reported = (await doctor(ws)).flatMap((check) => check.files ?? []);
+  expect(reported).toContain(copy);
+  for (const file of files) expect(reported).not.toContain(file);
+  const oid = await snapshot(ws, "编号草稿");
+  const tracked = await git.listFiles({ fs, dir: ws.root, gitdir: historyDirectory(ws), ref: oid as string });
+  for (const file of files) expect(tracked).toContain(file);
+  expect(tracked).not.toContain(copy);
+});

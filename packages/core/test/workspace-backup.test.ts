@@ -425,3 +425,38 @@ it("iCloud 占位不作为本地删除上传，下载后可继续，真实删除
   expect(m.files()["me/profile.md"]).toBeUndefined();
   expect(workspaceBackupStatus(ws).error).toBeNull();
 });
+
+it.skipIf(process.platform === "win32")(
+  "同步盘普通名称占位文件在读取前暂停 GitHub 备份，下载后可重试",
+  async () => {
+    const original = await clonedWorkspace();
+    setStateBinding(original.root, original.resolve(".kaitu", { internal: true }), "drive");
+    const ws = new Workspace(original.root);
+    const m = remoteMock();
+    await connectWorkspaceBackup(ws, { repo: "synthetic/drive", text: true, records: false }, m.remote);
+    const file = "learning/draft.md";
+    ws.writeText(file, "before");
+    await syncWorkspaceBackup(ws, m.remote);
+    expect(m.files()[file]).toBe("before");
+    const count = m.pushes();
+    const path = ws.resolve(file);
+    fs.truncateSync(path, 0);
+    fs.truncateSync(path, 8192);
+    expect(fs.lstatSync(path).blocks).toBe(0);
+    const reads = vi.spyOn(fs.promises, "readFile");
+    try {
+      await syncWorkspaceBackup(ws, m.remote);
+      expect(reads.mock.calls.some(([name]) => name === path)).toBe(false);
+      expect(workspaceBackupStatus(ws).error).toContain(file);
+      expect(m.pushes()).toBe(count);
+      expect(m.files()[file]).toBe("before");
+      fs.writeFileSync(path, "after");
+      await syncWorkspaceBackup(ws, m.remote);
+      expect(reads.mock.calls.filter(([name]) => name === path)).toHaveLength(1);
+      expect(workspaceBackupStatus(ws).error).toBeNull();
+      expect(m.files()[file]).toBe("after");
+    } finally {
+      reads.mockRestore();
+    }
+  },
+);

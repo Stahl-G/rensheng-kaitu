@@ -159,7 +159,7 @@ export async function doctor(ws: Workspace): Promise<Check[]> {
     add("投入引用有效", false, (error as Error).message);
   }
 
-  const { conflicts } = syncInventory(ws.root);
+  const { conflicts } = syncInventory(ws.root, "", { synced: ws.isCloud });
   add("无同步冲突副本", !conflicts.length, conflicts.length ? conflicts.join("、") : undefined, conflicts);
   const issues = validateWorkspace(ws);
   add(
