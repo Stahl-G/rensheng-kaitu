@@ -56,11 +56,14 @@ const imports = new Set(
   ),
 );
 const dependencies = Object.fromEntries(
-  [...imports].sort().map((dep) => {
-    const version = plugin.dependencies[dep] ?? cli.dependencies[dep];
-    if (!version) throw new Error(`插件引用了未声明的依赖：${dep}`);
-    return [dep, version];
-  }),
+  [...imports]
+    .filter((dep) => !plugin.peerDependencies?.[dep])
+    .sort()
+    .map((dep) => {
+      const version = plugin.dependencies[dep] ?? cli.dependencies[dep];
+      if (!version) throw new Error(`插件引用了未声明的依赖：${dep}`);
+      return [dep, version];
+    }),
 );
 writeFileSync(
   join(output, "cordis.patch.yml"),

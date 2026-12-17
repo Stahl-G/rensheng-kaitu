@@ -173,10 +173,11 @@ export function apply(ctx) {
 
     if (method === "shutdown") {
       await close();
+      const { Context } = await load("@deepseek-ai/cordis");
       setImmediate(() => {
         void transport
           .flush()
-          .then(() => ctx.root.fiber.dispose())
+          .then(() => ctx[Context.root].fiber.dispose())
           .finally(() => process.exit(0));
       });
       return {};

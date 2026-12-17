@@ -199,8 +199,8 @@ export function PersonalPages(
     return () => request.abort();
   }, [props.builtinAi, section, t]);
   const [calendarError, setCalendarError] = useState("");
-  const pendingPage = useRef<string>();
-  const lastPage = useRef<string>();
+  const pendingPage = useRef<string | undefined>(undefined);
+  const lastPage = useRef<string | undefined>(undefined);
   const loadAttempt = useRef(0);
   const refresh = useCallback(async () => {
     const attempt = ++loadAttempt.current;

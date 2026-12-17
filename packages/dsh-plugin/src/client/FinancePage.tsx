@@ -451,7 +451,7 @@ function ImportPanel({
   const { t, label, money, decimal } = useFinanceText();
   const [account, setAccount] = useState("");
   const [accountName, setAccountName] = useState("");
-  const selectedFile = useRef<File>();
+  const selectedFile = useRef<File | undefined>(undefined);
   const [tradeDate, setTradeDate] = useState("");
   const [sheet, setSheet] = useState("");
   const [accountLast4, setAccountLast4] = useState("");

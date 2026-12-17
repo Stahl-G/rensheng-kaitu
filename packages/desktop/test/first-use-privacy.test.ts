@@ -114,7 +114,7 @@ test("desktop first-use model gets a redacted submission only, with no workspace
     // A tool-less SDK agent used to send the static workspace guide and a time/zone message anyway.
     expect(submissions[0]?.messages).toEqual([
       { role: "system", content: "Work only with the text in the user message." },
-      { role: "user", content: expect.stringContaining("第一次提交的合成内容") },
+      { role: "user", content: [{ type: "text", text: expect.stringContaining("第一次提交的合成内容") }] },
     ]);
     const outgoing = JSON.stringify(submissions[0]);
     expect(outgoing).toContain("第一次提交的合成内容");

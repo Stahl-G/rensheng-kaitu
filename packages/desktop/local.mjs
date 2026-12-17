@@ -82,6 +82,8 @@ export function createLocalAsk({
     workspace: ws.root,
     workspaceKey: workspaceKeyFor(ws.root),
     workspaceKeyFor,
+    timeZone: () =>
+      (getWorkspace() === ws.root ? ws : new Workspace(getWorkspace(), { maintain: false })).timeZone(),
     runtime: (mode, reader, textOnly) => connection.runtime(mode, reader, textOnly),
     settings: (resolveImages) => connection.settings(resolveImages),
     // 本机 Agent 的模型列表走 ACP；内置服务商仍由 connection 转给 SDK。

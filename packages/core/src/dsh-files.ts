@@ -1,12 +1,9 @@
 import { relative, resolve, sep } from "node:path";
-import {
-  DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES,
-  WorkspaceFileSearch,
-} from "@deepseek-ai/dsh-file-reference-local/search";
 import { openNativeAssociatedPath, openNativePath, revealNativePath } from "@deepseek-ai/dsh-native-command";
 import { assertAgentPath } from "./agent-file-policy.js";
 import { portraitTarget } from "./life-portrait.js";
 import { listProjects } from "./projects.js";
+import { DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES, WorkspaceFileSearch } from "./workspace-file-search.js";
 import type { Workspace } from "./workspace.js";
 
 /** DSH 的文件候选与原生打开能力，服务于用户主动操作。 */

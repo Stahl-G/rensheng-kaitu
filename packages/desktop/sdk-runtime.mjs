@@ -39,10 +39,17 @@ export function sdkRuntimePatch({
     "session-telemetry-otel",
     "session-log-deepseek",
     "plugin-package-inventory-deepseek",
+    "remote-config",
     "schedule",
     "tool-schedule",
     "present",
     "tool-ask-user",
+    "action-cards",
+    "creation-recommendations",
+    "plugin-recommendations",
+    "tool-cordis",
+    "cordis-host-runner",
+    "mcp-manager",
   ].map((id) => ({ id, disabled: true }));
   // RC1 默认关闭此策略；保留原宿主的先读和外部修改保护。
   const defaults = [...privacy, { id: "fs-observation-policy", disabled: false }];
@@ -69,8 +76,10 @@ export function sdkRuntimePatch({
   const web = textOnly
     ? [
         { id: "time-context", disabled: true },
+        { id: "working-directory-context", disabled: true },
         { id: "tool-web", disabled: true },
         { id: "tool-skill", disabled: true },
+        { id: "tool-document", disabled: true },
       ]
     : [
         ...webRuntimePatch(hostPlugin),
@@ -111,7 +120,6 @@ export function sdkRuntimePatch({
       "tool-subagent",
       "tool-subagent-fork",
       "tool-subagent-control",
-      "tool-subagent-list-agents",
       "tool-workflow",
       "tool-plugin-manager",
       "bash-sandbox",
@@ -140,6 +148,7 @@ export function sdkRuntimePatch({
         ]
       : []),
     { id: "sandbox-policy", config: { mode: "workspace-write", workspaceRoot: workspace } },
+    { id: "working-directory", config: { defaultDirectory: workspace } },
     { id: "approval", config: { policy: "never" } },
     { id: "permission", disabled: true },
     { id: "tool-skill", disabled: textOnly },

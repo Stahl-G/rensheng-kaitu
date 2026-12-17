@@ -4,6 +4,8 @@ import { expect, test, vi } from "vitest";
 import { HometownEditor } from "../src/client/HometownEditor.js";
 import { LocaleContext } from "../src/client/i18n.js";
 
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 test("English hometown search shows canonical city names and saves the chosen match", async () => {
   const city = {
     name: "Springfield",
@@ -19,13 +21,16 @@ test("English hometown search shows canonical city names and saves the chosen ma
     { ...city, geonameid: 1, admin1: "Illinois" },
     { ...city, geonameid: 2, admin1: "Missouri" },
   ]);
-  const app = create(
-    createElement(
-      LocaleContext.Provider,
-      { value: "en" },
-      createElement(HometownEditor, { initial: "Springfield", search, save }),
-    ),
-  );
+  let app!: ReturnType<typeof create>;
+  await act(async () => {
+    app = create(
+      createElement(
+        LocaleContext.Provider,
+        { value: "en" },
+        createElement(HometownEditor, { initial: "Springfield", search, save }),
+      ),
+    );
+  });
   try {
     await act(async () => app.root.findByType("form").props.onSubmit({ preventDefault() {} }));
     const matches = app.root.findAllByType("button").filter((item) => item.props.type === "button");

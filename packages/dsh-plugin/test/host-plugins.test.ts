@@ -7,7 +7,9 @@ vi.mock("../../../docs/site/plugins/index.json", async (importOriginal) => {
   const index = structuredClone(original);
   const fortune = index.plugins.find((entry) => entry.name === "kaitu-fortune");
   if (fortune)
-    fortune.versions.unshift({ ...fortune.versions[0], version: "9.0.0", engines: { dsh: ">=0.3.0" } });
+    fortune.versions.unshift({ ...fortune.versions[0], version: "9.0.0", engines: { dsh: ">=0.4.0" } });
+  const novel = index.plugins.find((entry) => entry.name === "kaitu-novel-workspace");
+  if (novel) novel.versions = novel.versions.filter((entry) => entry.engines.dsh !== "0.3.0-rc.2");
   return { default: index };
 });
 import type { PluginItem } from "../src/client/Plugins.js";
@@ -103,7 +105,8 @@ test("incompatible installed novels remain removable but are not offered an inst
 
 test.each([
   ["0.1.6", true],
-  ["0.1.7-rc.4", false],
+  ["0.1.7-rc.4", true],
+  ["0.2.0-rc.1", false],
   ["9.0.0", false],
   ["8.0.0", false],
 ])("compatible candidate never downgrades installed %s", async (version, updateAvailable) => {
@@ -117,5 +120,5 @@ test.each([
   });
   expect(
     ((await request("list")) as PluginItem[]).find((item) => item.name === "kaitu-fortune"),
-  ).toMatchObject({ version: "0.1.7-rc.4", updateAvailable });
+  ).toMatchObject({ version: "0.2.0-rc.1", updateAvailable });
 });

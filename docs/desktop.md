@@ -22,7 +22,7 @@ Windows 10 / 11 x64 的 EXE 使用同一份开图功能包，安装、构建与�
 - Agent 连续记录时不再等版本保存，记完立即返回。资料文件夹里给 Agent 的入口说明改得更短、更直白。流水多时财务各页打开更快。
 - 每次打开工作区的后台整理更快。云盘里还没下载到本机的资料不再让 DSH 卡在启动；换了资料位置后，单独安装的 DSH 也跟着指向新位置。
 
-macOS 安装包仅支持 Apple Silicon。本版沿用 DSH 0.2.2-rc.4 和 HOST_API 3；从旧内核须使用完整 DMG，不可仅更换功能包。回退时把升级前的备份恢复到独立目录，不要让旧版直接打开新版状态。
+macOS 安装包仅支持 Apple Silicon。本版沿用 DSH 0.3.0-rc.2 和 HOST_API 4；从旧内核须使用完整 DMG，不可仅更换功能包。回退时把升级前的备份恢复到独立目录，不要让旧版直接打开新版状态。
 
 ## 打包
 
@@ -33,7 +33,7 @@ pnpm build
 node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' --dsh-root /path/to/deepseek-harness --dmg
 ```
 
-输入为官方 DSH **0.2.2-rc.4、arm64** 应用；脚本拒绝其他内核版本。用 `--dsh-root` 显式传入已装好依赖的 DSH 源码目录，源码和输入 App 的版本都必须匹配开图 CLI 锁定的 DSH 版本。另需 macOS 的 Xcode Command Line Tools。
+输入为官方 DSH **0.3.0-rc.2、arm64** 应用；脚本拒绝其他内核版本。用 `--dsh-root` 显式传入已装好依赖的 DSH 源码目录，源码和输入 App 的版本都必须匹配开图 CLI 锁定的 DSH 版本。另需 macOS 的 Xcode Command Line Tools。
 输入应用和 DSH 源码保持只读，输出为 `dist/Kaitu.app`、`dist/Kaitu.dmg`。
 省略 `--dmg` 只生成应用。未设置签名变量时使用 ad-hoc 签名。
 
@@ -49,18 +49,18 @@ node packages/desktop/package-kaitu.mjs '/Applications/DeepSeek Harness.app' --d
 
 发布前预检、版本范围冻结、中断恢复与完成标准，统一遵循 [HANDOFF.md 的发版规则](HANDOFF.md)。
 
-DSH 固定为 `0.2.2-rc.4`，宿主接口版本为 `3`。功能更新不修改 `.app`，不更换 Electron、DSH、原生启动器或协议桥接。
+DSH 固定为 `0.3.0-rc.2`，宿主接口版本为 `4`。功能更新不修改 `.app`，不更换 Electron、DSH、原生启动器或协议桥接。
 界面、资料服务、开图工具与技能一起更新，保证前后端同版。启动后在后台检查一次，此后每 24 小时检查，不阻塞首屏。
 发现新版会显示更新提示，用户点击下载，下载后自行选择立即或稍后重启；设置中可关闭自动检查，也可恢复上一版功能。
 恢复功能版本不恢复用户资料；需要回退资料时使用资料的版本历史。
 
 首次安装须使用带 `kaitu-loader.mjs` 的新宿主。旧 App 没有该加载器，不能只靠功能包取得更新能力。
-更新包放在本机 App 状态目录的 `updates/dsh-0.2.2-rc.4-host-3/`，不放工作区或同步盘。
+更新包放在本机 App 状态目录的 `updates/dsh-0.3.0-rc.2-host-4/`，不放工作区或同步盘。
 启动器仍从签名 App 读取。功能包的 `node_modules` 只链接宿主中的固定 DSH 桥接，包内不能分发内核依赖。
 
 发布配置是只含公钥的 JSON：`{"feedUrl":"https://你的发布地址/latest.json","publicKey":"PEM 格式 Ed25519 公钥"}`。
 Mac 和 Windows 打包宿主默认嵌入 `packages/desktop/update-public-key.pem` 中经批准的公开验签公钥，也支持 `--update-public-key <Ed25519公钥文件>` 指定公钥。当前代码配置的 GitHub Releases 正式版兼容频道为：
-`https://github.com/Stahl-G/rensheng-kaitu/releases/download/desktop-stable-dsh-0.2.2-rc.4-host-3/latest.json`。
+`https://github.com/Stahl-G/rensheng-kaitu/releases/download/desktop-stable-dsh-0.3.0-rc.2-host-4/latest.json`。
 这是独立的兼容频道，不依赖 GitHub 的 latest Release，也不固定到 0.1.1。应用版本的 Release 保存不可覆盖的 `kaitu-features.zip`；频道 Release 只更新签名 `latest.json`，指向新的版本 ZIP。
 频道 Release 标为预发布，避免成为官网或 GitHub 的最新应用版本；它只是分发入口，清单内容只指向已发布的正式功能版本，不向正式版用户推送 RC。
 将来更换 DSH 或宿主接口时创建新的兼容频道，保留旧频道的最后一个兼容版本，不能用不兼容清单覆盖旧频道。
@@ -210,9 +210,9 @@ Calendar 的脚本接口不提供账户选择；新建日历所属账户随本�
 6. 确认「开图」日历位于 iCloud 账户，在 iPhone 和手表核对事件与提醒。
    本次自动检查与浏览器验收没有操作真实 Calendar.app，也未验证设备同步、系统授权弹窗或正式签名产物的授权归属。
 
-## 当前 DSH 0.2.2-rc.4 适配
+## 当前 DSH 0.3.0-rc.2 适配
 
-当前候选内核与 npm 引擎固定为 `0.2.2-rc.4`，`HOST_API=3`，Node 要求 `>=24.9.0`。宿主通过就绪流提供经过鉴权的插件页地址，独立功能包必须同时匹配这两个版本。旧内核不能通过功能包升级到 0.2.2-rc.4，须安装完整新宿主；保留旧兼容频道。候选构建与检查不等于已发布。
+当前候选内核与 npm 引擎固定为 `0.3.0-rc.2`，`HOST_API=4`，Node 要求 `^24.22.3 || >=26.13.1`。宿主通过就绪流提供插件页地址，独立功能包必须同时匹配这两个版本。旧内核不能通过功能包升级到 0.3.0-rc.2，须安装完整新宿主；保留旧兼容频道。候选构建与检查不等于已发布。
 
 RC1 的 schedule domain 可读 v1，但首次编辑或投递后写为 v2，旧宿主拒读 v2。正式升级前须备份独立 App 状态，降级恢复升级前备份。会话格式仍为 v4 不表示任务可直接降级。开图仅按登记任务 ID 和目标会话管理自身自动任务，关闭/恢复使用原生暂停/继续，不删除任务历史。
 

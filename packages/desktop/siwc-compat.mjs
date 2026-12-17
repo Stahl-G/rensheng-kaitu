@@ -1,4 +1,4 @@
-// Reviewed adaptations for dsh-plugin-chatgpt-siwc 0.9.7. Fail closed on upstream changes.
+// Reviewed adaptations for dsh-plugin-chatgpt-siwc 0.9.11. Fail closed on upstream changes.
 // invalid_grant recovery: https://developers.openai.com/siwc/token-sharing-open-source/sign-in
 // Retain only the issued public client ID in memory; never replay a rejected authorization code.
 function replaceOnce(source, before, after) {
@@ -10,12 +10,6 @@ function replaceOnce(source, before, after) {
 export function adaptSiwcSource(path, input) {
   let source = input;
   const name = path.replaceAll("\\", "/");
-  if (name.endsWith("/storage/state.js"))
-    return replaceOnce(
-      source,
-      "return { kind: 'grant', payload: state };",
-      "return { kind: 'grant', payload: JSON.parse(JSON.stringify(state)) };",
-    );
   if (name.endsWith("/auth/index.js")) {
     source = replaceOnce(source, "    protocol;", "    protocol;\n    pendingClients = new Map();");
     source = replaceOnce(

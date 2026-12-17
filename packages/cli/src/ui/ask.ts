@@ -118,11 +118,14 @@ const visible = new Set<AskEventType>([
   "approval/resolved",
 ]);
 
+const IANA_OR_UTC_RE = /^(?:UTC|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)$/;
+
 export function createAskService(options: {
   transient?: boolean;
   textOnly?: boolean;
   state: string;
   workspace: string;
+  timeZone?: () => string | undefined;
   workspaceKey?: string;
   workspaceKeyFor?: (workspace: string) => string;
   connection?: AgentConnectionId;
@@ -530,9 +533,12 @@ export function createAskService(options: {
         client = await start(mode);
         if (history) echoes.set(id, blocks);
         dispatched = true;
+        const rawTimeZone = options.timeZone?.();
+        const timeZone = rawTimeZone && IANA_OR_UTC_RE.test(rawTimeZone) ? rawTimeZone : undefined;
         const result = await client.request("session/prompt", {
           sessionId: id,
           fresh,
+          ...(timeZone ? { timeZone } : {}),
           contentBlocks: history
             ? [
                 {

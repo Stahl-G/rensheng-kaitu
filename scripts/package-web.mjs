@@ -104,7 +104,7 @@ writeFileSync(
       license: cli.license,
       type: "module",
       bin: { kaitu: "dist/cli/main.js" },
-      engines: { node: cli.engines?.node ?? ">=24.9.0" },
+      engines: { node: cli.engines?.node ?? "^24.22.3 || >=26.13.1" },
       files: ["dist", "dsh-plugin", "web", "schemas", "templates", "THIRD_PARTY_NOTICES.md"],
       dependencies,
       // Retired rc.1 search adapters share the current host rather than installing old peers.

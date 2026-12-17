@@ -59,7 +59,7 @@ async function boot(error) {
     void app.whenReady().then(() => app.dock?.hide());
     app.on("kaitu:host-ready", (target) => {
       const url = URL.parse(target);
-      if (url?.protocol === "http:" && url.hostname === "127.0.0.1" && url.searchParams.has("token"))
+      if (url?.protocol === "http:" && url.hostname === "127.0.0.1")
         process.stdout.write(`${JSON.stringify({ type: "kaitu:web", url: url.href })}\n`);
     });
     app.on("browser-window-created", (_event, window) => {
