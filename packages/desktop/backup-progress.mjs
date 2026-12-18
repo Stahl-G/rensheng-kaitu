@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { prepareDshState } from "./kaitu-state-backup.mjs";
+import { prepareDshState, writesScheduleV2 } from "./kaitu-state-backup.mjs";
 
 // A separate fixed-host process keeps drawing while the preflight performs synchronous durable I/O.
 export async function prepareWithProgress(
@@ -10,7 +10,7 @@ export async function prepareWithProgress(
   version,
   { launch = spawn, timeoutMs = 20000, stopTimeoutMs = 3000 } = {},
 ) {
-  if (!/^0\.2\.(?:[2-9]|\d{2,})(?:-|$)/.test(version)) return prepareDshState(state, version);
+  if (!writesScheduleV2(version)) return prepareDshState(state, version);
   const profile = mkdtempSync(join(tmpdir(), "kaitu-upgrade-progress-"));
   const env = { ...process.env, KAITU_BACKUP_PROGRESS: "1", KAITU_PROGRESS_PROFILE: profile };
   env.ELECTRON_RUN_AS_NODE = undefined;
