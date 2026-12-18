@@ -50,7 +50,12 @@ export function AskChat({
     conversation.activeTargets.size > 0 || (!session.blank && !session.awaitingFirstTurn) || session.running;
   return renderFactorySlot(
     "conversation.content",
-    { variant: "embedded", phase: active ? "active" : "hero", hero: !active },
+    {
+      variant: "embedded",
+      phase: active ? "active" : "hero",
+      hero: !active,
+      onWorkspaceSelected: async () => {},
+    },
     { slots: { views: ChatView } },
   );
 }
@@ -73,7 +78,9 @@ export function PluginAsk({
 } & PropsRenderSlots<"kaitu.ask.chat">) {
   const t = useT();
   const [pendingPrompts, setPendingPrompts] = useState(session.pendingPrompts);
-  const lastRequest = useRef<{ binding: SessionReference["binding"]; prompt: string; request: number }>();
+  const lastRequest = useRef<
+    { binding: SessionReference["binding"]; prompt: string; request: number } | undefined
+  >(undefined);
   const [reference, setReference] = useState<SessionReference | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -113,7 +120,7 @@ export function PluginAsk({
           : [...current, prompt];
     setPendingPrompts(session.pendingPrompts);
   }, [reference, prompt, promptRequest, services, session]);
-  const handledPortrait = useRef<PortraitDraft>();
+  const handledPortrait = useRef<PortraitDraft | undefined>(undefined);
   useEffect(() => {
     if (!reference || !portraitDraft || handledPortrait.current === portraitDraft) return;
     handledPortrait.current = portraitDraft;

@@ -12,6 +12,8 @@ import {
 } from "../src/client/explore-modules.js";
 import { LocaleContext } from "../src/client/i18n.js";
 
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 test("map height stays stable when its scroll container moves", () => {
   expect(mapAvailableHeight(800, 300, 0)).toBe(484);
   expect(mapAvailableHeight(800, 100, 200)).toBe(484);
@@ -81,7 +83,10 @@ test("Explore offers real modules after preferences load and keeps their order o
       { value: "en" },
       createElement(ExploreModulesPage, { entries, current: "modules", open: vi.fn(), save }),
     );
-  const app = create(page(null));
+  let app!: ReactTestRenderer;
+  await act(async () => {
+    app = create(page(null));
+  });
   try {
     expect(app.root.findByType("output").children).toContain("Loading modules…");
     expect(app.root.findAllByType("button")).toHaveLength(0);

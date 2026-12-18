@@ -17,13 +17,13 @@ it.skipIf(process.platform === "win32")(
 import { writeFileSync } from 'node:fs';
 let focuses = 0;
 process.on('message', message => {
-  if (message.type === 'kaitu:focus' && ++focuses === 3) process.stdout.write(JSON.stringify({ type: 'kaitu:web', url: 'http://127.0.0.1:12346/?token=synthetic-restarted-host' })+"\\n");
+  if (message.type === 'kaitu:focus' && ++focuses === 3) process.stdout.write(JSON.stringify({ type: 'kaitu:web', url: 'http://127.0.0.1:12346/' })+"\\n");
   if (message.type === 'kaitu:quit') {
     writeFileSync(process.env.KAITU_TEST_RECEIPT, 'saved');
     process.exit(0);
   }
 });
-process.stdout.write(JSON.stringify({ type: "kaitu:web", url: "http://127.0.0.1:12345/?token=synthetic-process-access" })+"\\n");
+process.stdout.write(JSON.stringify({ type: "kaitu:web", url: "http://127.0.0.1:12345/" })+"\\n");
 setInterval(() => {}, 1000);
 `,
       { mode: 0o700 },
@@ -36,14 +36,14 @@ setInterval(() => {}, 1000);
       expect(pid).toBeGreaterThan(0);
       expect(await ai.open({ background: true, waitForUrl: true })).toEqual({
         pid,
-        url: "http://127.0.0.1:12345/?token=synthetic-process-access",
+        url: "http://127.0.0.1:12345/",
       });
       await ai.open();
       await expect
         .poll(() => ai.open({ background: true, waitForUrl: true }))
         .toEqual({
           pid,
-          url: "http://127.0.0.1:12346/?token=synthetic-restarted-host",
+          url: "http://127.0.0.1:12346/",
         });
       expect(process.kill(pid, 0)).toBe(true);
       await ai.close();

@@ -315,7 +315,7 @@ export function MapPage({
   const sheet = useRef<HTMLDivElement>(null);
   const sequence = useRef(0);
   const initialCitySelected = useRef(false);
-  const cityRequest = useRef<{ id: string; request: number }>();
+  const cityRequest = useRef<{ id: string; request: number } | undefined>(undefined);
   const refresh = useCallback(async () => {
     const seq = ++sequence.current;
     setError(null);

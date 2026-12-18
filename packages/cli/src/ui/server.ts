@@ -205,7 +205,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
         "npx",
         [
           "--yes",
-          "@deepseek-ai/dsh@0.2.2-rc.4",
+          "@deepseek-ai/dsh@0.3.0-rc.2",
           "web",
           "--patch",
           ws.resolve(".kaitu/cache/dsh/cordis.yml", { internal: true }),
@@ -222,7 +222,7 @@ export async function startUi(ws: Workspace, input: UiOptions = {}) {
       let output = "";
       aiChild.stdout?.on("data", (chunk) => {
         output = (output + String(chunk)).slice(-4000);
-        const url = /dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+)/.exec(output)?.[1];
+        const url = /dsh web: (http:\/\/127\.0\.0\.1:\d+\/(?:\?token=[\w-]+)?)/.exec(output)?.[1];
         if (url) resolveAi({ url });
       });
       aiChild.once("error", () => {

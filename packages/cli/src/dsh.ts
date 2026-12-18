@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DSH_PATCH_END as END, KaituError, DSH_PATCH_START as START, type Workspace } from "@kaitu/core";
 
-const DSH_VERSION = "0.2.2-rc.4";
+const DSH_VERSION = "0.3.0-rc.2";
 const defaultPlugin = () => fileURLToPath(new URL("../../dsh-plugin/dist/index.js", import.meta.url));
 
 function entry(
@@ -24,6 +24,10 @@ function entry(
         "ui-settings-account",
         "desktop-product-telemetry",
         "product-analytics",
+        "remote-config",
+        "action-cards",
+        "creation-recommendations",
+        "plugin-recommendations",
         "session-telemetry-otel",
         "session-log-deepseek",
         "plugin-package-inventory-deepseek",

@@ -45,11 +45,7 @@ export function createAiProcess(executable, env) {
               }
               if (message?.type !== "kaitu:web") return;
               const url = URL.parse(message.url);
-              if (
-                url?.protocol === "http:" &&
-                url.hostname === "127.0.0.1" &&
-                url.searchParams.has("token")
-              ) {
+              if (url?.protocol === "http:" && url.hostname === "127.0.0.1") {
                 latestUrl = url.href;
                 resolve();
               }

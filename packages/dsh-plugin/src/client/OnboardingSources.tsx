@@ -140,7 +140,7 @@ export function OnboardingFileImport(
   }
   const prepareRef = useRef(prepare);
   prepareRef.current = prepare;
-  const automaticFile = useRef<File>();
+  const automaticFile = useRef<File | undefined>(undefined);
   useEffect(() => {
     if (props.initialFile && props.source && automaticFile.current !== props.initialFile) {
       automaticFile.current = props.initialFile;

@@ -454,7 +454,7 @@ export function AskPage({
     busy ||
     readingFiles
   );
-  const handledPortrait = useRef<PortraitDraft>();
+  const handledPortrait = useRef<PortraitDraft | undefined>(undefined);
   useEffect(() => {
     if (!portraitDraft || portraitDraft === handledPortrait.current) return;
     handledPortrait.current = portraitDraft;
@@ -834,7 +834,7 @@ export function AskPage({
   };
   const handoffSelect = useRef(selectThread);
   handoffSelect.current = selectThread;
-  const handoffAttempt = useRef<string>();
+  const handoffAttempt = useRef<string | undefined>(undefined);
   const [handoffRetry, setHandoffRetry] = useState(0);
   const [handoffState, setHandoffState] = useState<"sending" | "retry" | "uncertain" | "failed" | null>(null);
   const organizing = useRef(false);

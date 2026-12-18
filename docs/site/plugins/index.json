@@ -95,6 +95,18 @@
       },
       "versions": [
         {
+          "version": "0.4.0-rc.1",
+          "publishTimestamp": 1797346920,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Stahl-G/dsh-novel-workspace.git",
+            "commit": "01f6aa132a5dfee3db9743e304e0ae467befc4bb"
+          },
+          "engines": {
+            "dsh": "0.3.0-rc.2"
+          }
+        },
+        {
           "version": "0.3.3-rc.1",
           "publishTimestamp": 1793003293,
           "source": {
@@ -143,6 +155,18 @@
         "sortKeys": {}
       },
       "versions": [
+        {
+          "version": "0.2.0-rc.1",
+          "publishTimestamp": 1797346920,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Stahl-G/dsh-kaitu-fortune.git",
+            "commit": "79a20ae1f8f420645a137f70804186ecacea3118"
+          },
+          "engines": {
+            "dsh": "0.3.0-rc.2"
+          }
+        },
         {
           "version": "0.1.7-rc.4",
           "publishTimestamp": 1794997824,
@@ -261,6 +285,18 @@
         "sortKeys": {}
       },
       "versions": [
+        {
+          "version": "0.2.0-rc.1",
+          "publishTimestamp": 1797346920,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Stahl-G/dsh-kaitu-auday-skill.git",
+            "commit": "f52f2624996a6b086b60267b1e9dda379abf093a"
+          },
+          "engines": {
+            "dsh": "0.3.0-rc.2"
+          }
+        },
         {
           "version": "0.1.4-rc.4",
           "publishTimestamp": 1794997824,

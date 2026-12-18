@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -72,23 +73,63 @@ try {
   const scheduleRequire = createRequire(
     realpathSync(resolve(pkg, "node_modules/@deepseek-ai/dsh-schedule/package.json")),
   );
-  for (const [name, subpath] of [
-    ["session", "types"],
-    ["workspace", "types"],
-    ["schedule", "client"],
+  for (const [name, exportsMap, files] of [
+    [
+      "llm",
+      { ".": "./src/index.d.ts", "./types": "./src/types.d.ts" },
+      [
+        "types.d.ts",
+        "brand.d.ts",
+        "message.d.ts",
+        "request-images.d.ts",
+        "assistant-stream.d.ts",
+        "call-config.d.ts",
+      ],
+    ],
+    ["session", { "./types": "./src/types.d.ts" }, ["types.d.ts", "surface.d.ts"]],
+    ["workspace", { "./types": "./src/types.d.ts" }, ["types.d.ts"]],
+    ["schedule", { "./client": "./src/types.d.ts" }, ["types.d.ts"]],
   ]) {
     const packageName = `@deepseek-ai/dsh-${name}`;
     const source = dirname(scheduleRequire.resolve(`${packageName}/package.json`));
     const directory = resolve(analysis, `packages/${name}`);
-    const declaration = resolve(directory, "src/types.d.ts");
-    mkdirSync(dirname(declaration), { recursive: true });
-    cpSync(resolve(source, "lib/types/types.d.ts"), declaration);
+    mkdirSync(resolve(directory, "src"), { recursive: true });
+    for (const file of files) cpSync(resolve(source, "lib/types", file), resolve(directory, "src", file));
+    if (name === "llm") {
+      writeFileSync(
+        resolve(directory, "src/index.d.ts"),
+        [
+          'export type * from "./types.ts";',
+          'export type * from "./brand.ts";',
+          'export type * from "./message.ts";',
+          'export type * from "./assistant-stream.ts";',
+          'export type * from "./call-config.ts";',
+        ].join("\n"),
+      );
+    }
     writeFileSync(
       resolve(directory, "package.json"),
-      JSON.stringify({ name: packageName, exports: { [`./${subpath}`]: "./src/types.d.ts" } }),
+      JSON.stringify({ name: packageName, exports: exportsMap }),
     );
     linkNodeModules(resolve(source, "../.."), resolve(directory, "node_modules"));
-    options.compilerOptions.paths[`${packageName}/${subpath}`] = [declaration];
+    if (name === "llm") {
+      const llmRequire = createRequire(resolve(source, "package.json"));
+      const dshModules = resolve(directory, "node_modules/@deepseek-ai");
+      mkdirSync(dshModules, { recursive: true });
+      for (const peer of ["@deepseek-ai/dsh-attachment", "@deepseek-ai/dsh-package-manifest"]) {
+        const peerTarget = resolve(dshModules, peer.split("/")[1]);
+        if (!existsSync(peerTarget))
+          symlinkSync(
+            realpathSync(dirname(llmRequire.resolve(`${peer}/package.json`))),
+            peerTarget,
+            "junction",
+          );
+      }
+    }
+    for (const [subpath, target] of Object.entries(exportsMap)) {
+      const key = subpath === "." ? packageName : `${packageName}/${subpath.slice(2)}`;
+      options.compilerOptions.paths[key] = [resolve(directory, target)];
+    }
     projects.push(directory);
   }
   writeFileSync(resolve(analysis, "tsconfig.base.json"), JSON.stringify(options));
@@ -176,21 +217,12 @@ await build({
   banner: {
     js: registerClient,
   },
-  footer: { js: "return module.exports;}});}" },
+  footer: { js: "return module.exports;}, __KAITU_META__});}" },
   write: false,
 }).then((result) => {
-  // Styles belong to this plugin's lifetime; dsh removes these tags on unload.
-  const style = [
-    'const style=document.createElement("style");',
-    "style.dataset.plugin=id;",
-    'style.dataset.pluginCss="overview";',
-    `style.textContent=${JSON.stringify(styles.css())};`,
-    "document.head.appendChild(style);",
-  ].join("");
-  writeFileSync(
-    resolve(pkg, "dist/client.js"),
-    result.outputFiles[0].text.replace("var exports=module.exports;", `var exports=module.exports;${style}`),
-  );
+  // Styles are declared via meta().stylesheets so DSH 0.3 DocumentStyles manages mount/scope/teardown.
+  const meta = `meta:()=>({stylesheets:{"dist/client.css":{text:()=>${JSON.stringify(styles.css())}}}})`;
+  writeFileSync(resolve(pkg, "dist/client.js"), result.outputFiles[0].text.replace("__KAITU_META__", meta));
 });
 
 await import("./build-standalone.mjs");
