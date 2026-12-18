@@ -67,9 +67,15 @@ export function scheduleVersion(home) {
   return value.unit.version;
 }
 
-export function assertScheduleCompatible(home, version) {
+// DSH 0.2.2 and later write schedule v2; the pre-upgrade backup guards that one-way change.
+export function writesScheduleV2(version) {
+  if (typeof version !== "string") return false;
   const [major, minor, patch] = version.split(/[.-]/).map(Number);
-  const supported = major > 0 || minor > 2 || (minor === 2 && patch >= 2) ? 2 : 1;
+  return major > 0 || minor > 2 || (minor === 2 && patch >= 2);
+}
+
+export function assertScheduleCompatible(home, version) {
+  const supported = writesScheduleV2(version) ? 2 : 1;
   const stored = scheduleVersion(home);
   if (stored !== null && stored > supported)
     throw failure(
@@ -294,7 +300,7 @@ export function prepareDshState(state, version, { progress = () => {}, progressP
   assertScheduleCompatible(root, version);
   if (present(join(root, "ai"))) assertScheduleCompatible(join(root, "ai"), version);
   // Older signed hosts may reuse this guard; they must not create a v2 upgrade receipt.
-  if (!/^0\.2\.(?:[2-9]|\d{2,})(?:-|$)/.test(version)) return null;
+  if (!writesScheduleV2(version)) return null;
   assertDefaultStorage(root);
   const receipt = join(root, receiptName);
   const backups = `${root}.backups`;
@@ -308,10 +314,7 @@ export function prepareDshState(state, version, { progress = () => {}, progressP
     const manifest = readManifest(backup);
     if (
       manifest.source !== root ||
-      !(
-        manifest.targetDshVersion === version ||
-        (/^0\.2\.2(?:-|$)/.test(manifest.targetDshVersion) && /^0\.2\.2(?:-|$)/.test(version))
-      ) ||
+      !writesScheduleV2(manifest.targetDshVersion) ||
       [join(backup, "state"), join(backup, "state/ai")].some((home) => scheduleVersion(home) === 2)
     )
       throw failure("备份不是此状态的升级前副本 / Backup is not this state's pre-upgrade snapshot");

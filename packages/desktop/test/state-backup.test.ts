@@ -101,6 +101,7 @@ it("backs up the complete old state once, before writes, and restores into a ver
   );
   expect(prepareDshState(state, "0.2.2-rc.1")).toBe(backup);
   expect(prepareDshState(state, "0.2.2-rc.4")).toBe(backup);
+  expect(prepareDshState(state, "0.3.0-rc.2")).toBe(backup);
   expect(backupStateRoot(join(state, "ai"), state)).toBe(state);
   expect(() => backupStateRoot(join(root, "unrelated"), state)).toThrow();
   expect(prepareDshState(backupStateRoot(join(state, "ai"), state), "0.2.2-rc.1")).toBe(backup);
